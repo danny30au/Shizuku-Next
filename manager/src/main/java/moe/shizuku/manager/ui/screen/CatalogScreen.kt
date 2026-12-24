@@ -70,6 +70,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.install.AppInstall
@@ -636,6 +638,9 @@ private val catalogAvatarCache = object : LruCache<String, ImageBitmap>(4 * 1024
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+private val catalogAvatarFetches = Semaphore(6)
+private const val MAX_CATALOG_AVATAR_BYTES = 2 * 1024 * 1024
+
 internal fun clearCatalogAvatarCache() {
     catalogAvatarCache.evictAll()
 }
@@ -663,7 +668,9 @@ private fun Avatar(url: String?) {
 
         val decoded = withContext(Dispatchers.IO) {
             try {
-                val bytes = ModuleCatalog.download(url)
+                val bytes = catalogAvatarFetches.withPermit {
+                    ModuleCatalog.download(url, MAX_CATALOG_AVATAR_BYTES)
+                }
                 decodeSampledAvatar(bytes, 128)
             } catch (e: CancellationException) {
                 throw e

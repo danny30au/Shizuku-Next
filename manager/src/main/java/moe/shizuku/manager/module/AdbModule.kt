@@ -101,12 +101,14 @@ data class ModuleActionResult(
  * staging directory of an install in progress looks like, and what is left of a module whose zip
  * was refused.
  */
+private const val MAX_MODULE_PROP_BYTES = 256 * 1024L
+
 fun installedModules(root: File): List<AdbModule> =
     root.listFiles()
         ?.filter { it.isDirectory }
         ?.mapNotNull { directory ->
             val propFile = File(directory, ModuleProp.FILE_NAME)
-            if (!propFile.isFile) return@mapNotNull null
+            if (!propFile.isFile || propFile.length() > MAX_MODULE_PROP_BYTES) return@mapNotNull null
 
             runCatching { ModuleProp.parse(propFile.readText()) }
                 .getOrNull()

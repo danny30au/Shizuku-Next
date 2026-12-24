@@ -10,6 +10,8 @@ import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +58,8 @@ object AppInstall {
 
     /** How many zip entries are read before an unnamed file is treated as a plain apk. */
     internal const val MAX_PROBE_ENTRIES = 256
+
+    private const val MAX_INSTALL_OUTPUT_CHARS = 256 * 1024
 
     /**
      * The flags `pm install` takes, as the screen's switches.
@@ -204,12 +208,35 @@ object AppInstall {
         val size = apk.length()
         val process = newShellProcess("$command 2>&1") ?: return Outcome.Failed("Shizuku is unavailable")
         try {
-            process.outputStream.use { out ->
-                apk.inputStream().use { input ->
-                    copyPackage(input, size) { bytes, count -> out.write(bytes, 0, count) }
+            val output = coroutineScope {
+                val outputReader = async(Dispatchers.IO) {
+                    process.inputStream.bufferedReader().use { reader ->
+                        val sb = StringBuilder()
+                        val buf = CharArray(4096)
+                        while (true) {
+                            val read = reader.read(buf)
+                            if (read < 0) break
+                            val remaining = MAX_INSTALL_OUTPUT_CHARS - sb.length
+                            if (remaining > 0) {
+                                sb.append(buf, 0, minOf(read, remaining))
+                            }
+                        }
+                        sb.toString()
+                    }
                 }
+                try {
+                    process.outputStream.use { out ->
+                        apk.inputStream().use { input ->
+                            copyPackage(input, size) { bytes, count -> out.write(bytes, 0, count) }
+                        }
+                    }
+                } catch (t: Throwable) {
+                    runCatching { process.destroy() }
+                    outputReader.cancel()
+                    throw t
+                }
+                outputReader.await()
             }
-            val output = process.inputStream.bufferedReader().use { it.readText() }
             return if (process.waitFor() == 0 && output.lineSequence().any { it.trimStart().startsWith("Success") }) {
                 Outcome.Done(output, args)
             } else {

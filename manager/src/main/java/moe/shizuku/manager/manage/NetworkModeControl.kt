@@ -26,6 +26,7 @@ object NetworkModeControl {
 
     private const val TAG = "NetworkMode"
     private const val OPTIMISTIC_TTL_MS = 15_000L
+    private const val MAX_SHELL_OUTPUT_CHARS = 64 * 1024
     const val INVALID_SLOT = -1
 
     data class SimInfo(val subId: Int, val slotIndex: Int) {
@@ -248,7 +249,19 @@ object NetworkModeControl {
         val process = newShellProcess(command) ?: return false
         return try {
             runCatching { process.outputStream.close() }
-            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val output = process.inputStream.bufferedReader().use { reader ->
+                val sb = StringBuilder()
+                val buf = CharArray(4096)
+                while (true) {
+                    val read = reader.read(buf)
+                    if (read < 0) break
+                    val remaining = MAX_SHELL_OUTPUT_CHARS - sb.length
+                    if (remaining > 0) {
+                        sb.append(buf, 0, minOf(read, remaining))
+                    }
+                }
+                sb.toString()
+            }
             val exit = process.waitFor()
             val ok = shellApplySucceeded(exit, output)
             if (!ok) Diag.warn(TAG, "Shell command failed ($exit): $command: ${output.trim()}")
@@ -257,6 +270,7 @@ object NetworkModeControl {
             Diag.warn(TAG, "Shell command could not run: $command", e)
             false
         } finally {
+            runCatching { process.inputStream.close() }
             runCatching { process.errorStream.close() }
             runCatching { process.destroy() }
         }

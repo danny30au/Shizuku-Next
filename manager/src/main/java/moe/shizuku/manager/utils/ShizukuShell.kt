@@ -21,6 +21,8 @@ private val newProcessMethod: Method? by lazy {
     }
 }
 
+private const val MAX_OUTPUT_CHARS = 4 * 1024 * 1024
+
 /**
  * Runs [cmd] as shell through Shizuku and returns its output, or null when it couldn't
  * run at all (server down, permission denied, no output).
@@ -33,7 +35,18 @@ fun runShellCommand(cmd: String): String? {
 
     return try {
         runCatching { process.outputStream.close() }
-        process.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { null }
+        val output = process.inputStream.bufferedReader().use { reader ->
+            val sb = StringBuilder()
+            val buf = CharArray(8192)
+            while (sb.length < MAX_OUTPUT_CHARS) {
+                val maxRead = (MAX_OUTPUT_CHARS - sb.length).coerceAtMost(buf.size)
+                val n = reader.read(buf, 0, maxRead)
+                if (n <= 0) break
+                sb.append(buf, 0, n)
+            }
+            sb.toString()
+        }
+        output.trim().ifEmpty { null }
     } catch (e: Throwable) {
         Log.w(TAG, "Shell command via Shizuku failed: $cmd", e)
         null

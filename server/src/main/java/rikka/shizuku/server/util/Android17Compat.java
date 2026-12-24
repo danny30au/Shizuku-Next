@@ -265,8 +265,31 @@ public class Android17Compat {
         String key = cls.getName() + "#" + name;
         return OVERLOAD_CACHE.computeIfAbsent(key, k -> {
             List<Method> found = new ArrayList<>();
-            for (Method method : cls.getMethods()) {
-                if (name.equals(method.getName())) found.add(method);
+            // Binder proxies ($Stub$Proxy) are private nested classes; invoking methods declared
+            // on them directly fails with IllegalAccessException unless resolved on the public
+            // interface they implement.
+            for (Class<?> iface : cls.getInterfaces()) {
+                if (!java.lang.reflect.Modifier.isPublic(iface.getModifiers())) {
+                    continue;
+                }
+                for (Method method : iface.getMethods()) {
+                    if (name.equals(method.getName())) {
+                        found.add(method);
+                    }
+                }
+            }
+            if (found.isEmpty()) {
+                for (Method method : cls.getMethods()) {
+                    if (name.equals(method.getName())) {
+                        if (!java.lang.reflect.Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
+                            try {
+                                method.setAccessible(true);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        found.add(method);
+                    }
+                }
             }
             return Collections.unmodifiableList(found);
         });

@@ -341,12 +341,19 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
     }
 
     LaunchedEffect(Unit) {
-        for (line in incoming) {
+        val batch = ArrayList<ShellLine>(64)
+        for (first in incoming) {
+            batch.clear()
+            batch.add(first)
+            while (batch.size < 256) {
+                val next = incoming.tryReceive().getOrNull() ?: break
+                batch.add(next)
+            }
             val atBottom = !listState.canScrollForward
-            lines.add(line)
+            lines.addAll(batch)
             if (lines.size > MAX_LINES) lines.removeRange(0, lines.size - MAX_LINES)
             // Follow the output unless the reader has scrolled back to read something.
-            if (atBottom) listState.scrollToItem(lines.lastIndex)
+            if (atBottom && lines.isNotEmpty()) listState.scrollToItem(lines.lastIndex)
         }
     }
 

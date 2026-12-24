@@ -75,7 +75,7 @@ object ShizukuStateMachine {
 
     fun get(): State = stateRecord.get().state
 
-    private fun transition(transform: (State) -> State) {
+    private fun transition(transform: (StateRecord) -> State): State {
         // The new state has to come from the state that was actually replaced. Computing it
         // from a stale read logged and announced a transition that was not the one stored, and
         // two fast transitions could leave the listeners on the wrong one.
@@ -83,8 +83,8 @@ object ShizukuStateMachine {
         var newState: State
         while (true) {
             oldRecord = stateRecord.get()
-            newState = transform(oldRecord.state)
-            if (oldRecord.state == newState) return
+            newState = transform(oldRecord)
+            if (oldRecord.state == newState) return oldRecord.state
             val nextStartingSince = if (newState == State.STARTING) {
                 SystemClock.elapsedRealtime()
             } else {
@@ -173,6 +173,7 @@ object ShizukuStateMachine {
             }
             Log.d("ShizukuStateMachine", newState.toString())
         }
+        return newState
     }
 
     // Broadcast so automation apps (e.g. MacroDroid/Tasker) can react to
@@ -196,13 +197,17 @@ object ShizukuStateMachine {
             .onFailure { Diag.warn("ShizukuStateMachine", "Could not send the status broadcast", it) }
     }
 
-    fun set(newState: State) = transition { newState }
+    fun set(newState: State) {
+        transition { newState }
+    }
 
-    fun setDead() = transition {
-        when (it) {
-            State.RUNNING -> State.CRASHED
-            State.STOPPING -> State.STOPPED
-            else -> it
+    fun setDead() {
+        transition {
+            when (it.state) {
+                State.RUNNING -> State.CRASHED
+                State.STOPPING -> State.STOPPED
+                else -> it.state
+            }
         }
     }
 
@@ -316,8 +321,14 @@ object ShizukuStateMachine {
      */
     fun update(): State {
         val alive = Shizuku.pingBinder()
-        val state = resolvePolledState(get(), alive, startingAgeMs(), STARTING_GRACE_MS)
-        if (state != get()) set(state)
+        val state = transition { record ->
+            val age = if (record.state == State.STARTING) {
+                (SystemClock.elapsedRealtime() - record.startingSince).coerceAtLeast(0L)
+            } else {
+                null
+            }
+            resolvePolledState(record.state, alive, age, STARTING_GRACE_MS)
+        }
         // Also covers a server that was already running when this process started, or a
         // permission that was revoked behind our back: there is no transition to hook then.
         if (state == State.RUNNING) {

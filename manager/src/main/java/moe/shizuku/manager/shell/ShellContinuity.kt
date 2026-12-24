@@ -1,6 +1,7 @@
 package moe.shizuku.manager.shell
 
 import androidx.compose.runtime.mutableStateListOf
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 
 /**
@@ -14,11 +15,12 @@ import kotlinx.coroutines.channels.Channel
  *
  * [incoming] belongs here for the same reason and takes a little explaining: the command writes
  * its output from another thread through this channel, and the screen drains it on the main one.
- * Left unread while the screen is closed, an unlimited channel simply keeps the lines until it is
- * drained again, so coming back shows everything that arrived in the meantime rather than the
- * gap where the screen was not watching.
+ * Left unread while the screen is closed, a bounded DROP_OLDEST channel keeps the latest lines
+ * until it is drained again without letting runaway output exhaust heap memory.
  */
 object ShellContinuity {
+
+    private const val MAX_BUFFERED_LINES = 2000
 
     /** The working directory and anything exported, carried from command to command. */
     val session: ShellSession by lazy { ShellSession() }
@@ -27,5 +29,8 @@ object ShellContinuity {
     val lines = mutableStateListOf<ShellLine>()
 
     /** Output on its way to [lines]. */
-    val incoming = Channel<ShellLine>(Channel.UNLIMITED)
+    val incoming = Channel<ShellLine>(
+        capacity = MAX_BUFFERED_LINES,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
 }

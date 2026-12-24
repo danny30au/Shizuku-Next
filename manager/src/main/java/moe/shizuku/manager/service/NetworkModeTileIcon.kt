@@ -6,7 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Icon
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
 
 /**
  * A simple text icon for the network mode tile.
@@ -18,12 +18,17 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object NetworkModeTileIcon {
 
-    private val cache = ConcurrentHashMap<String, Icon>()
+    private const val MAX_CACHE_ENTRIES = 16
+    private val cache = LruCache<String, Icon>(MAX_CACHE_ENTRIES)
     private const val CANVAS_SIZE = 192
     private const val MAX_TEXT_WIDTH = 156f
     private const val START_TEXT_SIZE = 104f
 
-    fun get(text: String): Icon = cache.getOrPut(text) { create(text) }
+    fun get(text: String): Icon = cache.get(text) ?: create(text).also { cache.put(text, it) }
+
+    fun clearCache() {
+        cache.evictAll()
+    }
 
     private fun create(text: String): Icon {
         val bitmap = Bitmap.createBitmap(CANVAS_SIZE, CANVAS_SIZE, Bitmap.Config.ARGB_8888)

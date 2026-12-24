@@ -93,6 +93,7 @@ internal object ContributorAvatars {
         // view this turns a forty-kilobyte download into a three-kilobyte one, over a hundred
         // times.
         val sized = requestedSize(url, targetPx)
+        if (!sized.startsWith("https://", ignoreCase = true)) return false
         val connection = (URL(sized).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS

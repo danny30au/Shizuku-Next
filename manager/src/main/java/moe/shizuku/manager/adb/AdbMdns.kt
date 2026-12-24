@@ -29,7 +29,7 @@ class AdbMdns(
     // search that is stopped and started again straight away has not finished with the last one.
     @Volatile
     private var listener = DiscoveryListener(this)
-    private val nsdManager: NsdManager = context.getSystemService(NsdManager::class.java)
+    private val nsdManager: NsdManager = context.applicationContext.getSystemService(NsdManager::class.java)
 
     /**
      * The service being resolved, and the ones found while it was.
@@ -82,9 +82,10 @@ class AdbMdns(
 
     private fun onServiceFound(info: NsdServiceInfo) {
         synchronized(resolveLock) {
+            if (!running) return
             if (pendingResolve == null) {
                 resolve(info)
-            } else {
+            } else if (resolveQueue.size < MAX_RESOLVE_QUEUE) {
                 resolveQueue.add(info)
             }
         }
@@ -201,6 +202,7 @@ class AdbMdns(
     }
 
     companion object {
+        private const val MAX_RESOLVE_QUEUE = 64
         const val TLS_CONNECT = "_adb-tls-connect._tcp"
         const val TLS_PAIRING = "_adb-tls-pairing._tcp"
         const val TAG = "AdbMdns"

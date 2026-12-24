@@ -11,9 +11,11 @@ import moe.shizuku.manager.ktx.logd
 import moe.shizuku.manager.ktx.isUserUnlockedCompat
 import moe.shizuku.manager.manage.Activities
 import moe.shizuku.manager.manage.LabSwitch
+import moe.shizuku.manager.manage.SwitchIcon
 import moe.shizuku.manager.receiver.UserUnlockedStarter
 import moe.shizuku.manager.receiver.WatchdogAlarmReceiver
 import moe.shizuku.manager.service.HidingWatchService
+import moe.shizuku.manager.service.NetworkModeTileIcon
 import moe.shizuku.manager.service.RingerLockService
 import moe.shizuku.manager.service.WatchdogService
 import moe.shizuku.manager.ui.component.ContributorAvatars
@@ -183,6 +185,8 @@ class ShizukuApplication : Application() {
         clearModuleBannerCache()
         clearRepoBannerCache()
         clearCatalogAvatarCache()
+        SwitchIcon.clearCache()
+        NetworkModeTileIcon.clearCache()
     }
 
 }

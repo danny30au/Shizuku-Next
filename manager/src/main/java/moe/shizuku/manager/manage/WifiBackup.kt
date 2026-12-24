@@ -231,6 +231,9 @@ object WifiBackup {
     /** The name their files use for a label of ours. */
     internal fun securityName(label: String): String = label.trim().uppercase().ifEmpty { "OPEN" }
 
+    private const val MAX_DECOMPRESSED_BYTES = 16 * 1024 * 1024
+    private val secureRandom by lazy { SecureRandom() }
+
     internal fun gzip(content: ByteArray): ByteArray =
         ByteArrayOutputStream().use { out ->
             GZIPOutputStream(out).use { gzip -> gzip.write(content) }
@@ -238,7 +241,21 @@ object WifiBackup {
         }
 
     internal fun gunzip(content: ByteArray): ByteArray =
-        GZIPInputStream(content.inputStream()).use { it.readBytes() }
+        GZIPInputStream(content.inputStream()).use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_DECOMPRESSED_BYTES) {
+                    throw IllegalArgumentException("Decompressed backup exceeds $MAX_DECOMPRESSED_BYTES bytes")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
 
     /**
      * The container: the format byte, a fresh salt, a fresh initialisation vector, then the
@@ -247,8 +264,8 @@ object WifiBackup {
      */
     @RequiresApi(Build.VERSION_CODES.O)
     internal fun encrypt(content: ByteArray, password: String, format: Format): ByteArray {
-        val salt = ByteArray(SALT_BYTES).also { SecureRandom().nextBytes(it) }
-        val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }
+        val salt = ByteArray(SALT_BYTES).also { secureRandom.nextBytes(it) }
+        val iv = ByteArray(IV_BYTES).also { secureRandom.nextBytes(it) }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key(password, salt), GCMParameterSpec(TAG_BITS, iv))
 
@@ -272,11 +289,18 @@ object WifiBackup {
 
     @RequiresApi(Build.VERSION_CODES.O)
     private fun key(password: String, salt: ByteArray): SecretKeySpec {
-        val spec = PBEKeySpec(password.toCharArray(), salt, ITERATIONS, KEY_BITS)
-        val stretched = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            .generateSecret(spec)
-            .encoded
-
-        return SecretKeySpec(stretched, ALGORITHM)
+        val chars = password.toCharArray()
+        val spec = PBEKeySpec(chars, salt, ITERATIONS, KEY_BITS)
+        var stretched: ByteArray? = null
+        return try {
+            stretched = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec)
+                .encoded
+            SecretKeySpec(stretched, ALGORITHM)
+        } finally {
+            spec.clearPassword()
+            chars.fill('\u0000')
+            stretched?.fill(0)
+        }
     }
 }

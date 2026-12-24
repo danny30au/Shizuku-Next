@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
@@ -137,8 +138,9 @@ class StarterActivity : AppBarActivity() {
                     }
                 }
 
-                if (message != 0) {
-                    MaterialAlertDialogBuilder(this)
+                if (message != 0 && !isFinishing && !isDestroyed) {
+                    errorDialog?.dismiss()
+                    errorDialog = MaterialAlertDialogBuilder(this)
                         .setMessage(message)
                         .setPositiveButton(android.R.string.ok, null)
                         .show()
@@ -173,8 +175,11 @@ class StarterActivity : AppBarActivity() {
     /** The payload's report arrives only while a system start is waiting. */
     private var payloadStageReceiver: BroadcastReceiver? = null
     private var finishRunnable: Runnable? = null
+    private var errorDialog: AlertDialog? = null
 
     override fun onDestroy() {
+        errorDialog?.dismiss()
+        errorDialog = null
         finishRunnable?.let { window?.decorView?.removeCallbacks(it) }
         finishRunnable = null
         viewModel.agentStopped = null

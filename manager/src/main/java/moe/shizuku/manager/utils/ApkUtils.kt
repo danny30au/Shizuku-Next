@@ -61,43 +61,44 @@ fun File.changePackageName(
     displayName: String? = null,
 ): File {
     Log.i(TAG, "Loading APK")
-    val module = ApkModule.loadApkFile(this)
-    // A module whose manifest could not be parsed comes back with none, and passing that on ends
-    // in an NPE from somewhere inside the library rather than in a sentence the screen can show.
-    val manifest = module.androidManifest
-        ?: throw IllegalStateException("The APK's manifest could not be read")
+    return ApkModule.loadApkFile(this).use { module ->
+        // A module whose manifest could not be parsed comes back with none, and passing that on ends
+        // in an NPE from somewhere inside the library rather than in a sentence the screen can show.
+        val manifest = module.androidManifest
+            ?: throw IllegalStateException("The APK's manifest could not be read")
 
-    Log.i(TAG, "Changing package name")
-    val oldPkgName = manifest.packageName
-        ?: throw IllegalStateException("The APK's manifest has no package name")
+        Log.i(TAG, "Changing package name")
+        val oldPkgName = manifest.packageName
+            ?: throw IllegalStateException("The APK's manifest has no package name")
 
-    // Renaming the package renames the app but not everything it is called by. Intent filter
-    // actions (`<pkg>.START`, `.STOP`, the watchdog actions, the two request actions), the
-    // non-exported-receiver permission and provider authorities are all strings in this same
-    // manifest that carry the old name, and leaving them is what makes a hidden copy unreachable:
-    // its own actions match no filter, and the actions that do match are rejected by code that
-    // compares against the runtime package name (issue #86). Authorities used to be the only one
-    // handled here; the walk below does all of them, and is what makes the copy whole. The new
-    // name goes on in [renamePackage], after that walk, and not here before it: see there for what
-    // writing it first did to every hidden copy (issue #94).
-    Log.i(TAG, "Rewriting what the package name is written into")
-    val rewritten = manifest.renamePackage(oldPkgName, newPkgName)
-    Log.i(TAG, "Rewrote $rewritten manifest values that carried $oldPkgName")
+        // Renaming the package renames the app but not everything it is called by. Intent filter
+        // actions (`<pkg>.START`, `.STOP`, the watchdog actions, the two request actions), the
+        // non-exported-receiver permission and provider authorities are all strings in this same
+        // manifest that carry the old name, and leaving them is what makes a hidden copy unreachable:
+        // its own actions match no filter, and the actions that do match are rejected by code that
+        // compares against the runtime package name (issue #86). Authorities used to be the only one
+        // handled here; the walk below does all of them, and is what makes the copy whole. The new
+        // name goes on in [renamePackage], after that walk, and not here before it: see there for what
+        // writing it first did to every hidden copy (issue #94).
+        Log.i(TAG, "Rewriting what the package name is written into")
+        val rewritten = manifest.renamePackage(oldPkgName, newPkgName)
+        Log.i(TAG, "Rewrote $rewritten manifest values that carried $oldPkgName")
 
-    // The name the copy is listed under, when the user asked for one - and after the rewrite, not
-    // before it: whatever they typed is theirs, and a name that happens to begin with the old
-    // package name is not something to rewrite a second time.
-    if (manifest.renameHiddenCopy(displayName)) {
-        Log.i(TAG, "The copy is called $displayName in the launcher")
+        // The name the copy is listed under, when the user asked for one - and after the rewrite, not
+        // before it: whatever they typed is theirs, and a name that happens to begin with the old
+        // package name is not something to rewrite a second time.
+        if (manifest.renameHiddenCopy(displayName)) {
+            Log.i(TAG, "The copy is called $displayName in the launcher")
+        }
+
+        Log.i(TAG, "Inserting signing key")
+        val key = ApkSigner.getSigningKey(maybeCreateSigningKey)
+        val keystore = ApkSigner.keystoreFile
+        val keyInputSource = FileInputSource(keystore, "assets/${keystore.name}")
+        module.add(keyInputSource)
+
+        module.buildAndSign(File(outputDir, "signed.apk"))
     }
-
-    Log.i(TAG, "Inserting signing key")
-    val key = ApkSigner.getSigningKey(maybeCreateSigningKey)
-    val keystore = ApkSigner.keystoreFile
-    val keyInputSource = FileInputSource(keystore, "assets/${keystore.name}")
-    module.add(keyInputSource)
-
-    return module.buildAndSign(File(outputDir, "signed.apk"))
 }
 
 /**
@@ -118,28 +119,27 @@ fun createStubApk(pkgName: String, targetPackage: String, outputDir: File): File
 
     val dex = appContext.assets.open(STUB_DEX_ASSET).use { it.readBytes() }
 
-    val module =
-        stubApkModule(
-            dex = dex,
-            pkgName = pkgName,
-            targetPackage = targetPackage,
-            label = "${getAppLabel()} Stub",
-            iconReference = R.drawable.ic_launcher,
-            // The most this package can ever claim. The stub carries the original package name, so
-            // Google Play sees that app installed and offers the store's version over it - which
-            // is what issue #73 reports: an update that cannot work, and that would take the
-            // stub's place if it did. A code above the store's own ceiling (2,100,000,000) is the
-            // one no release can outrank, so nothing is ever offered for it again.
-            versionCode = STUB_VERSION_CODE,
-            // The fork's own version name rather than a made-up one: this is what the app-info
-            // page and the store's row show, and a stub reading "1.0.0" is what made it look like
-            // an outdated copy of the original.
-            versionName = getVersionName(),
-            targetSdk = app.applicationInfo.targetSdkVersion,
-            minSdk = app.applicationInfo.minSdkVersion
-        )
-
-    return module.buildAndSign(outFile, maybeCreateSigningKey = true)
+    return stubApkModule(
+        dex = dex,
+        pkgName = pkgName,
+        targetPackage = targetPackage,
+        label = "${getAppLabel()} Stub",
+        iconReference = R.drawable.ic_launcher,
+        // The most this package can ever claim. The stub carries the original package name, so
+        // Google Play sees that app installed and offers the store's version over it - which
+        // is what issue #73 reports: an update that cannot work, and that would take the
+        // stub's place if it did. A code above the store's own ceiling (2,100,000,000) is the
+        // one no release can outrank, so nothing is ever offered for it again.
+        versionCode = STUB_VERSION_CODE,
+        // The fork's own version name rather than a made-up one: this is what the app-info
+        // page and the store's row show, and a stub reading "1.0.0" is what made it look like
+        // an outdated copy of the original.
+        versionName = getVersionName(),
+        targetSdk = app.applicationInfo.targetSdkVersion,
+        minSdk = app.applicationInfo.minSdkVersion
+    ).use { module ->
+        module.buildAndSign(outFile, maybeCreateSigningKey = true)
+    }
 }
 
 private fun ApkModule.buildAndSign(

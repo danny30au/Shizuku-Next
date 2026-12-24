@@ -205,13 +205,24 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
      */
     private fun softwareEncryptionKey(): Key {
         adbKeyStore.getString(PREF_SOFTWARE_KEY)?.let { stored ->
-            return SecretKeySpec(Base64.decode(stored, Base64.NO_WRAP), "AES")
+            val decoded = runCatching { Base64.decode(stored, Base64.NO_WRAP) }.getOrNull()
+            if (decoded != null && decoded.size == 32) {
+                return try {
+                    SecretKeySpec(decoded, "AES")
+                } finally {
+                    decoded.fill(0)
+                }
+            }
         }
 
         val bytes = ByteArray(32)
-        SecureRandom().nextBytes(bytes)
-        adbKeyStore.putString(PREF_SOFTWARE_KEY, String(Base64.encode(bytes, Base64.NO_WRAP)))
-        return SecretKeySpec(bytes, "AES")
+        return try {
+            SecureRandom().nextBytes(bytes)
+            adbKeyStore.putString(PREF_SOFTWARE_KEY, String(Base64.encode(bytes, Base64.NO_WRAP)))
+            SecretKeySpec(bytes, "AES")
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     private fun encrypt(plaintext: ByteArray, aad: ByteArray?): ByteArray? {
@@ -282,7 +293,12 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
             val keyPair = keyPairGenerator.generateKeyPair()
             privateKey = keyPair.private as RSAPrivateKey
 
-            ciphertext = encrypt(privateKey.encoded, aad)
+            val encodedKey = privateKey.encoded
+            ciphertext = try {
+                encrypt(encodedKey, aad)
+            } finally {
+                encodedKey?.fill(0)
+            }
             if (ciphertext != null) {
                 adbKeyStore.put(ciphertext)
             }

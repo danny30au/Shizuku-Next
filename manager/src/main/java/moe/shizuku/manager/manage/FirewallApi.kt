@@ -3,6 +3,7 @@ package moe.shizuku.manager.manage
 import android.os.Build
 import android.os.IBinder
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 import moe.shizuku.manager.utils.Diag
 import rikka.shizuku.ShizukuBinderWrapper
@@ -83,12 +84,26 @@ object FirewallApi {
             .getMethod("asInterface", IBinder::class.java)
     }
 
+    private val interfaceClass: Class<*>? by lazy {
+        runCatching { Class.forName("android.net.IConnectivityManager") }.getOrNull()
+    }
+
     private val methodCache = ConcurrentHashMap<String, Method>()
 
-    private fun cachedMethod(service: Any, name: String, vararg paramTypes: Class<*>?): Method =
-        methodCache[name] ?: service.javaClass.getMethod(name, *paramTypes).also {
-            methodCache[name] = it
+    private fun cachedMethod(service: Any, name: String, vararg paramTypes: Class<*>?): Method {
+        methodCache[name]?.let { return it }
+        val iface = interfaceClass
+        val method = if (iface != null && iface.isInstance(service)) {
+            runCatching { iface.getMethod(name, *paramTypes) }.getOrNull()
+        } else {
+            null
+        } ?: service.javaClass.getMethod(name, *paramTypes).apply {
+            if (!Modifier.isPublic(declaringClass.modifiers)) {
+                isAccessible = true
+            }
         }
+        return methodCache.putIfAbsent(name, method) ?: method
+    }
 
     /**
      * Whether the chain is on, or null when the platform cannot be asked.

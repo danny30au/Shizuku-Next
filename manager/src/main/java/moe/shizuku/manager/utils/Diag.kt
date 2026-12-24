@@ -87,6 +87,10 @@ object Diag {
                     entries.addLast(
                         Entry(at, parts[1].firstOrNull() ?: 'I', parts[2], parts.drop(3).joinToString(""))
                     )
+                    if (entries.size > MAX_LINES) {
+                        entries.removeFirst()
+                        pruned = true
+                    }
                 }
             }
         }

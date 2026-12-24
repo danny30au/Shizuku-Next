@@ -75,6 +75,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.module.AdbModuleManager
@@ -515,6 +517,9 @@ private val repoBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+private val repoBannerFetches = Semaphore(6)
+private const val MAX_REPO_BANNER_BYTES = 4 * 1024 * 1024
+
 internal fun clearRepoBannerCache() {
     repoBannerCache.evictAll()
 }
@@ -547,7 +552,9 @@ private fun BoxScope.RepoBanner(url: String?) {
 
         val decoded = withContext(Dispatchers.IO) {
             try {
-                val bytes = ModuleCatalog.download(url)
+                val bytes = repoBannerFetches.withPermit {
+                    ModuleCatalog.download(url, MAX_REPO_BANNER_BYTES)
+                }
                 decodeSampledBanner(bytes, 512)
             } catch (e: CancellationException) {
                 throw e

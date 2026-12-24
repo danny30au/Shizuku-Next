@@ -113,6 +113,8 @@ object ForcedWirelessDebugging {
     private const val DISPLACEMENT_CONFIRM_MS = 1_000L
     private const val DISPLACEMENT_POLL_MS = 250L
 
+    private val reservationLock = Any()
+
     @Volatile
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
 
@@ -350,9 +352,11 @@ object ForcedWirelessDebugging {
         // The reservation's own class does not exist below Android 8, which is also the only
         // platform where there is never a reservation to release.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        runCatching { reservation?.close() }
+        val current = synchronized(reservationLock) {
+            reservation.also { reservation = null }
+        }
+        runCatching { current?.close() }
             .onFailure { Diag.warn(AppConstants.TAG, "Could not close the local-only hotspot", it) }
-        reservation = null
     }
 
     fun isHotspotRunning(): Boolean = reservation != null
@@ -414,7 +418,14 @@ object ForcedWirelessDebugging {
         repeat(attempts) { attempt ->
             val result = attemptHotspot(wifi, attempt, attempts)
             if (result.reservation != null) {
-                reservation = result.reservation
+                val previous = synchronized(reservationLock) {
+                    val prev = reservation
+                    reservation = result.reservation
+                    prev
+                }
+                if (previous != null && previous !== result.reservation) {
+                    runCatching { previous.close() }
+                }
                 log("local-only hotspot is up")
                 return true
             }
@@ -449,7 +460,9 @@ object ForcedWirelessDebugging {
                                 override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
                                     answered = true
                                     if (cont.isActive) {
-                                        cont.resume(res)
+                                        cont.resume(res) { _, value, _ ->
+                                            runCatching { value.close() }
+                                        }
                                     } else {
                                         runCatching { res.close() }
                                     }

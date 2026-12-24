@@ -5,12 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.util.LruCache
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorNode
 import androidx.compose.ui.graphics.vector.VectorPath
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The switch's own icon, in a shape a tile and a widget can use.
@@ -22,14 +22,20 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object SwitchIcon {
 
+    private const val MAX_CACHE_ENTRIES = 32
+
     private data class CacheKey(val name: String, val sizePx: Int)
 
-    private val cache = ConcurrentHashMap<CacheKey, Bitmap>()
+    private val cache = LruCache<CacheKey, Bitmap>(MAX_CACHE_ENTRIES)
 
     /** [image] drawn [sizePx] square in white, or a cached copy of it. */
     fun bitmap(image: ImageVector, sizePx: Int): Bitmap {
         val key = CacheKey(image.name, sizePx)
-        return cache.getOrPut(key) { render(image, sizePx) }
+        return cache.get(key) ?: render(image, sizePx).also { cache.put(key, it) }
+    }
+
+    fun clearCache() {
+        cache.evictAll()
     }
 
     private fun render(image: ImageVector, sizePx: Int): Bitmap {
@@ -255,8 +261,7 @@ object SwitchIcon {
             }
         }
 
-        val transformed = Path(outline)
-        transformed.transform(matrix)
-        canvas.drawPath(transformed, paint)
+        outline.transform(matrix)
+        canvas.drawPath(outline, paint)
     }
 }

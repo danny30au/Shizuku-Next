@@ -170,7 +170,11 @@ object AdbStarter {
                     viaTcp = true
                     runCatching {
                         client.command("tcpip:$activePort")
-                    }.onFailure { if (it !is EOFException && it !is SocketException) throw it } // Expected when ADB restarts in TCP mode
+                    }.onFailure {
+                        if (it !is EOFException && it !is SocketException && it !is SSLException) {
+                            throw it
+                        }
+                    } // Expected when ADB restarts in TCP mode (including TLS reset)
 
                     // adbd restarts on the new port; wait until it actually listens so
                     // the connect below targets a live socket (instead of the stale one).

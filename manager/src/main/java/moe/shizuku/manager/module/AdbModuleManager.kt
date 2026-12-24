@@ -399,6 +399,9 @@ object AdbModuleManager {
             }
         } finally {
             runCatching { process.destroy() }
+            runCatching { process.outputStream.close() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
             // A run that has ended is not something to stop, so the entry goes as soon as it does -
             // whether it ended on its own, on the clock, or on the stop button.
             if (moduleId != null) actions.remove(moduleId, process)

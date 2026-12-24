@@ -2,6 +2,7 @@ package moe.shizuku.manager.module
 
 import android.os.Build
 import android.os.SystemClock
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
@@ -225,6 +226,9 @@ object ModuleCatalog {
         verified[key]?.let { return it }
 
         val holds = holdsModule(repo) ?: return false
+        if (verified.size >= MAX_VERIFIED_ENTRIES) {
+            verified.clear()
+        }
         verified[key] = holds
 
         return holds
@@ -466,7 +470,7 @@ object ModuleCatalog {
         }
 
     /** The bytes of an asset. A module is a few hundred kilobytes at most, so it is held whole. */
-    suspend fun download(url: String): ByteArray =
+    suspend fun download(url: String, maxBytes: Int = MAX_MODULE_DOWNLOAD_BYTES): ByteArray =
         withContext(Dispatchers.IO) {
             var failure: Exception? = null
 
@@ -474,8 +478,9 @@ object ModuleCatalog {
                 currentCoroutineContext().ensureActive()
                 try {
                     return@withContext open(candidate).use { response ->
-                        response.body?.bytes()
+                        val body = response.body
                             ?: throw ModuleCatalogException("The download came back empty.")
+                        readBoundedBytes(body.byteStream(), maxBytes)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -507,8 +512,27 @@ object ModuleCatalog {
 
     private fun getOnce(url: String, httpClient: OkHttpClient = client): String =
         open(url, httpClient).use { response ->
-            response.body?.string() ?: throw ModuleCatalogException("The answer came back empty.")
+            val body = response.body ?: throw ModuleCatalogException("The answer came back empty.")
+            String(readBoundedBytes(body.byteStream(), MAX_TEXT_RESPONSE_BYTES), Charsets.UTF_8)
         }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+        stream.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw ModuleCatalogException("The response exceeded the allowed size limit.")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        }
+    }
 
     private fun open(url: String, httpClient: OkHttpClient = client): Response {
         val request = Request.Builder().url(url).header("User-Agent", USER_AGENT).build()
@@ -560,6 +584,9 @@ object ModuleCatalog {
 
     /** How many repositories are checked at once: enough to be quick, few enough to be polite. */
     private const val MODULE_CHECKS_AT_ONCE = 6
+    private const val MAX_VERIFIED_ENTRIES = 2048
+    private const val MAX_TEXT_RESPONSE_BYTES = 8 * 1024 * 1024
+    private const val MAX_MODULE_DOWNLOAD_BYTES = 32 * 1024 * 1024
 
     /** What each repository turned out to hold, so a refresh does not ask the same question twice. */
     private val verified = ConcurrentHashMap<String, Boolean>()

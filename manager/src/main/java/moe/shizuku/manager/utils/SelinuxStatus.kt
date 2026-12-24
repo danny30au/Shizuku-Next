@@ -29,10 +29,22 @@ fun readSelinuxMode(): SelinuxMode? {
             .start()
         try {
             runCatching { process.outputStream.close() }
-            val out = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            val out = process.inputStream.bufferedReader().use { reader ->
+                val sb = StringBuilder()
+                val buf = CharArray(256)
+                while (true) {
+                    val read = reader.read(buf)
+                    if (read < 0) break
+                    val remaining = 4096 - sb.length
+                    if (remaining > 0) sb.append(buf, 0, minOf(read, remaining))
+                }
+                sb.toString().trim()
+            }
             process.waitFor()
             out
         } finally {
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
             runCatching { process.destroy() }
         }
     }.getOrNull() ?: return null

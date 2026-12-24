@@ -75,7 +75,7 @@ class ModuleJsBridge(
     @JavascriptInterface
     fun openSettings(): String {
         // A JavascriptInterface method runs on the WebView's bridge thread; the screens do not.
-        Handler(Looper.getMainLooper()).post(openSettings)
+        mainHandler.post(openSettings)
         return ModuleWebUi.ackJson()
     }
 
@@ -97,9 +97,15 @@ class ModuleJsBridge(
  * The check is a search rather than a parse on purpose: the answer to a missing option is the same
  * whatever else the object holds, and a malformed one is the page's to fix.
  */
+private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+
+private val UNSUPPORTED_OPTION_PATTERNS = listOf("stdin", "cwd", "env", "envVars", "workingDirectory")
+    .map { name -> name to Regex("\"\\s*$name\\s*\"") }
+
 internal fun unsupportedOption(optionsJson: String?): String? {
     val json = optionsJson?.takeIf { it.isNotBlank() } ?: return null
 
-    return listOf("stdin", "cwd", "env", "envVars", "workingDirectory")
-        .firstOrNull { name -> Regex("\"\\s*$name\\s*\"").containsMatchIn(json) }
+    return UNSUPPORTED_OPTION_PATTERNS
+        .firstOrNull { (_, pattern) -> pattern.containsMatchIn(json) }
+        ?.first
 }

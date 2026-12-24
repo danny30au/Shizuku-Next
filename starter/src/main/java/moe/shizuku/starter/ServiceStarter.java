@@ -112,7 +112,9 @@ public class ServiceStarter {
                 provider = ActivityManagerApis.getContentProviderExternal(name, userId, null, name);
                 if (provider == null) {
                     Log.w(TAG, String.format("provider is null %s %d, attempt %d", name, userId, attempt));
-                    Thread.sleep(PROVIDER_RETRY_DELAY_MS);
+                    if (attempt < PROVIDER_ATTEMPTS) {
+                        Thread.sleep(PROVIDER_RETRY_DELAY_MS);
+                    }
                 }
             }
             if (provider == null) {
@@ -123,6 +125,12 @@ public class ServiceStarter {
                 Log.e(TAG, String.format("provider is dead %s %d", name, userId));
 
                 if (retry) {
+                    try {
+                        ActivityManagerApis.removeContentProviderExternal(name, null);
+                    } catch (Throwable tr) {
+                        Log.w(TAG, "removeContentProviderExternal", tr);
+                    }
+                    provider = null;
                     // For unknown reason, sometimes this could happens
                     // Kill Shizuku app and try again could work
                     ActivityManagerApis.forceStopPackageNoThrow(managerPackageName, userId);

@@ -70,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -228,10 +229,13 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
         cancelling.set(false)
         progress = FileOperations.Progress(stage, "", 0, 0)
         scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                work({ report -> progress = report }, { cancelling.get() })
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    work({ report -> progress = report }, { cancelling.get() })
+                }
+            } finally {
+                progress = null
             }
-            progress = null
             if (result is FileOperations.Outcome.Failed) {
                 Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
             }
@@ -564,6 +568,9 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                         .weight(1f)
                 ) {
                 val listState = rememberLazyListState()
+                val dateFormat = remember(LocalConfiguration.current) {
+                    DateFormat.getDateInstance(DateFormat.SHORT)
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -602,7 +609,7 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     FileRow(
                         icon = kindOf(entry.name, entry.directory).icon,
                         name = entry.name,
-                        detail = if (entry.directory) null else detail(entry),
+                        detail = if (entry.directory) null else detail(entry, dateFormat),
                         selected = full in selected,
                         selecting = selecting,
                         onClick = {
@@ -1036,8 +1043,8 @@ private fun ensureZipSuffix(name: String): String =
     if (name.endsWith(".zip", ignoreCase = true)) name else "$name.zip"
 
 /** Size and date on one line: the two things that decide whether a file is the one you want. */
-private fun detail(entry: PrivilegedFiles.Entry): String {
-    val date = DateFormat.getDateInstance(DateFormat.SHORT).format(Date(entry.modified))
+private fun detail(entry: PrivilegedFiles.Entry, dateFormat: DateFormat): String {
+    val date = dateFormat.format(Date(entry.modified))
     return "${sizeText(entry.size)} · $date"
 }
 

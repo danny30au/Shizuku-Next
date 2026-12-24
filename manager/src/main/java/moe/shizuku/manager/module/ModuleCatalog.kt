@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -169,7 +171,19 @@ object ModuleCatalog {
      */
     suspend fun modules(topics: List<String> = MODULE_TOPICS): List<ModuleRepo> =
         withContext(Dispatchers.IO) {
-            val answers = topics.map { topic -> runCatching { searchTopic(topic) } }
+            val answers = coroutineScope {
+                topics.map { topic ->
+                    async {
+                        try {
+                            Result.success(searchTopic(topic))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Result.failure(e)
+                        }
+                    }
+                }.awaitAll()
+            }
 
             // One topic failing is one topic's worth of modules missing; every one of them failing
             // is the search being unavailable, and that is worth saying rather than showing an
@@ -230,9 +244,14 @@ object ModuleCatalog {
             .distinct()
 
         for (branch in branches) {
-            val text = runCatching {
+            currentCoroutineContext().ensureActive()
+            val text = try {
                 get("https://raw.githubusercontent.com/${repo.fullName}/$branch/module.prop")
-            }.getOrNull() ?: continue
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                continue
+            }
 
             return ModuleProp.parse(text) != null
         }
@@ -243,8 +262,13 @@ object ModuleCatalog {
     /** The newest release of [repoFullName], or null when it has never published one. */
     suspend fun latestRelease(repoFullName: String): Release? =
         withContext(Dispatchers.IO) {
-            runCatching { json.decodeFromString<Release>(get("https://api.github.com/repos/$repoFullName/releases/latest")) }
-                .getOrNull()
+            try {
+                json.decodeFromString<Release>(get("https://api.github.com/repos/$repoFullName/releases/latest"))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
 
     private val client = OkHttpClient.Builder()
@@ -306,7 +330,7 @@ object ModuleCatalog {
                 checkedApps.value = if (selected == null) checkedApps.value - key else checkedApps.value + (key to selected)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                if (e is HttpStatusException && e.code in setOf(403, 429)) {
+                if (e is HttpStatusException && e.code in RATE_LIMIT_HTTP_CODES) {
                     limitedUntil = SystemClock.elapsedRealtime() + 300_000
                 }
             }
@@ -355,7 +379,7 @@ object ModuleCatalog {
                 ModuleRepo.RepoRelease(release.tag, release.name, release.publishedAt.orEmpty(), asset.url, fromGitHub = true)
             }
 
-    private fun String.isSplitBundle(): Boolean = substringAfterLast('.').lowercase() in setOf("apks", "apkm", "xapk")
+    private fun String.isSplitBundle(): Boolean = substringAfterLast('.').lowercase() in SPLIT_EXTENSIONS
 
     private fun isConfigSplit(name: String): Boolean = name.contains("split_config", true)
 
@@ -391,7 +415,13 @@ object ModuleCatalog {
      */
     suspend fun updateManifest(url: String): ModuleUpdate? =
         withContext(Dispatchers.IO) {
-            runCatching { json.decodeFromString<ModuleUpdate>(get(url)) }.getOrNull()
+            try {
+                json.decodeFromString<ModuleUpdate>(get(url))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
 
     /**
@@ -495,29 +525,27 @@ object ModuleCatalog {
      * assets but refuse API requests, so an API call is never sent to them.
      */
     internal fun candidateUrls(url: String): List<String> {
-        if (!isGitHub(url)) return listOf(url)
-
-        val mirrors = if (isGitHubApi(url)) API_MIRRORS else FILE_MIRRORS
-        return listOf(url) + mirrors.map { mirror -> mirror + url }
-    }
-
-    private fun isGitHub(url: String): Boolean {
-        val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return false
-        return host == "api.github.com" ||
+        val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return listOf(url)
+        val isGitHubHost = host == "api.github.com" ||
             host == "github.com" ||
             host == "codeload.github.com" ||
             host.endsWith(".githubusercontent.com")
-    }
+        if (!isGitHubHost) return listOf(url)
 
-    private fun isGitHubApi(url: String): Boolean =
-        runCatching { URI(url).host?.lowercase() }.getOrNull() == "api.github.com"
+        val mirrors = if (host == "api.github.com") API_MIRRORS else FILE_MIRRORS
+        return listOf(url) + mirrors.map { mirror -> mirror + url }
+    }
 
     /**
      * A 403 is both a rate limit and a refusal, and this app only asks for public resources, so
      * trying a mirror is worthwhile. A 404 or a bad request will be the same everywhere.
      */
     private fun canTryAnother(e: Exception): Boolean =
-        e !is HttpStatusException || e.code !in setOf(400, 401, 404, 422)
+        e !is HttpStatusException || e.code !in NON_RETRYABLE_HTTP_CODES
+
+    private val SPLIT_EXTENSIONS = setOf("apks", "apkm", "xapk")
+    private val RATE_LIMIT_HTTP_CODES = setOf(403, 429)
+    private val NON_RETRYABLE_HTTP_CODES = setOf(400, 401, 404, 422)
 
     private class HttpStatusException(val code: Int, message: String) :
         ModuleCatalogException(message)

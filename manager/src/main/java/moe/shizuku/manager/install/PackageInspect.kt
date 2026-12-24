@@ -11,6 +11,7 @@ import java.io.IOException
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.files.PrivilegedFiles
@@ -37,6 +38,8 @@ import moe.shizuku.manager.utils.Diag
 object PackageInspect {
 
     private const val TAG = "PackageInspect"
+    private val VERSION_CODE_REGEX = Regex("versionCode=(\\d+)")
+    private val VERSION_NAME_REGEX = Regex("versionName=(\\S+)")
 
     /** What a package is, as its own manifest declares it. */
     data class Details(
@@ -70,8 +73,8 @@ object PackageInspect {
             )
         }.getOrNull() ?: return@withContext Installed(null, null)
 
-        val code = Regex("versionCode=(\\d+)").find(output)?.groupValues?.get(1)?.toLongOrNull()
-        val name = Regex("versionName=(\\S+)").find(output)?.groupValues?.get(1)
+        val code = VERSION_CODE_REGEX.find(output)?.groupValues?.get(1)?.toLongOrNull()
+        val name = VERSION_NAME_REGEX.find(output)?.groupValues?.get(1)
         if (code == null && name == null) null else Installed(name, code)
     }
 
@@ -119,6 +122,8 @@ object PackageInspect {
                 minSdk = application?.minSdkVersion ?: 0,
                 permissions = info.requestedPermissions?.toList().orEmpty()
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Diag.warn(TAG, "reading ${path.substringAfterLast('/')} failed", t)
             null
@@ -159,7 +164,8 @@ object PackageInspect {
     private fun extractBase(bundle: File, into: File): Boolean {
         ZipFile(bundle).use { zip ->
             val entry = baseEntry(zip) ?: return false
-            if (entry.size <= 0 || entry.size >= into.parentFile!!.usableSpace) return false
+            val usableSpace = into.parentFile?.usableSpace ?: 0L
+            if (entry.size <= 0 || entry.size >= usableSpace) return false
             zip.getInputStream(entry).use { input ->
                 FileOutputStream(into).use { output -> input.copyTo(output, COPY_CHUNK) }
             }
@@ -204,7 +210,8 @@ object PackageInspect {
     private fun copyThroughDescriptor(path: String, into: File) {
         PrivilegedFiles.openRead(path).use { descriptor ->
             // The file browser can fall back here when the handoff would exhaust the cache.
-            if (descriptor.statSize !in 1L until into.parentFile!!.usableSpace) {
+            val usableSpace = into.parentFile?.usableSpace ?: 0L
+            if (descriptor.statSize !in 1L until usableSpace) {
                 throw IOException("Insufficient cache space")
             }
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->

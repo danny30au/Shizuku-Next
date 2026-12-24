@@ -98,7 +98,7 @@ internal object ContributorAvatars {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
             val parent = target.parentFile
             parent?.mkdirs()
-            val staging = File(parent, target.name + ".part")
+            val staging = File.createTempFile(target.name, ".part", parent)
             try {
                 connection.inputStream.use { input ->
                     staging.outputStream().use { output ->
@@ -176,12 +176,18 @@ internal object ContributorAvatars {
     internal fun cacheKey(contributor: Contributor, targetPx: Int): String =
         "${contributor.avatarUrl ?: contributor.name}@$targetPx"
 
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
     private fun fileFor(context: Context, url: String): File {
         val directory = File(context.cacheDir, DISK_DIR).apply { mkdirs() }
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(url.toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        return File(directory, "$digest.img")
+        val bytes = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+        val hex = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            hex[i * 2] = HEX_CHARS[v ushr 4]
+            hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return File(directory, "${String(hex)}.img")
     }
 
 }

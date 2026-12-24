@@ -273,13 +273,15 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val saved = runCatching {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(printed.joinToString("\n").toByteArray())
-            }
-            true
-        }.getOrDefault(false)
+        val snapshot = printed
         scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(snapshot.joinToString("\n").toByteArray())
+                    } != null
+                }.getOrDefault(false)
+            }
             feedback.showSnackbar(
                 context.getString(
                     if (saved) R.string.shell_output_saved else R.string.shell_output_save_failed
@@ -431,11 +433,6 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
             return
         }
         val targetBackend = backend
-
-        // Recorded where the command actually runs rather than where it is submitted, so the
-        // ones filled in from a chip, the library or a suggestion are in the list as well:
-        // what is worth keeping is what ran, not what was typed.
-        history = ShellHistory.record(context, command)
 
         running = true
         scope.launch {
@@ -1398,16 +1395,18 @@ private fun PackagePickerDialog(
     val pm = context.packageManager
     var query by remember { mutableStateOf("") }
     val loading = installed.isEmpty()
-    val apps = remember(installed) { installed.sortedBy { appLabel(pm, it).lowercase() } }
+    val apps = remember(installed) {
+        installed.map { it to appLabel(pm, it) }.sortedBy { it.second.lowercase() }
+    }
 
     val shown = remember(apps, query) {
         val q = query.trim()
         if (q.isEmpty()) {
             apps
         } else {
-            apps.filter {
-                appLabel(pm, it).contains(q, ignoreCase = true) ||
-                    it.packageName.contains(q, ignoreCase = true)
+            apps.filter { (pi, label) ->
+                label.contains(q, ignoreCase = true) ||
+                    pi.packageName.contains(q, ignoreCase = true)
             }
         }
     }
@@ -1439,11 +1438,11 @@ private fun PackagePickerDialog(
                     )
 
                     else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
-                        items(shown, key = { it.rowKey() }) { pi ->
+                        items(shown, key = { it.first.rowKey() }) { (pi, label) ->
                             ListItem(
                                 modifier = Modifier.clickable { onPick(pi) },
                                 leadingContent = { AppIcon(pi) },
-                                headlineContent = { Text(appLabel(pm, pi)) },
+                                headlineContent = { Text(label) },
                                 supportingContent = {
                                     // The package and, for a work copy, the user it belongs
                                     // to: two rows of the same app are not the same app.

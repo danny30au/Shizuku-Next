@@ -19,12 +19,13 @@ public class StubBinderRequestActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        String target = StubForwarding.target(this);
+        Intent intent = getIntent();
+        String target = intent != null ? StubForwarding.target(this) : null;
         if (target != null) {
-            Log.i(StubForwarding.TAG, "Passing " + getIntent().getAction() + " on to " + target);
+            Log.i(StubForwarding.TAG, "Passing " + intent.getAction() + " on to " + target);
             try {
                 startActivity(
-                        StubForwarding.forwarded(getIntent(), target)
+                        StubForwarding.forwarded(intent, target)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP));
             } catch (Throwable tr) {

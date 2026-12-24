@@ -4,12 +4,12 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import androidx.core.os.bundleOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import moe.shizuku.api.BinderContainer
 import moe.shizuku.manager.utils.Logger.LOGGER
@@ -30,6 +30,8 @@ class ShizukuManagerProvider : ShizukuProvider() {
         // Only the provider call still has the sender's PID. A later Root start can share its UID.
         @Volatile internal var lastSender: Sender? = null
             private set
+
+        private val workerDispatcher by lazy { workerHandler.asCoroutineDispatcher() }
     }
 
     override fun onCreate(): Boolean {
@@ -60,12 +62,14 @@ class ShizukuManagerProvider : ShizukuProvider() {
                     try {
                         withTimeout(5000) {
                             ShizukuStateMachine.asFlow().first { it == ShizukuStateMachine.State.RUNNING }
-                            withContext(workerHandler.asCoroutineDispatcher()) {
+                            withContext(workerDispatcher) {
                                 try {
                                     val reply = Bundle()
                                     Shizuku.attachUserService(binder, bundleOf(USER_SERVICE_ARG_TOKEN to token))
-                                    reply!!.putParcelable(EXTRA_BINDER, BinderContainer(Shizuku.getBinder()))
+                                    reply.putParcelable(EXTRA_BINDER, BinderContainer(Shizuku.getBinder()))
                                     reply
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Throwable) {
                                     LOGGER.e(e, "attachUserService $token")
                                     null

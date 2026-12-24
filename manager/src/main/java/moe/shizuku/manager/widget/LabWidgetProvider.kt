@@ -129,7 +129,7 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
         val manager = AppWidgetManager.getInstance(context) ?: return
         fun publish(state: Boolean?) {
             for (id in ids) {
-                manager.updateAppWidget(id, views(context, state, compact = isCompact(context, id)))
+                manager.updateAppWidget(id, views(context, state, compact = isCompact(manager, id)))
             }
         }
         if (switch != LabSwitch.AUTOSTART) return publish(on)
@@ -146,8 +146,8 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
      * mark alone - is the right one. Asked of the instance rather than of the screen, because two
      * instances of the same switch can be different sizes.
      */
-    private fun isCompact(context: Context, id: Int): Boolean {
-        val options = AppWidgetManager.getInstance(context)?.getAppWidgetOptions(id) ?: return false
+    private fun isCompact(manager: AppWidgetManager, id: Int): Boolean {
+        val options = manager.getAppWidgetOptions(id) ?: return false
         return isCompact(options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH))
     }
 

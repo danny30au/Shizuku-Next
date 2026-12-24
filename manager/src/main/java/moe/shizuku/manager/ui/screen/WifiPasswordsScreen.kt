@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.PersistableBundle
 import android.widget.Toast
+import java.io.ByteArrayOutputStream
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -670,7 +671,10 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
 
     pendingImport?.let { bytes ->
         AppAlertDialog(
-            onDismissRequest = { pendingImport = null },
+            onDismissRequest = {
+                pendingImport = null
+                importPassword = ""
+            },
             title = { Text(stringResource(R.string.wifi_backup_password)) },
             text = {
                 OutlinedTextField(
@@ -683,11 +687,13 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
             },
             confirmButton = {
                 PillButton(onClick = {
+                    val password = importPassword
                     pendingImport = null
+                    importPassword = ""
                     scope.launch {
                         busy = true
                         val decoded = withContext(Dispatchers.IO) {
-                            WifiBackup.decode(bytes, importPassword)
+                            WifiBackup.decode(bytes, password)
                         }
                         busy = false
                         when (decoded) {
@@ -701,7 +707,10 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
                 }) { Text(stringResource(android.R.string.ok)) }
             },
             dismissButton = {
-                PillButtonQuiet(onClick = { pendingImport = null }) {
+                PillButtonQuiet(onClick = {
+                    pendingImport = null
+                    importPassword = ""
+                }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             }
@@ -828,8 +837,22 @@ private fun writeFile(context: Context, uri: Uri, bytes: ByteArray): Boolean = r
     context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } != null
 }.getOrDefault(false)
 
+private const val MAX_WIFI_BACKUP_BYTES = 4 * 1024 * 1024
+
 private fun readFile(context: Context, uri: Uri): ByteArray? = runCatching {
-    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > MAX_WIFI_BACKUP_BYTES) return@use null
+            out.write(buf, 0, read)
+        }
+        out.toByteArray()
+    }
 }.getOrNull()
 
 /**

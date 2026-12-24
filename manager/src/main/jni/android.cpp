@@ -1,4 +1,5 @@
 #include <sys/system_properties.h>
+#include <cstdlib>
 #include <cstring>
 #include <climits>
 #include <fcntl.h>

@@ -30,6 +30,9 @@ public class StubAutomationReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent == null) {
+            return;
+        }
         String target = StubForwarding.target(context);
         if (target == null) {
             Log.w(StubForwarding.TAG, "Nothing to forward " + intent.getAction() + " to");

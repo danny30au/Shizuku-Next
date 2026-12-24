@@ -37,9 +37,9 @@ private const val MAX_DATA_LENGTH = 1024 * 1024
 
 class AdbClient(private val host: String, private val port: Int, private val key: AdbKey) : Closeable {
 
-    private lateinit var socket: Socket
-    private lateinit var plainInputStream: DataInputStream
-    private lateinit var plainOutputStream: DataOutputStream
+    private var socket: Socket? = null
+    private var plainInputStream: DataInputStream? = null
+    private var plainOutputStream: DataOutputStream? = null
 
     private var useTls = false
 
@@ -50,34 +50,36 @@ class AdbClient(private val host: String, private val port: Int, private val key
     private var tlsInputStream: DataInputStream? = null
     private var tlsOutputStream: DataOutputStream? = null
 
-    private val inputStream get() = if (useTls) tlsInputStream!! else plainInputStream
-    private val outputStream get() = if (useTls) tlsOutputStream!! else plainOutputStream
+    private val headerBuffer = ByteBuffer.allocate(AdbMessage.HEADER_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
+
+    private val inputStream get() = (if (useTls) tlsInputStream else plainInputStream) ?: error("AdbClient not connected")
+    private val outputStream get() = (if (useTls) tlsOutputStream else plainOutputStream) ?: error("AdbClient not connected")
 
     fun connect() {
+        // Close any previous connection before opening a fresh socket so retries never leak FDs.
+        close()
         // A retry starts from a plain socket. Left over from a failed TLS attempt, useTls and
         // the TLS streams would send the first command down the old, dead socket.
         useTls = false
-        tlsSocket = null
-        tlsInputStream = null
-        tlsOutputStream = null
 
         // Assigned to the field, not a local: close() has to reach the same socket, and a
         // connection that fails halfway must not leave it open.
-        socket = Socket()
+        val plain = Socket()
+        socket = plain
         try {
-            doConnect()
+            doConnect(plain)
         } catch (e: Throwable) {
             close()
             throw e
         }
     }
 
-    private fun doConnect() {
-        socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-        socket.soTimeout = READ_TIMEOUT_MS
-        socket.tcpNoDelay = true
-        plainInputStream = DataInputStream(socket.getInputStream())
-        plainOutputStream = DataOutputStream(socket.getOutputStream())
+    private fun doConnect(plain: Socket) {
+        plain.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        plain.soTimeout = READ_TIMEOUT_MS
+        plain.tcpNoDelay = true
+        plainInputStream = DataInputStream(plain.getInputStream())
+        plainOutputStream = DataOutputStream(plain.getOutputStream())
 
         write(A_CNXN, A_VERSION, A_MAXDATA, "host::")
 
@@ -89,7 +91,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
             write(A_STLS, A_STLS_VERSION, 0)
 
             val sslContext = key.sslContext
-            val tls = sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+            val tls = sslContext.socketFactory.createSocket(plain, host, port, true) as SSLSocket
             // Saved before the handshake, so close() can reach it when the handshake fails.
             tlsSocket = tls
             tls.soTimeout = READ_TIMEOUT_MS
@@ -164,25 +166,23 @@ class AdbClient(private val host: String, private val port: Int, private val key
     }
 
     private fun read(): AdbMessage {
-        val buffer = ByteBuffer.allocate(AdbMessage.HEADER_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
+        headerBuffer.clear()
 
-        inputStream.readFully(buffer.array(), 0, 24)
+        inputStream.readFully(headerBuffer.array(), 0, AdbMessage.HEADER_LENGTH)
 
-        val command = buffer.int
-        val arg0 = buffer.int
-        val arg1 = buffer.int
-        val dataLength = buffer.int
-        val checksum = buffer.int
-        val magic = buffer.int
-        if (dataLength > MAX_DATA_LENGTH) {
+        val command = headerBuffer.int
+        val arg0 = headerBuffer.int
+        val arg1 = headerBuffer.int
+        val dataLength = headerBuffer.int
+        val checksum = headerBuffer.int
+        val magic = headerBuffer.int
+        if (dataLength < 0 || dataLength > MAX_DATA_LENGTH) {
             error("message data length $dataLength is out of range")
         }
-        val data: ByteArray?
-        if (dataLength >= 0) {
-            data = ByteArray(dataLength)
-            inputStream.readFully(data, 0, dataLength)
+        val data: ByteArray? = if (dataLength > 0) {
+            ByteArray(dataLength).also { inputStream.readFully(it, 0, dataLength) }
         } else {
-            data = null
+            ByteArray(0)
         }
         val message = AdbMessage(command, arg0, arg1, dataLength, checksum, magic, data)
         message.validateOrThrow()
@@ -191,32 +191,21 @@ class AdbClient(private val host: String, private val port: Int, private val key
     }
 
     override fun close() {
-        try {
-            plainInputStream.close()
-        } catch (e: Throwable) {
-        }
-        try {
-            plainOutputStream.close()
-        } catch (e: Throwable) {
-        }
-        try {
-            socket.close()
-        } catch (e: Exception) {
-        }
+        runCatching { plainInputStream?.close() }
+        plainInputStream = null
+        runCatching { plainOutputStream?.close() }
+        plainOutputStream = null
+        runCatching { socket?.close() }
+        socket = null
 
         // Not guarded by useTls: a socket created before a failed handshake never set the flag,
         // and it still has to be closed.
-        try {
-            tlsInputStream?.close()
-        } catch (e: Throwable) {
-        }
-        try {
-            tlsOutputStream?.close()
-        } catch (e: Throwable) {
-        }
-        try {
-            tlsSocket?.close()
-        } catch (e: Exception) {
-        }
+        runCatching { tlsInputStream?.close() }
+        tlsInputStream = null
+        runCatching { tlsOutputStream?.close() }
+        tlsOutputStream = null
+        runCatching { tlsSocket?.close() }
+        tlsSocket = null
+        useTls = false
     }
 }

@@ -81,7 +81,8 @@ class WirelessPortHunt(
     private data class State(
         val port: Int = 0,
         val discovering: Boolean = false,
-        val failure: Throwable? = null
+        val failure: Throwable? = null,
+        val closed: Boolean = false
     )
 
     private val appContext = context.applicationContext
@@ -131,15 +132,17 @@ class WirelessPortHunt(
             // cap short enough to be useful, and a start that gave up while the dialog was up
             // failed for no reason. The deadline applies only to a pause with nobody to answer.
             val resumed = if (awaitingAuth) {
-                state.first { it.discovering || it.failure != null || usable(it.port, exclude) }
+                state.first { it.closed || it.discovering || it.failure != null || usable(it.port, exclude) }
             } else {
                 withTimeoutOrNull(PAUSED_WAIT_TIMEOUT_MS) {
-                    state.first { it.discovering || it.failure != null || usable(it.port, exclude) }
+                    state.first { it.closed || it.discovering || it.failure != null || usable(it.port, exclude) }
                 } ?: return null
             }
+            if (resumed.closed) return null
             val reached = withTimeoutOrNull(timeoutMs) {
-                state.first { it.failure != null || !it.discovering || usable(it.port, exclude) }
+                state.first { it.closed || it.failure != null || !it.discovering || usable(it.port, exclude) }
             } ?: return null
+            if (reached.closed) return null
             reached.failure?.let { throw it }
             if (usable(reached.port, exclude)) return reached.port
             // Paused for authorization; wait for the search to run again.
@@ -368,7 +371,10 @@ class WirelessPortHunt(
             toUnobserve = observer
             toUnregister = unlockReceiver
             unlockReceiver = null
+            mdns = null
+            observer = null
         }
+        state.update { it.copy(closed = true, discovering = false) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) runCatching { toStop?.stop() }
         toUnobserve?.let { runCatching { cr.unregisterContentObserver(it) } }
         toUnregister?.let { runCatching { appContext.unregisterReceiver(it) } }

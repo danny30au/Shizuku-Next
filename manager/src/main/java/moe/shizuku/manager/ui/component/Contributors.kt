@@ -14,11 +14,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.R
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -98,6 +100,7 @@ internal object ContributorCredits {
 
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 10_000
+    private const val MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 
     private fun cacheFile(context: Context) = File(context.filesDir, SNAPSHOT_ASSET)
 
@@ -131,7 +134,13 @@ internal object ContributorCredits {
                 return@withContext null
             }
 
-            val payload = runCatching { download() }.getOrNull() ?: return@withContext null
+            val payload = try {
+                download()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            } ?: return@withContext null
             val fetched = runCatching { parseContributors(payload) }.getOrNull()
                 ?.takeIf { it.isNotEmpty() } ?: return@withContext null
 
@@ -161,7 +170,19 @@ internal object ContributorCredits {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) {
                 error("snapshot fetch returned ${connection.responseCode}")
             }
-            return connection.inputStream.bufferedReader().use { it.readText() }
+            return connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > MAX_SNAPSHOT_BYTES) error("snapshot exceeds size limit")
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } finally {
             connection.disconnect()
         }
@@ -237,7 +258,8 @@ private fun org.json.JSONArray?.toStringList(): List<String> {
  */
 @Composable
 internal fun contributorSummary(contributor: Contributor): String {
-    val locale = LocalConfiguration.current.locales[0]
+    val locales = LocalConfiguration.current.locales
+    val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
     val areas = contributor.areas.map { stringResource(it.labelRes) }.joinToString(", ")
     val languages = contributor.languages
         .map { Locale.forLanguageTag(it).getDisplayName(locale) }

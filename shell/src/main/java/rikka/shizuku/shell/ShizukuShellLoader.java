@@ -154,7 +154,14 @@ public class ShizukuShellLoader {
             return;
         }
         answered = true;
+        // Cancel the request timeout and any pending fallback once the binder arrives so a slow
+        // permission prompt or long-lived shell session is not aborted by the 5-second timer.
+        handler.removeCallbacksAndMessages(null);
 
+        if (TextUtils.isEmpty(sourceDir) || sourceDir.lastIndexOf('/') <= 0) {
+            abort("Invalid manager APK path: " + sourceDir);
+            return;
+        }
         var base = sourceDir.substring(0, sourceDir.lastIndexOf('/'));
         String librarySearchPath = base + "/lib/" + VMRuntimeHidden.getRuntime().vmInstructionSet();
         String systemLibrarySearchPath = System.getProperty("java.library.path");
@@ -185,7 +192,7 @@ public class ShizukuShellLoader {
 
         String packageName;
         var pkg = PackageManagerApis.getPackagesForUidNoThrow(Os.getuid());
-        if (pkg.size() == 1) {
+        if (pkg != null && pkg.size() == 1) {
             packageName = pkg.get(0);
         } else {
             packageName = System.getenv("RISH_APPLICATION_ID");
@@ -211,14 +218,19 @@ public class ShizukuShellLoader {
             System.exit(1);
         }
 
-        handler.postDelayed(() -> abort(
-                String.format(
-                        "Request timeout. " +
-                        "If you are using stealth mode, MANAGER_APPLICATION_ID may not be correct. Please set this environment variable in rish to the package name of Shizuku.\n" +
-                        "Otherwise, the connection between the current app (%1$s) and Shizuku app may be blocked by your system. " +
-                        "Please disable all battery optimization features for both current app (%1$s) and Shizuku app.",
-                        packageName)
-        ), 5000);
+        handler.postDelayed(() -> {
+            if (answered) {
+                return;
+            }
+            abort(
+                    String.format(
+                            "Request timeout. " +
+                            "If you are using stealth mode, MANAGER_APPLICATION_ID may not be correct. Please set this environment variable in rish to the package name of Shizuku.\n" +
+                            "Otherwise, the connection between the current app (%1$s) and Shizuku app may be blocked by your system. " +
+                            "Please disable all battery optimization features for both current app (%1$s) and Shizuku app.",
+                            packageName)
+            );
+        }, 5000);
 
         Looper.loop();
         System.exit(0);

@@ -241,9 +241,10 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
         if (ciphertext != null) {
             try {
                 val plaintext = decrypt(ciphertext, aad)
-
-                val keyFactory = KeyFactory.getInstance("RSA")
-                privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(plaintext)) as RSAPrivateKey
+                if (plaintext != null) {
+                    val keyFactory = KeyFactory.getInstance("RSA")
+                    privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(plaintext)) as RSAPrivateKey
+                }
             } catch (e: Exception) {
                 // A key that cannot be read is not a key that does not exist, and before the first
                 // unlock the keystore may well not be able to read it yet. Generating a new one here
@@ -384,8 +385,8 @@ class PreferenceAdbKeyStore(private val preference: SharedPreferences) : AdbKeyS
     }
 
     override fun get(): ByteArray? {
-        if (!preference.contains(preferenceKey)) return null
-        return Base64.decode(preference.getString(preferenceKey, null), Base64.NO_WRAP)
+        val encoded = preference.getString(preferenceKey, null) ?: return null
+        return runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull()
     }
 
     override fun getString(key: String): String? = preference.getString(key, null)

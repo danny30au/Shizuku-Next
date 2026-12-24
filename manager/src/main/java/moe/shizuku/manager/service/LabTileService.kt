@@ -9,10 +9,14 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.MainActivity
@@ -36,10 +40,18 @@ import moe.shizuku.manager.manage.SwitchIcon
 abstract class LabTileService(private val switch: LabSwitch) : TileService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val toggling = AtomicBoolean(false)
+    private var refreshJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
         refresh()
+    }
+
+    override fun onStopListening() {
+        refreshJob?.cancel()
+        refreshJob = null
+        super.onStopListening()
     }
 
     override fun onClick() {
@@ -53,24 +65,34 @@ abstract class LabTileService(private val switch: LabSwitch) : TileService() {
             return
         }
 
+        if (!toggling.compareAndSet(false, true)) return
+
         scope.launch {
-            // A state that cannot be read is not a reason to do nothing: a redacted debug setting
-            // still writes without the server, so the tap turns it on. Only a feature that could
-            // not be moved at all - most often one that needs a server that is not there - lands
-            // here with nothing.
-            val current = readState()
-            if (switch.toggle(this@LabTileService, current) == null) {
-                // Opening the app is where that is fixed; the tile already says Unavailable, and
-                // a tap that did nothing would be read as a broken tile.
-                withContext(Dispatchers.Main) { openApp() }
-                return@launch
+            try {
+                // A state that cannot be read is not a reason to do nothing: a redacted debug setting
+                // still writes without the server, so the tap turns it on. Only a feature that could
+                // not be moved at all - most often one that needs a server that is not there - lands
+                // here with nothing.
+                val current = readState()
+                if (switch.toggle(this@LabTileService, current) == null) {
+                    // Opening the app is where that is fixed; the tile already says Unavailable, and
+                    // a tap that did nothing would be read as a broken tile.
+                    withContext(Dispatchers.Main) { openApp() }
+                    return@launch
+                }
+
+                LabSwitch.notifyChanged(this@LabTileService, switch)
+
+                val state = readState()
+                show(state)
+                switch.announce(this@LabTileService, state)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep the tile process alive if the server disconnects mid-toggle.
+            } finally {
+                toggling.set(false)
             }
-
-            LabSwitch.notifyChanged(this@LabTileService, switch)
-
-            val state = readState()
-            show(state)
-            switch.announce(this@LabTileService, state)
         }
     }
 
@@ -80,7 +102,8 @@ abstract class LabTileService(private val switch: LabSwitch) : TileService() {
     }
 
     private fun refresh() {
-        scope.launch { show(readState()) }
+        refreshJob?.cancel()
+        refreshJob = scope.launch { show(readState()) }
     }
 
     /** Whether the keyguard is up, which is when a secured tile may not change anything. */
@@ -95,10 +118,10 @@ abstract class LabTileService(private val switch: LabSwitch) : TileService() {
      * the process. Saying Unavailable during that window would be true for a second and wrong for
      * the rest of the day.
      */
-    private fun readState(): Boolean? {
+    private suspend fun readState(): Boolean? {
         repeat(3) { attempt ->
             switch.isOn()?.let { return it }
-            if (attempt < 2) Thread.sleep(500)
+            if (attempt < 2) delay(500)
         }
         return null
     }

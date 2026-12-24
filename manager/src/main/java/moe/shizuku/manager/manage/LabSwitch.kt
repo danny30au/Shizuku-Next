@@ -336,8 +336,9 @@ enum class LabSwitch(
             context.getString(label)
         )
 
-        Handler(Looper.getMainLooper()).post {
-            Toast.makeText(context.applicationContext, text, Toast.LENGTH_SHORT).show()
+        val appContext = context.applicationContext
+        mainHandler.post {
+            Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -364,6 +365,8 @@ enum class LabSwitch(
     }
 
     companion object {
+        private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+
         /** Sent when a switch changed, so the widget for it shows what the tile just did. */
         const val ACTION_CHANGED = "moe.shizuku.manager.action.LAB_SWITCH_CHANGED"
 

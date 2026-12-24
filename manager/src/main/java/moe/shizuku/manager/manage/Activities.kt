@@ -423,6 +423,7 @@ object Activities {
      * is in a `finally`. The only way this leaves the phone as it found it is if every step is
      * unconditional.
      */
+    @Synchronized
     private fun elevate(component: ComponentName): Boolean {
         val resolver = ShizukuApplication.application.contentResolver
         val assistant = Settings.Secure.getString(resolver, KEY_ASSISTANT)
@@ -456,6 +457,10 @@ object Activities {
                 else "the assist request could not be made"
             )
             asked
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Diag.warn(TAG, "the elevated launch was interrupted", e)
+            false
         } catch (e: Throwable) {
             Diag.warn(TAG, "the elevated launch failed", e)
             false

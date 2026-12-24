@@ -1,5 +1,6 @@
 package moe.shizuku.manager.manage
 
+import java.util.concurrent.atomic.AtomicBoolean
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.utils.Diag
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
  */
 object LabsReapply {
 
+    private val running = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
@@ -39,15 +41,20 @@ object LabsReapply {
     fun putBack() {
         val context = ShizukuApplication.appContext
         if (PackageTools.readFirewallBlocked(context).isEmpty()) return
+        if (!running.compareAndSet(false, true)) return
 
         scope.launch {
-            val restored = runCatching {
-                SmartForegroundFirewall.restoreBlock(context)
-                PackageTools.reapplyNetworkBlocked(context)
+            try {
+                val restored = runCatching {
+                    SmartForegroundFirewall.restoreBlock(context)
+                    PackageTools.reapplyNetworkBlocked(context)
+                }
+                    .onFailure { Diag.warn(AppConstants.TAG, "Could not put the firewall list back", it) }
+                    .getOrDefault(0)
+                Diag.info(AppConstants.TAG, "Firewall: $restored of the blocked apps had to be put back")
+            } finally {
+                running.set(false)
             }
-                .onFailure { Diag.warn(AppConstants.TAG, "Could not put the firewall list back", it) }
-                .getOrDefault(0)
-            Diag.info(AppConstants.TAG, "Firewall: $restored of the blocked apps had to be put back")
         }
     }
 }

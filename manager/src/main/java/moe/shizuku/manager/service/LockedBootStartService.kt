@@ -161,6 +161,7 @@ class LockedBootStartService : Service() {
         const val EXTRA_GENERATION = "start_generation"
 
         private val lock = Any()
+        private val cancelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         @Volatile
         private var job: Job? = null
@@ -215,7 +216,7 @@ class LockedBootStartService : Service() {
             }
             Diag.info(AppConstants.TAG, "Cancelling the start before the unlock: $reason")
             running.invokeOnCompletion {
-                CoroutineScope(Dispatchers.Default).launch { then() }
+                cancelScope.launch { then() }
             }
             running.cancel()
         }

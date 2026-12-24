@@ -18,6 +18,7 @@ import moe.shizuku.manager.worker.UpdateCheckWorker
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -35,6 +36,7 @@ object SettingsBackup {
 
     private const val FORMAT = "shizuku-next-settings"
     private const val VERSION = 1
+    private const val MAX_BACKUP_BYTES = 4 * 1024 * 1024
 
     private const val KEY_FORMAT = "format"
     private const val KEY_VERSION = "version"
@@ -191,10 +193,19 @@ object SettingsBackup {
     /** Reads a backup chosen by the user, or null when the file is not one of ours. */
     fun read(context: Context, uri: Uri): Backup? {
         return runCatching {
-            val text = context.contentResolver.openInputStream(uri)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                ?: return@runCatching null
+            val text = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_BACKUP_BYTES) return@runCatching null
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            } ?: return@runCatching null
 
             val root = JSONObject(text)
             if (root.optString(KEY_FORMAT) != FORMAT) return@runCatching null

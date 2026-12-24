@@ -18,9 +18,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -269,13 +267,15 @@ private fun AppLogTab(bottomPadding: Dp) {
             }
             IconButton(
                 onClick = {
-                    val file = Diag.export()
-                    Toast.makeText(
-                        context,
-                        if (file == null) context.getString(R.string.log_nothing_to_save)
-                        else context.getString(R.string.log_saved, file.name),
-                        Toast.LENGTH_LONG
-                    ).show()
+                    scope.launch {
+                        val file = withContext(Dispatchers.IO) { Diag.export() }
+                        Toast.makeText(
+                            context,
+                            if (file == null) context.getString(R.string.log_nothing_to_save)
+                            else context.getString(R.string.log_saved, file.name),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             ) {
                 Icon(Icons.Outlined.SaveAlt, contentDescription = stringResource(R.string.log_save))
@@ -348,6 +348,7 @@ private fun AppLogTab(bottomPadding: Dp) {
 @Composable
 private fun CaptureTab(bottomPadding: Dp) {
     val context = LocalContext.current
+    val jumpScope = rememberCoroutineScope()
     val state by Logcat.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
@@ -363,7 +364,7 @@ private fun CaptureTab(bottomPadding: Dp) {
     // A crash is why somebody is recording, so the button that goes to the newest one is the
     // first thing on the row: scrolling a live list by hand while the app under test is
     // misbehaving is not a thing anybody can do.
-    val lastCrash = remember(shown.lastOrNull()) { shown.indexOfLast { it.crash } }
+    val lastCrash = remember(shown) { shown.indexOfLast { it.crash } }
 
     // Follow the tail while somebody is watching, and stop following the moment they scroll up -
     // a live list that keeps yanking itself back down is one nobody can read a line of.
@@ -488,8 +489,7 @@ private fun CaptureTab(bottomPadding: Dp) {
                 onClick = { filter = LogFilter.CRASHES }
             )
             if (lastCrash >= 0) {
-                val jump = rememberCoroutineScope()
-                PillButtonQuiet(onClick = { jump.launch { listState.animateScrollToItem(lastCrash) } }) {
+                PillButtonQuiet(onClick = { jumpScope.launch { listState.animateScrollToItem(lastCrash) } }) {
                     Text(stringResource(R.string.log_capture_jump))
                 }
             }
@@ -534,6 +534,7 @@ private fun SavedTab(bottomPadding: Dp) {
 
     var sessions by remember { mutableStateOf<List<Logcat.Session>>(emptyList()) }
     var viewing by remember { mutableStateOf<Logcat.Session?>(null) }
+    var viewingLines by remember { mutableStateOf<List<Logcat.Line>>(emptyList()) }
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version) {
@@ -541,11 +542,19 @@ private fun SavedTab(bottomPadding: Dp) {
     }
 
     val open = viewing
+    LaunchedEffect(open) {
+        viewingLines = if (open != null) {
+            withContext(Dispatchers.IO) { Logcat.read(open) }
+        } else {
+            emptyList()
+        }
+    }
+
     if (open != null) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { viewing = null }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
@@ -557,7 +566,7 @@ private fun SavedTab(bottomPadding: Dp) {
                 }
             }
             LogLineList(
-                lines = Logcat.read(open),
+                lines = viewingLines,
                 query = "",
                 bottomPadding = bottomPadding
             )
@@ -664,11 +673,15 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (Logcat.Scope.App) ->
     val context = LocalContext.current
     val pm = context.packageManager
 
-    var apps by remember { mutableStateOf<List<PackageInfo>>(emptyList()) }
+    var apps by remember { mutableStateOf<List<Pair<PackageInfo, String>>>(emptyList()) }
     var query by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.IO) { InstalledPackages.all(context, 0) }
+        apps = withContext(Dispatchers.IO) {
+            InstalledPackages.all(context, 0)
+                .map { it to appLabel(pm, it) }
+                .sortedBy { it.second.lowercase() }
+        }
     }
 
     val shown = remember(apps, query) {
@@ -676,12 +689,12 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (Logcat.Scope.App) ->
         val filtered = if (trimmed.isBlank()) {
             apps
         } else {
-            apps.filter {
-                appLabel(pm, it).contains(trimmed, ignoreCase = true) ||
-                    it.packageName.contains(trimmed, ignoreCase = true)
+            apps.filter { (pi, label) ->
+                label.contains(trimmed, ignoreCase = true) ||
+                    pi.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        filtered.sortedBy { appLabel(pm, it).lowercase() }.take(200)
+        filtered.take(200)
     }
 
     if (LocalWatch.current) {
@@ -721,18 +734,18 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (Logcat.Scope.App) ->
                     }
                     WatchAppSearchField(query, stringResource(R.string.log_capture_choose_hint)) { query = it }
                     LazyColumn(modifier = Modifier.weight(1f)) {
-                        items(shown, key = { it.rowKey() }) { pi ->
+                        items(shown, key = { it.first.rowKey() }) { (pi, label) ->
                             ListItem(
                                 modifier = Modifier.clickable {
                                     onPick(
                                         Logcat.Scope.App(
                                             packageName = pi.packageName,
-                                            label = appLabel(pm, pi),
+                                            label = label,
                                             uid = pi.applicationInfo?.uid ?: 0
                                         )
                                     )
                                 },
-                                headlineContent = { Text(appLabel(pm, pi), maxLines = 1) },
+                                headlineContent = { Text(label, maxLines = 1) },
                                 colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                             )
                         }
@@ -750,18 +763,18 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (Logcat.Scope.App) ->
             Column {
                 SearchField(query, stringResource(R.string.log_capture_choose_hint)) { query = it }
                 LazyColumn(modifier = Modifier.height(420.dp)) {
-                    items(shown, key = { it.rowKey() }) { pi ->
+                    items(shown, key = { it.first.rowKey() }) { (pi, label) ->
                         ListItem(
                             modifier = Modifier.clickable {
                                 onPick(
                                     Logcat.Scope.App(
                                         packageName = pi.packageName,
-                                        label = appLabel(pm, pi),
+                                        label = label,
                                         uid = pi.applicationInfo?.uid ?: 0
                                     )
                                 )
                             },
-                            headlineContent = { Text(appLabel(pm, pi), maxLines = 1) },
+                            headlineContent = { Text(label, maxLines = 1) },
                             supportingContent = { Text(pi.packageLine(), maxLines = 1) },
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
                         )

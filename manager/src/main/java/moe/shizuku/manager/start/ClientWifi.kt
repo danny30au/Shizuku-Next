@@ -5,10 +5,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -45,6 +47,8 @@ object ClientWifi {
     private const val WIFI_ON = "wifi_on"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val restoreLock = Any()
+    private var restoreJob: Job? = null
 
     private fun wifi(context: Context): WifiManager? =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -113,10 +117,10 @@ object ClientWifi {
 
     /** Waits up to [timeoutMs] for the client to join a network; true as soon as it has. */
     suspend fun awaitConnected(context: Context, timeoutMs: Long): Boolean {
-        val end = System.currentTimeMillis() + timeoutMs
+        val end = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
             if (isConnected(context)) return true
-            if (System.currentTimeMillis() >= end) return false
+            if (SystemClock.elapsedRealtime() >= end) return false
             delay(POLL_MS)
         }
     }
@@ -132,15 +136,17 @@ object ClientWifi {
      */
     fun restoreAfterHotspot(context: Context) {
         val appContext = context.applicationContext
-        scope.launch {
-            val end = System.currentTimeMillis() + RESTORE_GRACE_MS
-            while (System.currentTimeMillis() < end) {
-                if (isEnabled(appContext) != false) {
-                    Diag.info(AppConstants.TAG, "Wi-Fi is on after the hotspot")
-                    return@launch
+        synchronized(restoreLock) {
+            restoreJob?.cancel()
+            restoreJob = scope.launch {
+                val end = SystemClock.elapsedRealtime() + RESTORE_GRACE_MS
+                while (SystemClock.elapsedRealtime() < end) {
+                    if (isEnabled(appContext) != false) {
+                        Diag.info(AppConstants.TAG, "Wi-Fi is on after the hotspot")
+                        return@launch
+                    }
+                    delay(POLL_MS)
                 }
-                delay(POLL_MS)
-            }
 
             // The platform may have brought the client back only for the user to turn Wi-Fi off
             // in the meantime. The toggle is the current choice, where clientWifiWasOn is only
@@ -162,14 +168,15 @@ object ClientWifi {
                 return@launch
             }
             val viaShell = WifiControl.enable()
-            Diag.info(
-                AppConstants.TAG,
-                when (viaShell) {
-                    true -> "Wi-Fi switched back on through the shell"
-                    false -> "the shell could not switch Wi-Fi back on"
-                    null -> "Wi-Fi is off and there is no shell yet to switch it on with"
-                }
-            )
+                Diag.info(
+                    AppConstants.TAG,
+                    when (viaShell) {
+                        true -> "Wi-Fi switched back on through the shell"
+                        false -> "the shell could not switch Wi-Fi back on"
+                        null -> "Wi-Fi is off and there is no shell yet to switch it on with"
+                    }
+                )
+            }
         }
     }
 }

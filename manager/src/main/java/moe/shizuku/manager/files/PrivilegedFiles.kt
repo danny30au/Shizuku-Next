@@ -81,6 +81,7 @@ object PrivilegedFiles {
     }
 
     private val lock = Any()
+    @Volatile
     private var service: IPrivilegedFiles? = null
     private var binder: IBinder? = null
     private var deathRecipient: IBinder.DeathRecipient? = null
@@ -198,15 +199,25 @@ object PrivilegedFiles {
      * would leave a process running that nothing is going to use.
      */
     fun close() {
-        val current = synchronized(lock) {
-            val held = service
+        val current: IPrivilegedFiles?
+        val heldBinder: IBinder?
+        val heldRecipient: IBinder.DeathRecipient?
+        val pendingLatch: CountDownLatch?
+        synchronized(lock) {
+            current = service
+            heldBinder = binder
+            heldRecipient = deathRecipient
+            pendingLatch = binding
             service = null
             binder = null
             deathRecipient = null
             binding = null
-            held
         }
 
+        if (heldBinder != null && heldRecipient != null) {
+            runCatching { heldBinder.unlinkToDeath(heldRecipient, 0) }
+        }
+        pendingLatch?.countDown()
         runCatching { current?.destroy() }
         runCatching { Shizuku.unbindUserService(args, connection, false) }
     }

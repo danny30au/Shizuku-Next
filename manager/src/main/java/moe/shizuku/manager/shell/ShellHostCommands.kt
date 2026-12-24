@@ -16,6 +16,8 @@ import moe.shizuku.manager.R
  */
 object ShellHostCommands {
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
     /**
      * The resource that explains what to run here instead, or null when this is a device
      * command after all and should simply run.
@@ -25,7 +27,7 @@ object ShellHostCommands {
         val trimmed = command.trim()
         if (trimmed.isEmpty()) return null
 
-        val words = trimmed.split(Regex("\\s+"))
+        val words = trimmed.split(WHITESPACE_REGEX)
         val first = words.first().lowercase()
 
         return when (first) {

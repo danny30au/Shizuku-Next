@@ -1,6 +1,9 @@
 package moe.shizuku.manager.manage
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.shell.ShellBackend
 import moe.shizuku.manager.shell.ShellSession
@@ -115,7 +118,7 @@ object WifiControl {
                 append(' ').append(quote(password))
             }
         }
-        val result = runCommand(command) ?: return Join.FAILED
+        val result = runCommand(command, "cmd wifi connect-network") ?: return Join.FAILED
 
         // Read back by name rather than by "something is connected", and by name is where the
         // platform's own exit code stops being an answer: it is 0 for a command that did nothing.
@@ -176,7 +179,7 @@ object WifiControl {
             if (!network.autojoin) append(" -d")
         }
 
-        val result = runCommand(command)
+        val result = runCommand(command, "cmd wifi add-network")
         if (result?.first == 0) return true
 
         if (result != null) {
@@ -197,7 +200,16 @@ object WifiControl {
      * check here is a shell command of its own, and a file of thirty networks is thirty of them.
      */
     suspend fun importAll(networks: List<WifiBackup.Network>): Int {
-        networks.forEach { network -> runCatching { add(network) } }
+        networks.forEach { network ->
+            currentCoroutineContext().ensureActive()
+            try {
+                add(network)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Best effort per entry; the final listing counts what took.
+            }
+        }
 
         val names = saved().orEmpty().map { it.ssid.lowercase() }.toSet()
         val present = networks.count { it.ssid.lowercase() in names }
@@ -239,11 +251,13 @@ object WifiControl {
      */
     suspend fun forgetAll(): Int {
         val before = saved() ?: return 0
-        var forgotten = 0
+        if (before.isEmpty()) return 0
         for (entry in before) {
+            currentCoroutineContext().ensureActive()
             runCommand("cmd wifi forget-network ${entry.id}")
-            if (saved()?.none { it.id == entry.id } == true) forgotten++
         }
+        val remainingIds = saved()?.mapTo(HashSet()) { it.id } ?: return 0
+        val forgotten = before.count { it.id !in remainingIds }
         Diag.info(TAG, "forget all: $forgotten of ${before.size} gone")
         return forgotten
     }
@@ -334,7 +348,10 @@ object WifiControl {
      * rooted phone should not need the server running; Shizuku otherwise. Null when there is
      * neither, which is the caller's way of saying "nothing was attempted".
      */
-    private suspend fun runCommand(command: String): Pair<Int, String>? =
+    private suspend fun runCommand(
+        command: String,
+        logLabel: String = command
+    ): Pair<Int, String>? =
         withContext(Dispatchers.IO) {
             val rooted = runCatching { EnvironmentUtils.isRooted() }.getOrDefault(false)
             if (!rooted && !ShizukuStateMachine.isRunning()) return@withContext null
@@ -342,19 +359,21 @@ object WifiControl {
             val backend = if (rooted) ShellBackend.ROOT else ShellBackend.SHIZUKU
             val printed = StringBuilder()
 
-            val code = runCatching {
+            val code = try {
                 ShellSession().run(backend, command) { line ->
                     printed.append(line.text).append('\n')
                 }
-            }.getOrElse { throwable ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (throwable: Throwable) {
                 // Both the stderr the command wrote and the reason it could not run are worth
                 // having in the on-device log: this is a screen where "it did nothing" is
                 // otherwise indistinguishable from a refusal.
-                Diag.warn(TAG, "$command did not run", throwable)
+                Diag.warn(TAG, "$logLabel did not run", throwable)
                 return@withContext null
             }
 
-            if (code != 0) Diag.warn(TAG, "$command exited $code: ${printed.toString().trim()}")
+            if (code != 0) Diag.warn(TAG, "$logLabel exited $code: ${printed.toString().trim()}")
             code to printed.toString()
         }
 

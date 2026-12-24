@@ -4,6 +4,7 @@ import android.os.SystemClock
 import java.io.EOFException
 import java.net.SocketException
 import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -73,12 +74,16 @@ object AdbRoot {
                 client.connect()
                 try {
                     client.command(service) { output.append(String(it)) }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     // The command restarts adbd, so the connection ending is expected.
                     if (!e.isAdbdRestart()) throw e
                 }
             }
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Diag.warn(TAG, "Sending $service to port $port failed", e)
             false

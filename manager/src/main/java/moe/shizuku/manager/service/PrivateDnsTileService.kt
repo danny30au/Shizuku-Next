@@ -11,6 +11,7 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -34,10 +35,17 @@ import moe.shizuku.manager.ui.screen.PrivateDnsPickerActivity
 class PrivateDnsTileService : TileService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var refreshJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
         refresh()
+    }
+
+    override fun onStopListening() {
+        refreshJob?.cancel()
+        refreshJob = null
+        super.onStopListening()
     }
 
     override fun onTileAdded() {
@@ -68,12 +76,12 @@ class PrivateDnsTileService : TileService() {
     }
 
     private fun refresh() {
-        scope.launch {
-            val read = withContext(Dispatchers.IO) {
-                PrivateDns.readState(this@PrivateDnsTileService) to PrivateDns.profiles()
-            }
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            val state = PrivateDns.readState(applicationContext)
+            val profiles = PrivateDns.profiles()
             withContext(Dispatchers.Main) {
-                draw(read.first, read.second)
+                draw(state, profiles)
             }
         }
     }

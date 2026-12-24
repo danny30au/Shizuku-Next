@@ -36,9 +36,9 @@ object ApkChangedObservers {
                 return false
             }
             val observer = ApkChangedObserver(path)
+            observer.addListener(listener)
             observers[path] = observer
             observer.startWatching()
-            observer.addListener(listener)
             return true
         }
     }
@@ -102,7 +102,9 @@ class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) 
             // Out of the map as well, or a later start() for the same folder would be handed
             // this stopped observer back and the new listener would never hear anything.
             observers.remove(this.path, this)
-            ArrayList(listeners).forEach { it.onApkChanged() }
+            val snapshot = ArrayList(listeners)
+            listeners.clear()
+            snapshot.forEach { it.onApkChanged() }
         }
     }
 

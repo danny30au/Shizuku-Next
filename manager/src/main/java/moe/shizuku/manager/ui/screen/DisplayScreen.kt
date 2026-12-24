@@ -28,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
@@ -66,10 +66,17 @@ private const val DEFAULT = "default"
  */
 private data class DisplayValue(val current: String?, val overridden: Boolean)
 
-private fun parseWm(output: String?, overridePattern: String, physicalPattern: String): DisplayValue {
+private val OVERRIDE_SIZE_REGEX = Regex("Override size: (\\d+x\\d+)")
+private val PHYSICAL_SIZE_REGEX = Regex("Physical size: (\\d+x\\d+)")
+private val OVERRIDE_DENSITY_REGEX = Regex("Override density: (\\d+)")
+private val PHYSICAL_DENSITY_REGEX = Regex("Physical density: (\\d+)")
+private val SIZE_INPUT_REGEX = Regex("(\\d{3,4})x(\\d{3,4})")
+private val FPS_REGEX = Regex("fps=([0-9.]+)")
+
+private fun parseWm(output: String?, overridePattern: Regex, physicalPattern: Regex): DisplayValue {
     val text = output ?: return DisplayValue(null, false)
-    val override = Regex(overridePattern).find(text)?.groupValues?.get(1)
-    val physical = Regex(physicalPattern).find(text)?.groupValues?.get(1)
+    val override = overridePattern.find(text)?.groupValues?.get(1)
+    val physical = physicalPattern.find(text)?.groupValues?.get(1)
     return DisplayValue(override ?: physical, override != null)
 }
 
@@ -106,8 +113,11 @@ fun DisplayScreen(bottomPadding: Dp, onBack: () -> Unit) {
     var minField by remember { mutableStateOf("") }
     var maxField by remember { mutableStateOf("") }
 
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
+
     fun refresh() {
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             val read = withContext(Dispatchers.IO) {
                 if (ShizukuStateMachine.update() != ShizukuStateMachine.State.RUNNING) {
                     return@withContext null
@@ -115,13 +125,13 @@ fun DisplayScreen(bottomPadding: Dp, onBack: () -> Unit) {
                 Readings(
                     parseWm(
                         runShellCommand("wm size"),
-                        "Override size: (\\d+x\\d+)",
-                        "Physical size: (\\d+x\\d+)"
+                        OVERRIDE_SIZE_REGEX,
+                        PHYSICAL_SIZE_REGEX
                     ),
                     parseWm(
                         runShellCommand("wm density"),
-                        "Override density: (\\d+)",
-                        "Physical density: (\\d+)"
+                        OVERRIDE_DENSITY_REGEX,
+                        PHYSICAL_DENSITY_REGEX
                     ),
                     parseSetting(runShellCommand("settings get system min_refresh_rate")),
                     parseSetting(runShellCommand("settings get system peak_refresh_rate")),
@@ -145,7 +155,6 @@ fun DisplayScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
 
     /**
@@ -182,7 +191,7 @@ fun DisplayScreen(bottomPadding: Dp, onBack: () -> Unit) {
 
     fun applySize() {
         val value = sizeField.trim()
-        val match = Regex("(\\d{3,4})x(\\d{3,4})").find(value)
+        val match = SIZE_INPUT_REGEX.find(value)
         if (match == null) return invalid()
         val width = match.groupValues[1].toInt()
         val height = match.groupValues[2].toInt()
@@ -371,7 +380,7 @@ private data class Readings(
  */
 private fun parseRefreshRates(output: String?): List<Int> =
     output
-        ?.let { text -> Regex("fps=([0-9.]+)").findAll(text) }
+        ?.let { text -> FPS_REGEX.findAll(text) }
         ?.mapNotNull { it.groupValues[1].toFloatOrNull()?.roundToInt() }
         ?.filter { it in 1..240 }
         ?.distinct()

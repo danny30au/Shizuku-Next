@@ -61,6 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ui.component.televisionTextInput
 import moe.shizuku.manager.ui.component.PillButton
 import moe.shizuku.manager.ui.component.PillButtonQuiet
@@ -133,7 +136,7 @@ fun StealthScreen(onBack: () -> Unit) {
         }
         val filter = IntentFilter(Intent.ACTION_PACKAGE_REMOVED).apply { addDataScheme("package") }
         context.registerNotExportedReceiver(receiver, filter)
-        onDispose { context.unregisterReceiver(receiver) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
     fun uninstallOriginalPackage() {
@@ -158,14 +161,17 @@ fun StealthScreen(onBack: () -> Unit) {
                 ApkType.CLONE -> {
                     val dir = outDir
                     if (dir != null) {
-                        runCatching { exportApk(context, dir, s.apk) }
-                            .onFailure {
-                                // The stack is what says where an unexplained NPE came from; the
-                                // dialog only has room for the sentence.
-                                Diag.error("Stealth", "Could not save the repackaged APK", it)
-                                error = it.message ?: it.javaClass.simpleName
-                            }
-                            .onSuccess { pendingUninstall = true }
+                        try {
+                            withContext(Dispatchers.IO) { exportApk(context, dir, s.apk) }
+                            pendingUninstall = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            // The stack is what says where an unexplained NPE came from; the
+                            // dialog only has room for the sentence.
+                            Diag.error("Stealth", "Could not save the repackaged APK", t)
+                            error = t.message ?: t.javaClass.simpleName
+                        }
                     }
                     vm.refresh()
                 }

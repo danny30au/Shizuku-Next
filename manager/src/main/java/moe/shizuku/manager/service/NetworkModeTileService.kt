@@ -9,8 +9,10 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -44,10 +46,17 @@ class NetworkModeTileService : TileService() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var refreshJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
         refresh()
+    }
+
+    override fun onStopListening() {
+        refreshJob?.cancel()
+        refreshJob = null
+        super.onStopListening()
     }
 
     override fun onTileAdded() {
@@ -75,18 +84,12 @@ class NetworkModeTileService : TileService() {
                 withContext(Dispatchers.Main) { showSwitching() }
 
                 val target = NetworkModePrefs.target()
-                val status = withContext(Dispatchers.IO) {
-                    NetworkModeControl.readStatus(applicationContext, target)
-                }
+                val status = NetworkModeControl.readStatus(applicationContext, target)
                 val next = NetworkModeCycle.next(status.mode, NetworkModePrefs.cycle())
-                val outcome = withContext(Dispatchers.IO) {
-                    NetworkModeControl.applyMode(applicationContext, next, target)
-                }
+                val outcome = NetworkModeControl.applyMode(applicationContext, next, target)
                 // A successful apply keeps `next` as the optimistic mode until the modem catches
                 // up, so this readback draws the new mode instead of the old one.
-                val fresh = withContext(Dispatchers.IO) {
-                    NetworkModeControl.readStatus(applicationContext, target)
-                }
+                val fresh = NetworkModeControl.readStatus(applicationContext, target)
 
                 withContext(Dispatchers.Main) {
                     draw(fresh)
@@ -101,6 +104,8 @@ class NetworkModeTileService : TileService() {
                         NetworkModeControl.ApplyOutcome.FAILED -> toast(R.string.network_mode_apply_failed)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Diag.warn(TAG, "The network mode tile could not switch", e)
                 withContext(Dispatchers.Main) {
@@ -119,7 +124,8 @@ class NetworkModeTileService : TileService() {
     }
 
     private fun refresh() {
-        scope.launch {
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
             if (!awaitShizuku()) {
                 val target = NetworkModePrefs.target()
                 withContext(Dispatchers.Main) {
@@ -127,9 +133,7 @@ class NetworkModeTileService : TileService() {
                 }
                 return@launch
             }
-            val status = withContext(Dispatchers.IO) {
-                NetworkModeControl.readStatus(applicationContext)
-            }
+            val status = NetworkModeControl.readStatus(applicationContext)
             withContext(Dispatchers.Main) { draw(status) }
         }
     }

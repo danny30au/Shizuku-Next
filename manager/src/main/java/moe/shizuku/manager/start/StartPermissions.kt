@@ -9,7 +9,7 @@ import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
-import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -207,6 +207,8 @@ private fun Context.readGlobalSetting(key: String): String? = runCatching {
 }.getOrNull()
 
 private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val grantingWriteSecure = AtomicBoolean(false)
+private val grantingLocalHotspot = AtomicBoolean(false)
 
 /**
  * Grants us WRITE_SECURE_SETTINGS through the already running server.
@@ -222,20 +224,25 @@ private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 fun grantWriteSecureSettingsIfNeeded() {
     val context = ShizukuApplication.appContext
     if (context.hasWriteSecureSettings()) return
+    if (!grantingWriteSecure.compareAndSet(false, true)) return
 
     scope.launch {
-        // `pm grant` prints nothing when it works, so the permission itself is the answer.
-        val output = runShellCommand(
-            "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
-        )
-        if (context.hasWriteSecureSettings()) {
-            Diag.info(AppConstants.TAG, "Granted WRITE_SECURE_SETTINGS through the running server")
-        } else {
-            Diag.warn(
-                AppConstants.TAG,
-                "Could not grant WRITE_SECURE_SETTINGS through the server" +
-                    (output?.let { ": $it" } ?: "")
+        try {
+            // `pm grant` prints nothing when it works, so the permission itself is the answer.
+            val output = runShellCommand(
+                "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
             )
+            if (context.hasWriteSecureSettings()) {
+                Diag.info(AppConstants.TAG, "Granted WRITE_SECURE_SETTINGS through the running server")
+            } else {
+                Diag.warn(
+                    AppConstants.TAG,
+                    "Could not grant WRITE_SECURE_SETTINGS through the server" +
+                        (output?.let { ": $it" } ?: "")
+                )
+            }
+        } finally {
+            grantingWriteSecure.set(false)
         }
     }
 }
@@ -283,17 +290,22 @@ fun grantLocalHotspotPermissionIfNeeded() {
     val context = ShizukuApplication.appContext
     val permission = localHotspotPermission() ?: return
     if (context.hasPermission(permission)) return
+    if (!grantingLocalHotspot.compareAndSet(false, true)) return
 
     scope.launch {
-        val output = runShellCommand("pm grant ${context.packageName} $permission")
-        if (context.hasPermission(permission)) {
-            Diag.info(AppConstants.TAG, "Granted $permission through the running server")
-        } else {
-            Diag.warn(
-                AppConstants.TAG,
-                "Could not grant $permission through the server" +
-                    (output?.let { ": $it" } ?: "")
-            )
+        try {
+            val output = runShellCommand("pm grant ${context.packageName} $permission")
+            if (context.hasPermission(permission)) {
+                Diag.info(AppConstants.TAG, "Granted $permission through the running server")
+            } else {
+                Diag.warn(
+                    AppConstants.TAG,
+                    "Could not grant $permission through the server" +
+                        (output?.let { ": $it" } ?: "")
+                )
+            }
+        } finally {
+            grantingLocalHotspot.set(false)
         }
     }
 }

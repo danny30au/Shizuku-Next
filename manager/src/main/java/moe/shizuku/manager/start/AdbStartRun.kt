@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -684,7 +685,9 @@ class AdbStartRun(
             // rather than by the person holding the phone. The watchdog does a check like this for
             // the restarts it makes, but the watchdog is a setting and this has to hold without it.
             val startedPort = port
-            settleScope.launch {
+            val previousSettle = settleJob
+            settleJob = settleScope.launch {
+                previousSettle?.cancel()
                 // The root fallback has already unrooted adbd, and a second start from here
                 // would replace the root server with a shell-uid one. The watchdog still
                 // covers a server that really dies.
@@ -712,17 +715,19 @@ class AdbStartRun(
                     AppConstants.TAG,
                     "The server went away again within ${START_SETTLE_MS / 1000}s; connecting once more"
                 )
-                runCatching {
+                try {
                     AdbStarter.startAdb(
                         applicationContext, startedPort, openTcpPort = usbMethod, generation = generation
                     )
                     Starter.waitForBinder()
                     AdbStarter.logStartedPids(ShizukuSettings.getLastAdbPort())
-                }.onFailure {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
                     // The attempt set STARTING before it connected; without this the state sat
                     // there for the whole grace period and the watchdog skipped restarts.
                     ShizukuStateMachine.markStartFailed()
-                    Diag.warn(AppConstants.TAG, "The second connect did not take either", it)
+                    Diag.warn(AppConstants.TAG, "The second connect did not take either", t)
                 }
             }
 
@@ -813,16 +818,9 @@ class AdbStartRun(
             }
             StartStatusReporter.failed(message, kind)
 
-            val ignored = listOf(
-                EOFException::class,
-                SecurityException::class,
-                TimeoutException::class,
-                // The app already shows this with a Pair action; a bug-report
-                // notification would just be noise.
-                AdbPairingRequiredException::class,
-                AdbRootUnavailableException::class
-            )
-            if (!lockedStart && ignored.none { it.isInstance(e) }) showErrorNotification(applicationContext, e)
+            if (!lockedStart && IGNORED_ERROR_NOTIFICATION_TYPES.none { it.isInstance(e) }) {
+                showErrorNotification(applicationContext, e)
+            }
 
             // The poll no longer ends a start, so a failure says so itself.
             if (ShizukuStateMachine.markStartFailed() == ShizukuStateMachine.State.RUNNING) {
@@ -1023,6 +1021,19 @@ class AdbStartRun(
          * what happens after the work this worker was asked for has finished.
          */
         private val settleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        @Volatile
+        private var settleJob: Job? = null
+
+        private val IGNORED_ERROR_NOTIFICATION_TYPES = listOf(
+            EOFException::class,
+            SecurityException::class,
+            TimeoutException::class,
+            // The app already shows this with a Pair action; a bug-report
+            // notification would just be noise.
+            AdbPairingRequiredException::class,
+            AdbRootUnavailableException::class
+        )
 
         /**
          * Whether a start is running in this process at this moment.

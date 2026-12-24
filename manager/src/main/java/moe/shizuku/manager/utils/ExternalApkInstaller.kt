@@ -20,6 +20,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.install.AppInstall
@@ -42,7 +43,11 @@ internal object ExternalApkInstaller {
 
     // Only the manager UI can resume a handoff. A permission prompt must not open the installer.
     fun setResumed(activity: Activity, active: Boolean) {
-        if (active) resumed.value += activity else resumed.value -= activity
+        resumed.update { current ->
+            val alive = current.filterTo(LinkedHashSet()) { !it.isDestroyed }
+            if (active && !activity.isDestroyed) alive.add(activity) else alive.remove(activity)
+            alive
+        }
     }
 
     private suspend fun awaitResumedActivity(): Activity = resumed.mapNotNull { activities ->

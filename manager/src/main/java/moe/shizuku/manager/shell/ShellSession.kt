@@ -49,9 +49,11 @@ data class ShellLine(val text: String, val kind: Kind) {
 class ShellSession {
 
     /** Where the next command runs. Resolved by the shell, never by string arithmetic. */
+    @Volatile
     var cwd: String = DEFAULT_CWD
         private set
 
+    private val exportsLock = Any()
     private val exports = linkedMapOf<String, String>()
 
     /**
@@ -70,21 +72,25 @@ class ShellSession {
         runCatching { running?.destroy() }
     }
 
-    fun exported(): Map<String, String> = exports
+    fun exported(): Map<String, String> = synchronized(exportsLock) { LinkedHashMap(exports) }
 
     /** The script handed to `sh`, which is the same shape for both backends. */
-    private fun script(command: String): String = buildString {
-        exports.forEach { (name, value) ->
-            append("export ").append(name).append('=').append(quote(value)).append('\n')
+    private fun script(command: String): String {
+        val currentExports = synchronized(exportsLock) { exports.entries.map { it.key to it.value } }
+        val currentCwd = cwd
+        return buildString {
+            currentExports.forEach { (name, value) ->
+                append("export ").append(name).append('=').append(quote(value)).append('\n')
+            }
+            // A directory that has gone missing (an unmounted card, a path deleted behind the
+            // session) must not swallow the command that was just typed: say so and run it where
+            // the shell already is, rather than exiting and leaving a prompt that did nothing.
+            append("cd ").append(quote(currentCwd))
+                .append(" 2>/dev/null || echo ")
+                .append(quote("sh: cannot enter $currentCwd"))
+                .append(" >&2\n")
+            append(command)
         }
-        // A directory that has gone missing (an unmounted card, a path deleted behind the
-        // session) must not swallow the command that was just typed: say so and run it where
-        // the shell already is, rather than exiting and leaving a prompt that did nothing.
-        append("cd ").append(quote(cwd))
-            .append(" 2>/dev/null || echo ")
-            .append(quote("sh: cannot enter $cwd"))
-            .append(" >&2\n")
-        append(command)
     }
 
     /**
@@ -155,12 +161,14 @@ class ShellSession {
      */
     fun export(assignment: String): Boolean {
         val match = EXPORT.matchEntire(assignment) ?: return false
-        exports[match.groupValues[1]] =
-            match.groupValues[2].trim().removeSurrounding("\"").removeSurrounding("'")
+        val value = match.groupValues[2].trim().removeSurrounding("\"").removeSurrounding("'")
+        synchronized(exportsLock) {
+            exports[match.groupValues[1]] = value
+        }
         return true
     }
 
-    fun clearExports() = exports.clear()
+    fun clearExports() = synchronized(exportsLock) { exports.clear() }
 
     // ---- backends ------------------------------------------------------------------
 
@@ -190,6 +198,8 @@ class ShellSession {
             -1
         } finally {
             runCatching { process?.destroy() }
+            runCatching { process?.inputStream?.close() }
+            runCatching { process?.errorStream?.close() }
             running = null
         }
     }

@@ -109,24 +109,31 @@ object DeviceInfo {
             get() = asocPercent != null || bsohPercent != null || cycles != null
     }
 
+    private val SAMSUNG_FIRST_USE = Regex("""battery FirstUseDate:\s*\[(\d{8})]""")
+    private val SAMSUNG_ASOC = Regex("""mSavedBatteryAsoc:\s*\[(\d+)]""")
+    private val SAMSUNG_BSOH = Regex("""mSavedBatteryBsoh:\s*([0-9.]+)""")
+    private val SAMSUNG_USAGE = Regex("""mSavedBatteryUsage:\s*\[(\d+)]""")
+    private val SAMSUNG_MAX_TEMP = Regex("""mSavedBatteryMaxTemp:\s*(\d+)""")
+    private val SAMSUNG_MAX_CURRENT = Regex("""mSavedBatteryMaxCurrent:\s*(-?\d+)""")
+
     fun samsung(dumpText: String? = null): Samsung {
         val dump = dumpText ?: runShellCommand("dumpsys battery")
             ?: return Samsung(null, null, null, null, null, null)
 
         fun first(pattern: Regex): String? = pattern.find(dump)?.groupValues?.get(1)
 
-        val firstUse = first(Regex("""battery FirstUseDate:\s*\[(\d{8})]"""))
+        val firstUse = first(SAMSUNG_FIRST_USE)
 
         return Samsung(
-            asocPercent = first(Regex("""mSavedBatteryAsoc:\s*\[(\d+)]"""))?.toIntOrNull(),
-            bsohPercent = first(Regex("""mSavedBatteryBsoh:\s*([0-9.]+)"""))
+            asocPercent = first(SAMSUNG_ASOC)?.toIntOrNull(),
+            bsohPercent = first(SAMSUNG_BSOH)
                 ?.toDoubleOrNull()?.roundToInt(),
-            cycles = first(Regex("""mSavedBatteryUsage:\s*\[(\d+)]"""))
+            cycles = first(SAMSUNG_USAGE)
                 ?.toDoubleOrNull()?.div(100.0),
             firstUse = firstUse?.let { "${it.take(4)}-${it.substring(4, 6)}-${it.substring(6)}" },
-            maxTemperatureC = first(Regex("""mSavedBatteryMaxTemp:\s*(\d+)"""))
+            maxTemperatureC = first(SAMSUNG_MAX_TEMP)
                 ?.toDoubleOrNull()?.div(10.0),
-            maxCurrentMa = first(Regex("""mSavedBatteryMaxCurrent:\s*(-?\d+)"""))
+            maxCurrentMa = first(SAMSUNG_MAX_CURRENT)
                 ?.toIntOrNull()?.div(1000)
         )
     }
@@ -356,18 +363,22 @@ object DeviceInfo {
     /**
      * The learned capacity. Needs the shell: it exists only in the battery statistics dump.
      */
+    private val CAPACITY_MAH = Regex("""(\d+)\s*mAh""")
+    private val CAPACITY_RATED = Regex("""Rated:\s*(\d+)""")
+    private val CAPACITY_TYPICAL = Regex("""Typical:\s*(\d+)""")
+
     fun capacity(dumpText: String? = null): Capacity {
         val dump = dumpText ?: runShellCommand("dumpsys batterystats")
             ?: return Capacity(null, null, null, null)
         fun capacityOf(label: String): Int? = dump.lineSequence()
             .firstOrNull { it.contains(label, ignoreCase = true) }
-            ?.let { Regex("""(\d+)\s*mAh""").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            ?.let { CAPACITY_MAH.find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
         // "Capacity: 5000, Rated: 4855, Typical: 5000" on one line, and the rated figure is the
         // closest thing to a design capacity the platform ever prints.
         val ratedLine = dump.lineSequence().firstOrNull { it.contains("Rated:") }
-        fun rated(name: String): Int? = ratedLine?.let { line ->
-            Regex("""$name:\s*(\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull()
+        fun extract(pattern: Regex): Int? = ratedLine?.let { line ->
+            pattern.find(line)?.groupValues?.get(1)?.toIntOrNull()
         }
 
         return Capacity(
@@ -375,8 +386,8 @@ object DeviceInfo {
             last = capacityOf("Last learned battery capacity"),
             min = capacityOf("Min learned battery capacity"),
             max = capacityOf("Max learned battery capacity"),
-            rated = rated("Rated"),
-            typical = rated("Typical")
+            rated = extract(CAPACITY_RATED),
+            typical = extract(CAPACITY_TYPICAL)
         )
     }
 
@@ -391,16 +402,21 @@ object DeviceInfo {
     fun history(dumpText: String? = null): List<Sample> {
         val dump = dumpText ?: runShellCommand("dumpsys batterystats") ?: return emptyList()
 
+        // The bare month and day, with the year taken from now: this is a rolling window of the
+        // last few days, so the year is never in question.
+        val year = SimpleDateFormat("yyyy", Locale.US).format(Date())
+        val stampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+
         val samples = mutableListOf<Sample>()
         var lastLevel: Int? = null
         var lastTemp: Double? = null
         var lastVolt: Int? = null
         var lastCurrent: Int? = null
-        var lastAt = 0L
 
         dump.lineSequence().forEach { line ->
             val stamp = HISTORY_STAMP.find(line) ?: return@forEach
-            val at = parseStamp(stamp.groupValues[1]) ?: return@forEach
+            val at = runCatching { stampFormat.parse("$year-${stamp.groupValues[1]}")?.time }
+                .getOrNull() ?: return@forEach
             val level = stamp.groupValues[2].toIntOrNull()
 
             val temperature = FIELD_TEMP.find(line)?.groupValues?.get(1)?.toIntOrNull()
@@ -430,7 +446,6 @@ object DeviceInfo {
             lastTemp = temperature ?: lastTemp
             lastVolt = voltage ?: lastVolt
             lastCurrent = current ?: lastCurrent
-            lastAt = at
         }
 
         return samples.takeLast(400)
@@ -448,18 +463,16 @@ object DeviceInfo {
     private val FIELD_VOLT = Regex("""\bvolt=(\d+)""")
     private val FIELD_CURRENT = Regex("""\bcurrent=(-?\d+)""")
 
-    private fun parseStamp(text: String): Long? = runCatching {
-        // The bare month and day, with the year taken from now: this is a rolling window of the
-        // last few days, so the year is never in question.
-        val year = SimpleDateFormat("yyyy", Locale.US).format(Date())
-        SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-            .parse("$year-$text")
-            ?.time
-    }.getOrNull()
+    private val clockFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.US)
+    }
+    private val dayFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d", Locale.US)
+    }
 
     /** Formatters the screen reuses, so a timestamp reads the same everywhere. */
-    fun clock(at: Long): String = SimpleDateFormat("HH:mm", Locale.US).format(Date(at))
-    fun day(at: Long): String = SimpleDateFormat("MMM d", Locale.US).format(Date(at))
+    fun clock(at: Long): String = clockFormat.get()!!.format(Date(at))
+    fun day(at: Long): String = dayFormat.get()!!.format(Date(at))
 
     // ---- the rest of the device ---------------------------------------------------
 
@@ -520,8 +533,10 @@ object DeviceInfo {
      * a build fingerprint, and `6.6.98` is the part somebody reads. Anything that does not start
      * with a number is handed back whole rather than mangled into an empty string.
      */
+    private val KERNEL_RELEASE = Regex("""^\d+(\.\d+)+""")
+
     private fun kernelRelease(build: String): String =
-        Regex("""^\d+(\.\d+)+""").find(build)?.value ?: build
+        KERNEL_RELEASE.find(build)?.value ?: build
 
     // ---- how warm, and how busy ---------------------------------------------------
 

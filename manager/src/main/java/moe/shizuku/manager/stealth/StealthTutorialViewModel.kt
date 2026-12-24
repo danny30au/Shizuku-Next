@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.job
@@ -99,7 +100,7 @@ class StealthTutorialViewModel(
                         ApkType.CLONE -> {
                             File(app.applicationInfo.sourceDir)
                                 .changePackageName(
-                                    _packageName!!,
+                                    _packageName ?: app.packageName.appendRandomSuffix(),
                                     patchDir.value,
                                     maybeCreateSigningKey = true,
                                     displayName = _displayName
@@ -112,6 +113,8 @@ class StealthTutorialViewModel(
                     }
 
                 _uiState.postValue(UiState.Pending(apk, apkType))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.postValue(UiState.Error(e))
                 Log.e("StealthTutorialViewModel", "Error creating APK", e)
@@ -137,12 +140,14 @@ fun String.validateDisplayName(): Int? = when {
     else -> null
 }
 
+private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9.]+$")
+
 fun String.validatePackageName(): Int? {
     // A keyboard or a paste can leave spaces at the ends; they are not part of the name.
     val name = trim()
     if (name.isEmpty()) return null
 
-    if (!name.matches(Regex("^[a-zA-Z0-9.]+$"))) {
+    if (!name.matches(PACKAGE_NAME_REGEX)) {
         return R.string.stealth_error_invalid_characters
     }
 

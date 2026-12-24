@@ -107,8 +107,9 @@ private fun Context.refreshAccessibilityServiceIfNeeded() {
     }.onFailure { Diag.warn(TAG, "Could not restart the pairing service", it) }
     if (removed.isFailure) return
 
+    val app = applicationContext
     Handler(Looper.getMainLooper()).postDelayed({
-        restoreAccessibilityService(serviceName)
+        app.restoreAccessibilityService(serviceName)
     }, 400)
 }
 
@@ -117,7 +118,8 @@ private fun Context.refreshAccessibilityServiceIfNeeded() {
  * setting was just cleared, so leaving it that way would turn the reader off for good.
  */
 private fun Context.restoreAccessibilityService(serviceName: String) {
-    val restored = writeAccessibilityService(serviceName)
+    val app = applicationContext
+    val restored = app.writeAccessibilityService(serviceName)
     if (restored.isSuccess) {
         ShizukuSettings.setAccessibilityConfigVersion(ACCESSIBILITY_CONFIG_VERSION)
         return
@@ -125,7 +127,7 @@ private fun Context.restoreAccessibilityService(serviceName: String) {
     Diag.warn(TAG, "Could not turn the pairing service back on", restored.exceptionOrNull())
 
     Handler(Looper.getMainLooper()).postDelayed({
-        val retried = writeAccessibilityService(serviceName)
+        val retried = app.writeAccessibilityService(serviceName)
         if (retried.isSuccess) {
             ShizukuSettings.setAccessibilityConfigVersion(ACCESSIBILITY_CONFIG_VERSION)
         } else {
@@ -407,12 +409,12 @@ private fun Context.enableAccessibilityService(): Boolean {
     val accessibilityServiceName = canonicalAccessibilityId(
         "$packageName/${AdbPairingAccessibilityService::class.java.canonicalName}"
     )
-    val enabledServices = getEnabledAccessibilityServices()
+    val enabledServices = getEnabledAccessibilityServices()?.filter { it.isNotBlank() }
     val newServices =
         if (enabledServices.isNullOrEmpty()) {
             accessibilityServiceName
         } else {
-            enabledServices.joinToString(":") + ":$accessibilityServiceName"
+            (enabledServices + accessibilityServiceName).distinct().joinToString(":")
         }
 
     // This app is enabling the service, so the connection that follows belongs to this

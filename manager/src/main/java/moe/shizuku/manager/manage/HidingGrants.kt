@@ -2,7 +2,7 @@ package moe.shizuku.manager.manage
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.utils.runShellCommand
@@ -106,8 +106,16 @@ object HidingGrants {
      * the state machine is read from wherever a state is needed, including composition.
      */
     fun ensureQuietly() {
-        scope.launch { runCatching { ensure() } }
+        if (all() || !ensuring.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                runCatching { ensure() }
+            } finally {
+                ensuring.set(false)
+            }
+        }
     }
 
+    private val ensuring = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 }

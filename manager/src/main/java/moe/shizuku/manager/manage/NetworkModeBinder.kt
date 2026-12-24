@@ -3,6 +3,7 @@ package moe.shizuku.manager.manage
 import android.os.Build
 import android.os.IBinder
 import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import moe.shizuku.manager.utils.Diag
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
@@ -27,6 +28,31 @@ internal object NetworkModeBinder {
     private val LONG = Long::class.javaPrimitiveType!!
     private val BOOL = Boolean::class.javaPrimitiveType!!
     private val STRING = String::class.java
+
+    private class CachedMethod(val method: Method?)
+
+    private val methodCache = ConcurrentHashMap<String, CachedMethod>()
+
+    private val telephonyApiClass: Class<*>? by lazy {
+        runCatching { Class.forName("com.android.internal.telephony.ITelephony") }.getOrNull()
+    }
+    private val telephonyAsInterface: Method? by lazy {
+        runCatching {
+            Class.forName("com.android.internal.telephony.ITelephony\$Stub")
+                .getDeclaredMethod("asInterface", IBinder::class.java)
+                .apply { isAccessible = true }
+        }.getOrNull()
+    }
+    private val registryApiClass: Class<*>? by lazy {
+        runCatching { Class.forName("com.android.internal.telephony.ITelephonyRegistry") }.getOrNull()
+    }
+    private val registryAsInterface: Method? by lazy {
+        runCatching {
+            Class.forName("com.android.internal.telephony.ITelephonyRegistry\$Stub")
+                .getDeclaredMethod("asInterface", IBinder::class.java)
+                .apply { isAccessible = true }
+        }.getOrNull()
+    }
 
     /**
      * Whether the Shizuku server is up.
@@ -125,11 +151,8 @@ internal object NetworkModeBinder {
         runCatching {
             val raw = SystemServiceHelper.getSystemService("telephony.registry") ?: return@runCatching
             if (!raw.pingBinder()) return@runCatching
-            val stub = Class.forName("com.android.internal.telephony.ITelephonyRegistry\$Stub")
-            val registry = stub.getDeclaredMethod("asInterface", IBinder::class.java)
-                .apply { isAccessible = true }
-                .invoke(null, ShizukuBinderWrapper(raw)) ?: return@runCatching
-            val api = Class.forName("com.android.internal.telephony.ITelephonyRegistry")
+            val registry = registryAsInterface?.invoke(null, ShizukuBinderWrapper(raw)) ?: return@runCatching
+            val api = registryApiClass ?: return@runCatching
             val method = findMethod(api, "notifyCarrierNetworkChangeWithSubId", sig(INT, BOOL))
                 ?: findMethod(api, "notifyCarrierNetworkChange", sig(BOOL))
                 ?: return@runCatching
@@ -146,7 +169,7 @@ internal object NetworkModeBinder {
     }
 
     private fun telephonyApi(): Class<*> =
-        Class.forName("com.android.internal.telephony.ITelephony")
+        telephonyApiClass ?: throw ClassNotFoundException("com.android.internal.telephony.ITelephony")
 
     private fun <T> withPhone(block: (Any) -> T): T? {
         if (!isReady()) return null
@@ -155,10 +178,7 @@ internal object NetworkModeBinder {
             if (!raw.pingBinder()) return null
             val binder = ShizukuBinderWrapper(raw)
             if (!binder.pingBinder()) return null
-            val stub = Class.forName("com.android.internal.telephony.ITelephony\$Stub")
-            val phone = stub.getDeclaredMethod("asInterface", IBinder::class.java)
-                .apply { isAccessible = true }
-                .invoke(null, binder) ?: return null
+            val phone = telephonyAsInterface?.invoke(null, binder) ?: return null
             block(phone)
         }.onFailure { Diag.warn(TAG, "Phone interface call failed", it) }.getOrNull()
     }
@@ -170,13 +190,19 @@ internal object NetworkModeBinder {
         name: String,
         vararg signatures: Array<Class<*>>
     ): Method? {
+        val cacheKey = "${type.name}#$name#${signatures.size}"
+        methodCache[cacheKey]?.let { return it.method }
+        val declared = type.declaredMethods
+        var resolved: Method? = null
         for (signature in signatures) {
-            val method = type.declaredMethods.firstOrNull {
+            val method = declared.firstOrNull {
                 it.name == name && it.parameterTypes.contentEquals(signature)
             } ?: continue
             runCatching { method.isAccessible = true }
-            return method
+            resolved = method
+            break
         }
-        return null
+        methodCache.putIfAbsent(cacheKey, CachedMethod(resolved))
+        return resolved
     }
 }

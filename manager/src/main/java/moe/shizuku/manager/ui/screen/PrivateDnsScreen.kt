@@ -22,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -290,8 +291,18 @@ fun PrivateDnsScreen(bottomPadding: Dp, onBack: () -> Unit) {
             busy = true
             val decoded = withContext(Dispatchers.IO) {
                 val text = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        it.readBytes().toString(Charsets.UTF_8)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_DNS_BACKUP_BYTES) return@use null
+                            out.write(buf, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
                     }
                 }.getOrNull()
                 text?.let { PrivateDnsBackup.decode(it) }
@@ -443,3 +454,5 @@ fun PrivateDnsScreen(bottomPadding: Dp, onBack: () -> Unit) {
         )
     }
 }
+
+private const val MAX_DNS_BACKUP_BYTES = 2 * 1024 * 1024

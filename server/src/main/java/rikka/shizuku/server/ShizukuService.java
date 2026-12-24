@@ -202,13 +202,17 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         // order: the two are independent hand-overs, and the manager is among the packages the
         // clients' pass lists as well.
         mainHandler.post(() -> {
-            ServerLog.phase("handing the binder to the manager");
-            sendBinderToManager();
-            ServerLog.phase("handed the binder to the manager");
-            ServerLog.phase("handing the binder to the clients");
-            sendBinderToClient();
-            ServerLog.phase("handed the binder to the clients");
-            scheduleBinderSweepAfterUnlock();
+            Thread worker = new Thread(() -> {
+                ServerLog.phase("handing the binder to the manager");
+                sendBinderToManager();
+                ServerLog.phase("handed the binder to the manager");
+                ServerLog.phase("handing the binder to the clients");
+                sendBinderToClient();
+                ServerLog.phase("handed the binder to the clients");
+                mainHandler.post(this::scheduleBinderSweepAfterUnlock);
+            }, "binder-bootstrap");
+            worker.setDaemon(true);
+            worker.start();
         });
     }
 
@@ -245,12 +249,16 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                     }
                     return;
                 }
-                ServerLog.phase("user 0 unlocked: handing the binder to the clients again");
-                // Not the snapshot: it was taken while locked, which is the reason for this pass.
-                for (int userId : UsersCompat.getUserIdsNoThrow()) {
-                    sendBinderToClient(ShizukuService.this, userId, null);
-                }
-                ServerLog.phase("handed the binder to the clients again");
+                Thread sweep = new Thread(() -> {
+                    ServerLog.phase("user 0 unlocked: handing the binder to the clients again");
+                    // Not the snapshot: it was taken while locked, which is the reason for this pass.
+                    for (int userId : UsersCompat.getUserIdsNoThrow()) {
+                        sendBinderToClient(ShizukuService.this, userId, null);
+                    }
+                    ServerLog.phase("handed the binder to the clients again");
+                }, "binder-unlock-sweep");
+                sweep.setDaemon(true);
+                sweep.start();
             }
         }, UNLOCK_SWEEP_INTERVAL_MS);
     }

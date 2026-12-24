@@ -156,10 +156,15 @@ object AccessibilitySettings {
         ) ?: return false
 
         return try {
+            runCatching { process.outputStream.close() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
             process.waitFor() == 0
         } catch (e: Throwable) {
             Log.w(TAG, "Accessibility list could not be written through the shell", e)
             false
+        } finally {
+            runCatching { process.destroy() }
         }
     }
 }

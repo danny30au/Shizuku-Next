@@ -28,6 +28,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -59,7 +60,7 @@ internal fun LibrarySheet(
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        val matches = ShellCommands.search(query)
+        val matches = remember(query) { ShellCommands.search(query) }
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
             OutlinedTextField(
                 value = query,

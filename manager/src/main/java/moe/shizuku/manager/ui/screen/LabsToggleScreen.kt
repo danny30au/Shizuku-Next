@@ -296,12 +296,13 @@ fun LabsToggleScreen(
     val canEditAutostartApps = canChangeAutostart && applyingRestrictions
     // The name rather than the package, with the package as the fallback: what a person chose is
     // PairVPN, and "com.pairvpn" is the answer to a different question.
-    val vpnClientLabel = vpnClient
-        ?.let { chosen ->
+    val resolvedVpnLabel = remember(vpnClient, apps) {
+        vpnClient?.let { chosen ->
             apps.firstOrNull { it.firewallKey() == chosen }?.let { appLabel(pm, it) }
                 ?: FirewallKey.packageOf(chosen)
         }
-        ?: stringResource(R.string.hiding_vpn_client_none)
+    }
+    val vpnClientLabel = resolvedVpnLabel ?: stringResource(R.string.hiding_vpn_client_none)
     var pickingVpn by remember { mutableStateOf(false) }
     var pinned by remember { mutableStateOf(PinnedApps.all()) }
     var bulkMenu by remember { mutableStateOf(false) }
@@ -877,6 +878,8 @@ fun LabsToggleScreen(
             }
         }
 
+        val blockedCount = remember(apps, blocked, feature) { apps.count { slotKey(it) in blocked } }
+        val allowedCount = apps.size - blockedCount
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -888,7 +891,7 @@ fun LabsToggleScreen(
             AppFilterChip(
                 modifier = Modifier.weight(1f),
                 label = stringResource(feature.offLabelRes),
-                count = apps.count { slotKey(it) !in blocked },
+                count = allowedCount,
                 selected = filter == ToggleFilter.ALLOWED,
                 enabled = gateOn,
                 // Tapping the chosen one again lets go of it: with no filter the list shows
@@ -900,7 +903,7 @@ fun LabsToggleScreen(
             AppFilterChip(
                 modifier = Modifier.weight(1f),
                 label = stringResource(feature.onLabelRes),
-                count = apps.count { slotKey(it) in blocked },
+                count = blockedCount,
                 selected = filter == ToggleFilter.BLOCKED,
                 enabled = gateOn,
                 onClick = {

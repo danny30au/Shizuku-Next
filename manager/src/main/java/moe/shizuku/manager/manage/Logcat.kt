@@ -191,7 +191,8 @@ object Logcat {
 
             Diag.info(TAG, "started a capture of ${scope.label}")
 
-            job = work.launch {
+            var selfJob: Job? = null
+            selfJob = work.launch {
                 var writer: Writer? = null
                 val stderrDrainer = work.launch {
                     runCatching {
@@ -212,20 +213,21 @@ object Logcat {
                             val currentWritten = append(line, writer)
 
                             if (currentWritten >= MAX_BYTES) {
-                                stop(StopReason.SIZE)
+                                stopIfCurrent(selfJob, StopReason.SIZE)
                                 break
                             } else if ((System.nanoTime() - startedNanos) / 1_000_000L >= MAX_MILLIS) {
-                                stop(StopReason.TIME)
+                                stopIfCurrent(selfJob, StopReason.TIME)
                                 break
                             }
                         }
                     }
                     // The stream ended on its own, which happens when the shell goes away under it.
-                    if (job != null) stop(StopReason.ENDED)
+                    stopIfCurrent(selfJob, StopReason.ENDED)
                 } catch (tr: Throwable) {
-                    if (job != null) {
+                    val isActiveCapture = synchronized(lock) { job === selfJob }
+                    if (isActiveCapture) {
                         Diag.warn(TAG, "the capture stopped reading", tr)
-                        stop(StopReason.ENDED)
+                        stopIfCurrent(selfJob, StopReason.ENDED)
                     }
                 } finally {
                     runCatching { writer?.flush() }
@@ -234,9 +236,16 @@ object Logcat {
                     stderrDrainer.cancel()
                 }
             }
+            job = selfJob
 
             return true
         }
+    }
+
+    private fun stopIfCurrent(target: Job?, reason: StopReason) {
+        if (target == null) return
+        val isCurrent = synchronized(lock) { job === target }
+        if (isCurrent) stop(reason)
     }
 
     /** Ends the capture, and says why if it was not the user. */
@@ -251,6 +260,7 @@ object Logcat {
             job = null
             proc = process
             process = null
+            outFile = null
             snapshotLines = ring.toList()
             snapshotCrashes = crashes
             snapshotWritten = written

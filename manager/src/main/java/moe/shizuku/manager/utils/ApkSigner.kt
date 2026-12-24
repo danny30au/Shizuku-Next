@@ -133,7 +133,9 @@ object ApkSigner {
 
     private fun loadKey(): PrivateKeyEntry {
         val ks = KeyStore.getInstance("BKS", BouncyCastleProvider.PROVIDER_NAME).apply {
-            load(keystoreFile.inputStream(), KEYSTORE_PASS.toCharArray())
+            keystoreFile.inputStream().use { input ->
+                load(input, KEYSTORE_PASS.toCharArray())
+            }
         }
 
         return ks.getEntry(KEY_ALIAS, KeyStore.PasswordProtection(KEY_PASS.toCharArray()))

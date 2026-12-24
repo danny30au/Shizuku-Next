@@ -206,7 +206,7 @@ object Activities {
     /** `am start` for an activity of another user, with a marker for "the shell ran". */
     private fun startAsShell(activity: Activity): Boolean {
         val output = runShellCommand(
-            "am start --user ${activity.userId} -n ${activity.component.flattenToString()}; echo started"
+            "am start --user ${activity.userId} -n ${quoted(activity.component.flattenToString())}; echo started"
         ) ?: return false
         return !output.contains("Error")
     }

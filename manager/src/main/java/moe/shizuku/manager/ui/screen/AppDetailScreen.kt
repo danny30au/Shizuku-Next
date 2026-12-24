@@ -42,6 +42,7 @@ import moe.shizuku.manager.ui.component.ExpressiveSwitch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -145,7 +147,11 @@ fun AppDetailScreen(
     var confirm by remember { mutableStateOf<PendingConfirm?>(null) }
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     var dataJob by remember { mutableStateOf<DataJob?>(null) }
-    var cancelData by remember { mutableStateOf(false) }
+    val cancelData = remember { AtomicBoolean(false) }
+
+    DisposableEffect(Unit) {
+        onDispose { cancelData.set(true) }
+    }
 
     LaunchedEffect(packageName, userId, version) {
         loading = detail == null
@@ -212,7 +218,7 @@ fun AppDetailScreen(
     fun startDataJob(export: Boolean, uri: Uri) {
         if (busy) return
         busy = true
-        cancelData = false
+        cancelData.set(false)
         dataJob = DataJob(export, null)
         scope.launch {
             val outcome = if (export) {
@@ -222,7 +228,7 @@ fun AppDetailScreen(
                     userId,
                     uri,
                     onProgress = { progress -> dataJob = dataJob?.copy(progress = progress) },
-                    cancelled = { cancelData }
+                    cancelled = { cancelData.get() }
                 )
             } else {
                 AppDataArchive.import(
@@ -231,12 +237,12 @@ fun AppDetailScreen(
                     userId,
                     uri,
                     onProgress = { progress -> dataJob = dataJob?.copy(progress = progress) },
-                    cancelled = { cancelData }
+                    cancelled = { cancelData.get() }
                 )
             }
             busy = false
             dataJob = null
-            cancelData = false
+            cancelData.set(false)
 
             val message = when (outcome) {
                 is AppDataArchive.Outcome.Done -> context.getString(
@@ -947,7 +953,7 @@ fun AppDetailScreen(
                 }
             },
             confirmButton = {
-                PillButton(onClick = { cancelData = true }) {
+                PillButton(onClick = { cancelData.set(true) }) {
                     Text(stringResource(android.R.string.cancel))
                 }
             }
@@ -1067,10 +1073,11 @@ private fun facts(app: AppDetail, yes: String, no: String): List<Pair<Int, Strin
 private fun openAppInfo(context: Context, packageName: String, userId: Int) {
     if (userId != UserHandleCompat.myUserId()) {
         if (!ShizukuStateMachine.isRunning()) return
+        val safePackage = packageName.replace("'", "'\\''")
         runShellCommand(
             "am start --user $userId" +
                 " -a ${Settings.ACTION_APPLICATION_DETAILS_SETTINGS}" +
-                " -d package:$packageName"
+                " -d 'package:$safePackage'"
         )
         return
     }

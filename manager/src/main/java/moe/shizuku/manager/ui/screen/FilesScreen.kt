@@ -371,12 +371,15 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                                 if (only.size == 1 && only.first().endsWith(".zip", ignoreCase = true)) {
                                     val archive = only.first()
                                     start(FileOperations.Stage.EXTRACTING) { report, cancelled ->
+                                        val baseName = archive.substringAfterLast('/')
+                                        val dirName = if (baseName.endsWith(".zip", ignoreCase = true)) {
+                                            baseName.dropLast(4).ifEmpty { baseName }
+                                        } else {
+                                            baseName
+                                        }
                                         FileOperations.extract(
                                             archive,
-                                            join(
-                                                path,
-                                                archive.substringAfterLast('/').removeSuffix(".zip")
-                                            ),
+                                            join(path, dirName),
                                             report,
                                             cancelled
                                         )
@@ -660,7 +663,7 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
             onConfirm = { name ->
                 ask = null
                 val trimmed = name.trim()
-                if (trimmed.isEmpty()) return@NameDialog
+                if (!isValidEntryName(trimmed)) return@NameDialog
                 when (question) {
                     is Ask.Rename -> {
                         val from = selectedPaths().firstOrNull() ?: return@NameDialog
@@ -854,6 +857,7 @@ private fun ProgressDialog(progress: FileOperations.Progress, onCancel: () -> Un
 @Composable
 private fun NameDialog(ask: Ask, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var value by remember(ask) { mutableStateOf(ask.initial) }
+    val valid = isValidEntryName(value)
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
@@ -863,16 +867,28 @@ private fun NameDialog(ask: Ask, onDismiss: () -> Unit, onConfirm: (String) -> U
                 value = value,
                 onValueChange = { value = it },
                 label = { Text(stringResource(R.string.files_field_name)) },
+                isError = value.isNotEmpty() && !valid,
                 singleLine = true
             )
         },
         confirmButton = {
-            PillButton(onClick = { onConfirm(value) }) { Text(stringResource(android.R.string.ok)) }
+            PillButton(enabled = valid, onClick = { if (valid) onConfirm(value.trim()) }) {
+                Text(stringResource(android.R.string.ok))
+            }
         },
         dismissButton = {
             PillButtonQuiet(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         }
     )
+}
+
+private fun isValidEntryName(name: String): Boolean {
+    val trimmed = name.trim()
+    return trimmed.isNotEmpty() &&
+        trimmed != "." &&
+        trimmed != ".." &&
+        !trimmed.contains('/') &&
+        !trimmed.contains('\u0000')
 }
 
 /**

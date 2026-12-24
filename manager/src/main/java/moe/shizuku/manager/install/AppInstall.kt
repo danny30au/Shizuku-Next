@@ -532,12 +532,15 @@ object AppInstall {
         return found
     }
 
+    private const val MAX_COLLECT_DEPTH = 32
+
     /** Every apk under a path, however the bundle nested them. */
-    private fun collectApks(path: String, into: MutableList<String>) {
+    private fun collectApks(path: String, into: MutableList<String>, depth: Int = 0) {
+        if (depth > MAX_COLLECT_DEPTH) return
         val entries = runCatching { PrivilegedFiles.list(path) }.getOrNull() ?: return
         for (entry in entries) {
             val child = "$path/${entry.name}"
-            if (entry.directory) collectApks(child, into)
+            if (entry.directory) collectApks(child, into, depth + 1)
             else if (entry.name.endsWith(".apk", ignoreCase = true)) into.add(child)
         }
     }

@@ -133,7 +133,7 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 
-    val onCount = services.count { it.id in enabled }
+    val onCount = remember(services, enabled) { services.count { it.id in enabled } }
     val shown = remember(services, enabled, query, filter) {
         val byState = when (filter) {
             ServiceFilter.ALL -> services

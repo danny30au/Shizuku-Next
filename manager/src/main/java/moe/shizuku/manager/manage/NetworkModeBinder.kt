@@ -200,7 +200,8 @@ internal object NetworkModeBinder {
         name: String,
         vararg signatures: Array<Class<*>>
     ): Method? {
-        val cacheKey = "${type.name}#$name#${signatures.size}"
+        val sigKey = signatures.joinToString(",") { s -> s.joinToString("+") { it.name } }
+        val cacheKey = "${type.name}#$name#$sigKey"
         methodCache[cacheKey]?.let { return it.method }
         val declared = type.declaredMethods
         var resolved: Method? = null

@@ -6,6 +6,7 @@ import android.util.Log;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.Collections;
 import java.util.List;
 
@@ -84,7 +85,16 @@ public final class InstalledPackagesCompat {
     @SuppressWarnings("unchecked")
     private static List<PackageInfo> viaPackageManagerObject(Object packageManager, long flags, int userId)
             throws ReflectiveOperationException {
-        Method method = packageManager.getClass().getMethod("getInstalledPackagesAsUser", int.class, int.class);
+        Method method;
+        if (android.content.pm.PackageManager.class.isInstance(packageManager)) {
+            try {
+                method = android.content.pm.PackageManager.class.getMethod("getInstalledPackagesAsUser", int.class, int.class);
+            } catch (NoSuchMethodException e) {
+                method = packageManager.getClass().getMethod("getInstalledPackagesAsUser", int.class, int.class);
+            }
+        } else {
+            method = packageManager.getClass().getMethod("getInstalledPackagesAsUser", int.class, int.class);
+        }
         Object result = invoke(method, packageManager, (int) flags, userId);
         return result == null ? Collections.emptyList() : (List<PackageInfo>) result;
     }
@@ -113,7 +123,7 @@ public final class InstalledPackagesCompat {
 
         String resultClassName = result.getClass().getName();
         if (resultClassName.startsWith(PARCELED_LIST_SLICE) || resultClassName.contains("PackageInfoList")) {
-            Object list = result.getClass().getMethod("getList").invoke(result);
+            Object list = invoke(result.getClass().getMethod("getList"), result);
             return list == null ? Collections.emptyList() : (List<PackageInfo>) list;
         }
 
@@ -161,12 +171,15 @@ public final class InstalledPackagesCompat {
                         return null;
                     }
                     getMethod = service.getClass().getMethod("get");
+                    if (!Modifier.isPublic(getMethod.getDeclaringClass().getModifiers())) {
+                        getMethod.setAccessible(true);
+                    }
                     sPackageManagerServiceHolder = service;
                     sPackageManagerGetMethod = getMethod;
                 }
             }
         }
-        return getMethod.invoke(service);
+        return invoke(getMethod, service);
     }
 
     /** The package manager of the Application this process has, or null when it has none. */
@@ -174,9 +187,9 @@ public final class InstalledPackagesCompat {
         Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
         Object activityThread = activityThreadClass.getMethod("currentActivityThread").invoke(null);
         if (activityThread != null) {
-            Object application = activityThreadClass.getMethod("getApplication").invoke(activityThread);
+            Object application = invoke(activityThreadClass.getMethod("getApplication"), activityThread);
             if (application != null) {
-                return application.getClass().getMethod("getPackageManager").invoke(application);
+                return invoke(Context.class.getMethod("getPackageManager"), application);
             }
         }
         return null;
@@ -186,11 +199,14 @@ public final class InstalledPackagesCompat {
     private static Object getSystemContextPackageManager() throws ReflectiveOperationException {
         Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
         Object activityThread = activityThreadClass.getMethod("systemMain").invoke(null);
-        Object systemContext = activityThreadClass.getMethod("getSystemContext").invoke(activityThread);
-        return systemContext.getClass().getMethod("getPackageManager").invoke(systemContext);
+        Object systemContext = invoke(activityThreadClass.getMethod("getSystemContext"), activityThread);
+        return invoke(Context.class.getMethod("getPackageManager"), systemContext);
     }
 
     private static Object invoke(Method method, Object receiver, Object... args) throws ReflectiveOperationException {
+        if (!Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
+            method.setAccessible(true);
+        }
         try {
             return method.invoke(receiver, args);
         } catch (InvocationTargetException e) {

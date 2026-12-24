@@ -67,7 +67,13 @@ object RingerLock {
 
         val process = newShellProcess("cmd audio set-ringer-mode $name") ?: return false
         return try {
+            runCatching { process.outputStream.close() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
             process.waitFor() == 0
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         } catch (e: Throwable) {
             Diag.warn(AppConstants.TAG, "Could not set the ringer mode", e)
             false

@@ -291,6 +291,9 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
         // that is off.
         val contentAlpha = if (gateOn) 1f else GateOffAlpha
 
+        val forcedCount = remember(apps, forced) { apps.count { it.firewallKey() in forced } }
+        val notForcedCount = apps.size - forcedCount
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -302,7 +305,7 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
             AppFilterChip(
                 modifier = Modifier.weight(1f),
                 label = stringResource(R.string.force_dark_filter_not),
-                count = apps.count { it.firewallKey() !in forced },
+                count = notForcedCount,
                 selected = !showOnlyForced,
                 enabled = gateOn,
                 onClick = { showOnlyForced = false }
@@ -310,7 +313,7 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
             AppFilterChip(
                 modifier = Modifier.weight(1f),
                 label = stringResource(R.string.force_dark_filter_forced),
-                count = apps.count { it.firewallKey() in forced },
+                count = forcedCount,
                 selected = showOnlyForced,
                 enabled = gateOn,
                 onClick = { showOnlyForced = true }

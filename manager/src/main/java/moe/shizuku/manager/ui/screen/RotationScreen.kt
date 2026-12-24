@@ -316,6 +316,7 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
             )
         }
 
+        val configuredCount = remember(apps, modes) { apps.count { it.firewallKey() in modes } }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -335,7 +336,7 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
             AppFilterChip(
                 modifier = Modifier.weight(1f),
                 label = stringResource(R.string.rotation_filter_configured),
-                count = apps.count { it.firewallKey() in modes },
+                count = configuredCount,
                 selected = showOnlyConfigured,
                 enabled = gateOn,
                 onClick = { showOnlyConfigured = true }

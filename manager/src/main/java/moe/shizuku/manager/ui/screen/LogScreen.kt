@@ -195,7 +195,23 @@ private fun AppLogTab(bottomPadding: Dp) {
         entries = withContext(Dispatchers.IO) { Diag.entries() }
     }
 
-    val tags = remember(entries) { Diag.tags().take(6) }
+    val tags = remember(entries) {
+        entries.groupingBy { it.tag }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .take(6)
+            .map { it.key }
+    }
+    val problemCount = remember(entries) { entries.count { it.level == 'W' || it.level == 'E' } }
+    val tagCounts = remember(entries, tags) {
+        val wanted = tags.toHashSet()
+        buildMap<String, Int> {
+            for (entry in entries) {
+                if (entry.tag in wanted) put(entry.tag, (get(entry.tag) ?: 0) + 1)
+            }
+        }
+    }
     val shown = remember(entries, query, filter, tag) {
         val byKind = when (filter) {
             LogFilter.ALL, LogFilter.CRASHES -> entries
@@ -243,7 +259,7 @@ private fun AppLogTab(bottomPadding: Dp) {
             )
             AppFilterChip(
                 label = stringResource(R.string.log_filter_problems),
-                count = entries.count { it.level == 'W' || it.level == 'E' },
+                count = problemCount,
                 selected = filter == LogFilter.PROBLEMS,
                 fill = false,
                 onClick = {
@@ -253,7 +269,7 @@ private fun AppLogTab(bottomPadding: Dp) {
             tags.forEach { name ->
                 AppFilterChip(
                     label = name,
-                    count = entries.count { it.tag == name },
+                    count = tagCounts[name] ?: 0,
                     selected = tag == name,
                     fill = false,
                     onClick = { tag = if (tag == name) null else name }
@@ -574,6 +590,9 @@ private fun SavedTab(bottomPadding: Dp) {
         return
     }
 
+    val captureState by Logcat.state.collectAsStateWithLifecycle()
+    val runningFile = captureState.file.takeIf { captureState.running }
+
     Box(modifier = Modifier.fillMaxSize()) {
         val listState = rememberLazyListState()
         LazyColumn(
@@ -584,6 +603,7 @@ private fun SavedTab(bottomPadding: Dp) {
             items(sessions, key = { it.name }) { session ->
                 SessionRow(
                     session = session,
+                    running = runningFile == session.file,
                     onOpen = { viewing = session },
                     onShare = { shareFile(context, session.file) },
                     onDelete = {
@@ -625,11 +645,11 @@ private fun SavedTab(bottomPadding: Dp) {
 @Composable
 private fun SessionRow(
     session: Logcat.Session,
+    running: Boolean,
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val running = Logcat.isRunning() && Logcat.state.value.file == session.file
 
     ListItem(
         modifier = Modifier.clickable(onClick = onOpen),
@@ -961,6 +981,10 @@ private fun LogLine(line: Logcat.Line, query: String) {
 
 /** The message with every occurrence of [query] picked out. */
 private fun AnnotatedString.Builder.appendMarked(message: String, query: String) {
+    if (query.isEmpty()) {
+        append(message)
+        return
+    }
     var index = 0
     while (true) {
         val at = message.indexOf(query, index, ignoreCase = true)

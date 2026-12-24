@@ -337,26 +337,26 @@ class WatchdogService : Service() {
         // The binder listener and the unlock probe can land here for the same outage, and a
         // restart that keeps failing must not turn into a start every few seconds.
         val now = SystemClock.elapsedRealtime()
-        if (now - lastRestartAt < RESTART_COOLDOWN_MS) {
-            Diag.debug(TAG, "Restart attempt skipped: one was made moments ago")
-            return
-        }
-        when (restartClaim.take(now)) {
-            RestartClaim.Outcome.BUSY -> {
+        val outcome = synchronized(restartClaim) {
+            if (now - lastRestartAt < RESTART_COOLDOWN_MS) {
+                Diag.debug(TAG, "Restart attempt skipped: one was made moments ago")
+                return
+            }
+            val taken = restartClaim.take(now)
+            if (taken == RestartClaim.Outcome.BUSY) {
                 Diag.debug(TAG, "Restart attempt skipped: one is already in flight")
                 return
             }
-
+            lastRestartAt = now
+            taken
+        }
+        if (outcome == RestartClaim.Outcome.TAKEN_OVER_STALE) {
             // A restart that never released the claim is not a restart in flight: everything that
             // takes it gives it back when it ends, and one still held long after the longest
             // attempt could have taken is a claim nobody released. That is how the server stayed
             // down from the evening until the app was force stopped the next morning.
-            RestartClaim.Outcome.TAKEN_OVER_STALE ->
-                Diag.warn(TAG, "A restart has been marked in flight for too long; starting another")
-
-            RestartClaim.Outcome.TAKEN -> Unit
+            Diag.warn(TAG, "A restart has been marked in flight for too long; starting another")
         }
-        lastRestartAt = now
         recordAttempt(now)
 
         // Cancel any prior WorkManager attempt so we don't inherit exponential backoff.

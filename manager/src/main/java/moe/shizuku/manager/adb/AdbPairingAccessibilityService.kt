@@ -319,12 +319,14 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
     private fun findText(
         node: AccessibilityNodeInfo,
-        texts: Set<String>
+        texts: Set<String>,
+        depth: Int = 0
     ): AccessibilityNodeInfo? {
+        if (depth >= MAX_TREE_DEPTH) return null
         if (node.text?.toString() in texts && node.isVisibleToUser) return node
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            findText(child, texts)?.let { return it }
+            findText(child, texts, depth + 1)?.let { return it }
         }
         return null
     }
@@ -335,12 +337,14 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
     private fun findTextAnywhere(
         node: AccessibilityNodeInfo,
-        texts: Set<String>
+        texts: Set<String>,
+        depth: Int = 0
     ): AccessibilityNodeInfo? {
+        if (depth >= MAX_TREE_DEPTH) return null
         if (node.text?.toString() in texts) return node
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            findTextAnywhere(child, texts)?.let { return it }
+            findTextAnywhere(child, texts, depth + 1)?.let { return it }
         }
         return null
     }
@@ -358,11 +362,12 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         }.getOrDefault(false)
     }
 
-    private fun findScrollable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findScrollable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
+        if (depth >= MAX_TREE_DEPTH) return null
         if (node.isScrollable) return node
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            findScrollable(child)?.let { return it }
+            findScrollable(child, depth + 1)?.let { return it }
         }
         return null
     }
@@ -505,13 +510,19 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun collectText(node: AccessibilityNodeInfo, out: MutableList<String>) {
+    private fun collectText(
+        node: AccessibilityNodeInfo,
+        out: MutableList<String>,
+        depth: Int = 0
+    ) {
+        if (depth >= MAX_TREE_DEPTH || out.size >= MAX_TREE_NODES) return
         node.text?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
         // Some dialogs draw the code and the address as content descriptions instead of text.
         node.contentDescription?.toString()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
 
         for (index in 0 until node.childCount) {
-            node.getChild(index)?.let { collectText(it, out) }
+            if (out.size >= MAX_TREE_NODES) break
+            node.getChild(index)?.let { collectText(it, out, depth + 1) }
         }
     }
 
@@ -600,6 +611,8 @@ class AdbPairingAccessibilityService : AccessibilityService() {
     }
 
     private fun onPaired() {
+        paired = true
+        pairing = false
         // The device accepted this app's key, so the home screen stops offering a pairing.
         ShizukuSettings.setAdbPaired(true)
         // The notification-driven search has nothing left to find.
@@ -619,8 +632,6 @@ class AdbPairingAccessibilityService : AccessibilityService() {
             replaceInFlight = true
         )
 
-        paired = true
-        pairing = false
         // Pairing is done. Staying enabled would keep reading and clicking Settings after
         // the dialog has served its purpose; the app switches the service back on when a
         // new pairing is asked for.
@@ -719,6 +730,8 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         private const val DRIVE_ATTEMPTS = 20
         private const val CLICK_DEBOUNCE_MS = 1_500L
         private const val TAP_DURATION_MS = 50L
+        private const val MAX_TREE_DEPTH = 48
+        private const val MAX_TREE_NODES = 1_500
 
         /** The connected service, so the app can ask it to drive after opening Settings. */
         @Volatile

@@ -286,8 +286,10 @@ object Hiding {
     private fun markHidden(key: SettingKey, hidden: Boolean, userId: Int) {
         val keys = hiddenKeys(userId).toMutableSet()
         if (hidden) keys.add(key.id) else keys.remove(key.id)
-        ShizukuSettings.getPreferences().edit()
-            .putStringSet(hiddenKeysPref(userId), keys).apply()
+        ShizukuSettings.getPreferences().edit().apply {
+            if (keys.isEmpty()) remove(hiddenKeysPref(userId))
+            else putStringSet(hiddenKeysPref(userId), keys)
+        }.apply()
     }
 
     /** The apps this signal is hidden for. */
@@ -1664,9 +1666,10 @@ object Hiding {
         userId: Int = UserHandleCompat.myUserId()
     ) {
         val entries = saved.entries.map { (id, value) -> if (value == null) id else "$id=$value" }
-        ShizukuSettings.getPreferences().edit()
-            .putStringSet(originalsPref(signal, userId), entries.toSet())
-            .apply()
+        ShizukuSettings.getPreferences().edit().apply {
+            val prefKey = originalsPref(signal, userId)
+            if (entries.isEmpty()) remove(prefKey) else putStringSet(prefKey, entries.toSet())
+        }.apply()
     }
 
     private const val IDENTIFIER = """[\p{L}_$][\p{L}\p{N}_$]*"""

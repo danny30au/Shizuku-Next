@@ -404,35 +404,41 @@ object AppDataArchive {
         path: String,
         cancelled: () -> Boolean,
         knownEntry: PrivilegedFiles.Entry? = null,
+        depth: Int = 0,
         onEach: (String, Boolean, Long) -> Unit
     ) {
-        if (cancelled()) return
+        if (cancelled() || depth >= MAX_TREE_DEPTH) return
         val entry = knownEntry ?: entryOf(path) ?: throw IOException("$path is no longer there")
         onEach(path, entry.directory, entry.size)
         if (!entry.directory) return
 
         for (child in PrivilegedFiles.list(path)) {
             if (cancelled()) return
-            collect(join(path, child.name), cancelled, child, onEach)
+            collect(join(path, child.name), cancelled, child, depth + 1, onEach)
         }
     }
 
     private fun weigh(
         path: String,
         cancelled: () -> Boolean,
-        knownEntry: PrivilegedFiles.Entry? = null
+        knownEntry: PrivilegedFiles.Entry? = null,
+        depth: Int = 0
     ): Scale {
-        if (cancelled()) return Scale(0, 0)
+        if (cancelled() || depth >= MAX_TREE_DEPTH) return Scale(0, 0)
         val entry = knownEntry ?: entryOf(path) ?: throw IOException("$path is no longer there")
         if (!entry.directory) return Scale(entry.size, 1)
 
         var scale = Scale(0, 0)
         for (child in PrivilegedFiles.list(path)) {
             if (cancelled()) return scale
-            val childScale = weigh(join(path, child.name), cancelled, child)
+            val childScale = weigh(join(path, child.name), cancelled, child, depth + 1)
             scale = Scale(scale.bytes + childScale.bytes, scale.files + childScale.files)
         }
         return scale
+    }
+
+    private companion object {
+        private const val MAX_TREE_DEPTH = 64
     }
 
     private fun entryOf(path: String): PrivilegedFiles.Entry? = runCatching {

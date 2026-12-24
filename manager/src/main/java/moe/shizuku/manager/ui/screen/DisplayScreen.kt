@@ -191,7 +191,7 @@ fun DisplayScreen(bottomPadding: Dp, onBack: () -> Unit) {
 
     fun applySize() {
         val value = sizeField.trim()
-        val match = SIZE_INPUT_REGEX.find(value)
+        val match = SIZE_INPUT_REGEX.matchEntire(value)
         if (match == null) return invalid()
         val width = match.groupValues[1].toInt()
         val height = match.groupValues[2].toInt()

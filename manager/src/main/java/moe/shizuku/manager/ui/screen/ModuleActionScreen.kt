@@ -21,6 +21,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,14 +67,30 @@ fun ModuleActionScreen(module: AdbModule, onBack: () -> Unit) {
     var approval by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     val consoleScroll = rememberScrollState()
 
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingCommand = null
+            approval?.complete(false)
+            approval = null
+        }
+    }
+
     val approve: suspend (ModuleCommandRequest) -> Boolean = { request ->
         if (ModuleSettings.isTrusted(module.id)) {
             true
         } else {
             val answer = CompletableDeferred<Boolean>()
+            approval?.complete(false)
             approval = answer
             pendingCommand = request
-            answer.await()
+            try {
+                answer.await()
+            } finally {
+                if (approval === answer) {
+                    approval = null
+                    pendingCommand = null
+                }
+            }
         }
     }
 
@@ -83,17 +100,20 @@ fun ModuleActionScreen(module: AdbModule, onBack: () -> Unit) {
             output = ""
             exitCode = null
 
-            // The console fills while the script runs: each piece is appended as it is read,
-            // instead of everything appearing at once when the script is already over.
-            val result = AdbModuleManager.runAction(module, approve) { piece ->
-                output += piece
-            }
+            try {
+                // The console fills while the script runs: each piece is appended as it is read,
+                // instead of everything appearing at once when the script is already over.
+                val result = AdbModuleManager.runAction(module, approve) { piece ->
+                    output += piece
+                }
 
-            // A script that printed nothing is still a script that finished, and this is how the
-            // console said so when the whole output arrived at the end.
-            if (output.isBlank()) output = result.combinedOutput
-            exitCode = result.exitCode
-            running = false
+                // A script that printed nothing is still a script that finished, and this is how the
+                // console said so when the whole output arrived at the end.
+                if (output.isBlank()) output = result.combinedOutput
+                exitCode = result.exitCode
+            } finally {
+                running = false
+            }
         }
     }
 

@@ -225,7 +225,8 @@ object ForceDark {
         if (packageName.isBlank()) return
         // The user is part of the command: without it am stops the owner's copy and leaves the
         // work one running with the switches it read first.
-        runShellCommand("am force-stop --user $userId $packageName")
+        val quotedPkg = "'" + packageName.replace("'", "'\\''") + "'"
+        runShellCommand("am force-stop --user $userId $quotedPkg")
         Diag.info(TAG, "restarted $packageName in user $userId so it picks the switches up")
     }
 }

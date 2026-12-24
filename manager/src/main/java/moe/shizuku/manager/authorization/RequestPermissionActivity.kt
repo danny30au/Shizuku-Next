@@ -107,29 +107,48 @@ class RequestPermissionActivity : AppActivity() {
                 ai.packageName
             }
 
+            var authenticating = false
             val binding = ConfirmationDialogBinding.inflate(layoutInflater).apply {
-                button1.setOnClickListener {
+                fun setButtonsEnabled(enabled: Boolean) {
+                    button1.isEnabled = enabled
+                    button2.isEnabled = enabled
+                    button3.isEnabled = enabled
+                }
+
+                fun handleGrant(onetime: Boolean, action: PermissionAction) {
+                    if (authenticating) return
+                    authenticating = true
+                    setButtonsEnabled(false)
                     lifecycleScope.launch {
-                        if (GrantAuthenticator.authenticate(this@RequestPermissionActivity)) {
-                            setResult(uid, pid, requestCode, allowed = true, onetime = false)
-                            PermissionHistoryLog.record(uid, ai.packageName, PermissionAction.GRANTED)
-                            dialog?.dismiss()
+                        var granted = false
+                        try {
+                            if (GrantAuthenticator.authenticate(this@RequestPermissionActivity)) {
+                                granted = true
+                                setResult(uid, pid, requestCode, allowed = true, onetime = onetime)
+                                PermissionHistoryLog.record(uid, ai.packageName, action)
+                                dialog?.dismiss()
+                            }
+                        } finally {
+                            authenticating = false
+                            if (!granted && !isFinishing && !isDestroyed) {
+                                setButtonsEnabled(true)
+                            }
                         }
                     }
+                }
+
+                button1.setOnClickListener {
+                    handleGrant(onetime = false, action = PermissionAction.GRANTED)
                 }
                 button2.setOnClickListener {
                     // This grant lasts only as long as the requesting process, but it still lets
                     // another app borrow the shell, so it asks for the same confirmation as a
                     // permanent grant. A failed prompt leaves the dialog open to try again.
-                    lifecycleScope.launch {
-                        if (GrantAuthenticator.authenticate(this@RequestPermissionActivity)) {
-                            setResult(uid, pid, requestCode, allowed = true, onetime = true)
-                            PermissionHistoryLog.record(uid, ai.packageName, PermissionAction.GRANTED_ONCE)
-                            dialog?.dismiss()
-                        }
-                    }
+                    handleGrant(onetime = true, action = PermissionAction.GRANTED_ONCE)
                 }
                 button3.setOnClickListener {
+                    if (authenticating) return@setOnClickListener
+                    setButtonsEnabled(false)
                     setResult(uid, pid, requestCode, allowed = false, onetime = true)
                     PermissionHistoryLog.record(uid, ai.packageName, PermissionAction.DENIED)
                     dialog?.dismiss()

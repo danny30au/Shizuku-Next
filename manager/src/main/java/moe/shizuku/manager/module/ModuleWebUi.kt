@@ -73,9 +73,15 @@ object ModuleWebUi {
      * documents as the default. A `timeoutSeconds` is clamped to
      * [ModuleRunLimits.MIN_WEB_UI_TIMEOUT_SECONDS]..[ModuleRunLimits.MAX_WEB_UI_TIMEOUT_SECONDS].
      */
+    private const val MAX_OPTIONS_JSON_CHARS = 8192
+
     fun optionsFrom(optionsJson: String?): Options {
         val json = optionsJson?.takeIf { it.isNotBlank() }
             ?: return Options.Supported(ModuleRunLimits.SCRIPT_TIMEOUT_SECONDS)
+
+        if (json.length > MAX_OPTIONS_JSON_CHARS) {
+            return Options.Refused("The options object is too large.")
+        }
 
         unsupportedOption(json)?.let { name ->
             return Options.Refused("This bridge does not support the $name option.")

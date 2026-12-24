@@ -272,8 +272,10 @@ object FileOperations {
         onProgress: (Progress) -> Unit,
         cancelled: () -> Boolean,
         buffer: ByteArray,
-        knownEntry: PrivilegedFiles.Entry? = null
+        knownEntry: PrivilegedFiles.Entry? = null,
+        depth: Int = 0
     ): Long? {
+        if (depth >= MAX_TREE_DEPTH) return 0L
         val entry = knownEntry ?: entryOf(from)
         if (entry == null) return if (cancelled()) null else fail(from)
 
@@ -309,7 +311,8 @@ object FileOperations {
                 onProgress,
                 cancelled,
                 buffer,
-                child
+                child,
+                depth + 1
             ) ?: return null
             moved += childMoved
         }
@@ -328,9 +331,10 @@ object FileOperations {
     private fun weigh(
         path: String,
         cancelled: () -> Boolean,
-        knownEntry: PrivilegedFiles.Entry? = null
+        knownEntry: PrivilegedFiles.Entry? = null,
+        depth: Int = 0
     ): Scale {
-        if (cancelled()) return Scale(0, 0)
+        if (cancelled() || depth >= MAX_TREE_DEPTH) return Scale(0, 0)
         val entry = knownEntry ?: entryOf(path) ?: return Scale(0, 0)
         if (!entry.directory) return Scale(entry.size, 1)
 
@@ -338,7 +342,7 @@ object FileOperations {
         runCatching {
             PrivilegedFiles.list(path).forEach { child ->
                 if (cancelled()) return@forEach
-                scale += weigh(join(path, child.name), cancelled, child)
+                scale += weigh(join(path, child.name), cancelled, child, depth + 1)
             }
         }
         return scale
@@ -349,9 +353,10 @@ object FileOperations {
         path: String,
         cancelled: () -> Boolean,
         knownEntry: PrivilegedFiles.Entry? = null,
+        depth: Int = 0,
         onEach: (String, Boolean, Long) -> Unit
     ) {
-        if (cancelled()) return
+        if (cancelled() || depth >= MAX_TREE_DEPTH) return
         val entry = knownEntry ?: entryOf(path) ?: return
         onEach(path, entry.directory, entry.size)
         if (!entry.directory) return
@@ -359,10 +364,12 @@ object FileOperations {
         runCatching {
             PrivilegedFiles.list(path).forEach { child ->
                 if (cancelled()) return@forEach
-                collect(join(path, child.name), cancelled, child, onEach)
+                collect(join(path, child.name), cancelled, child, depth + 1, onEach)
             }
         }
     }
+
+    private const val MAX_TREE_DEPTH = 64
 
     private inline fun run(what: String, block: () -> Outcome): Outcome = try {
         block()

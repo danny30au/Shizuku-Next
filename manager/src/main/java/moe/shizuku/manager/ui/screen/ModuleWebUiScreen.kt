@@ -183,6 +183,7 @@ fun ModuleWebUiScreen(
                             request: WebResourceRequest,
                         ): WebResourceResponse? {
                             val url = request.url
+                            if (url.toString() == "about:blank") return null
                             val scheme = url.scheme
                             if (scheme == "data" || scheme == "blob") return null
                             if (isInsideWebRoot(url)) return null

@@ -399,7 +399,7 @@ public class ShizukuSettings {
         getPreferences().edit().putBoolean(Keys.KEY_REQUIRE_INTENT_TOKEN, require).apply();
     }
 
-    public static String getAuthToken() {
+    public static synchronized String getAuthToken() {
         String authToken = getPreferences().getString("auth_token", null);
         if (authToken == null || authToken.isEmpty()) {
             authToken = generateAuthToken();
@@ -407,7 +407,7 @@ public class ShizukuSettings {
         return authToken;
     }
 
-    public static String generateAuthToken() {
+    public static synchronized String generateAuthToken() {
         String token = Token.generateToken();
         getPreferences().edit().putString("auth_token", token).apply();
         return token;

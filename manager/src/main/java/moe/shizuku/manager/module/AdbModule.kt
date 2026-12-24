@@ -49,7 +49,7 @@ data class AdbModule(
 
     /** How much space the module takes, counted from what is on disk. */
     val sizeBytes: Long
-        get() = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        get() = directory.walkTopDown().maxDepth(64).filter { it.isFile }.sumOf { it.length() }
 
     /**
      * A file the module named, or null when the name is not one a module may name.

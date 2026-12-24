@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <syscall.h>
 #include <cstdlib>
+#include <mutex>
 #include "selinux.h"
 
 namespace se {
@@ -51,7 +52,11 @@ namespace se {
         }
         ret = 0;
         out2:
+        errno_hold = errno;
         free(buf);
+        close(fd);
+        errno = errno_hold;
+        return (int) ret;
         out:
         errno_hold = errno;
         close(fd);
@@ -104,17 +109,20 @@ namespace se {
     freecon_t *freecon = __freecon;
 
     void init() {
-        if (access("/system/lib/libselinux.so", F_OK) != 0 && access("/system/lib64/libselinux.so", F_OK) != 0)
-            return;
+        static std::once_flag once;
+        std::call_once(once, []() {
+            if (access("/system/lib/libselinux.so", F_OK) != 0 && access("/system/lib64/libselinux.so", F_OK) != 0)
+                return;
 
-        void *handle = dlopen("libselinux.so", RTLD_LAZY | RTLD_LOCAL);
-        if (handle == nullptr)
-            return;
+            void *handle = dlopen("libselinux.so", RTLD_LAZY | RTLD_LOCAL);
+            if (handle == nullptr)
+                return;
 
-        if (auto fn = (getcon_t *) dlsym(handle, "getcon")) getcon = fn;
-        if (auto fn = (setcon_t *) dlsym(handle, "setcon")) setcon = fn;
-        if (auto fn = (setfilecon_t *) dlsym(handle, "setfilecon")) setfilecon = fn;
-        if (auto fn = (selinux_check_access_t *) dlsym(handle, "selinux_check_access")) selinux_check_access = fn;
-        if (auto fn = (freecon_t *) dlsym(handle, "freecon")) freecon = fn;
+            if (auto fn = (getcon_t *) dlsym(handle, "getcon")) getcon = fn;
+            if (auto fn = (setcon_t *) dlsym(handle, "setcon")) setcon = fn;
+            if (auto fn = (setfilecon_t *) dlsym(handle, "setfilecon")) setfilecon = fn;
+            if (auto fn = (selinux_check_access_t *) dlsym(handle, "selinux_check_access")) selinux_check_access = fn;
+            if (auto fn = (freecon_t *) dlsym(handle, "freecon")) freecon = fn;
+        });
     }
 }

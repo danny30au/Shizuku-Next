@@ -16,6 +16,7 @@ import java.io.IOException
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -155,8 +156,13 @@ class SmartForegroundFirewallService : Service() {
                         SmartForegroundFirewall.Pass.UNAVAILABLE -> Status.UNAVAILABLE
                         SmartForegroundFirewall.Pass.RESTORING -> Status.RESTORING
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: IOException) {
                     Diag.warn("Firewall", "Could not read the firewall recovery record", e)
+                    Status.RESTORING
+                } catch (e: Throwable) {
+                    Diag.warn("Firewall", "Firewall pass failed unexpectedly", e)
                     Status.RESTORING
                 }
             }
@@ -193,7 +199,7 @@ class SmartForegroundFirewallService : Service() {
         val stop = PendingIntent.getService(
             this, 0, Intent(this, SmartForegroundFirewallService::class.java)
                 .putExtra(MODE, FirewallMode.DEFAULT.name),
-            PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val message = when (status) {
             Status.RESTORING -> R.string.firewall_smart_restoring

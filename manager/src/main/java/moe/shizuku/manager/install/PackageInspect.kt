@@ -9,6 +9,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
@@ -89,8 +90,9 @@ object PackageInspect {
         // Named for the file rather than the package: a name that is the same for every read would
         // be a collision if two packages were ever looked at at once, and this is called from a
         // screen that can be left mid-read.
-        val copy = snapshot ?: File(context.cacheDir, "inspect-${System.nanoTime()}.apk")
-        val base = File(context.cacheDir, "inspect-${System.nanoTime()}-base.apk")
+        val token = UUID.randomUUID().toString()
+        val copy = snapshot ?: File(context.cacheDir, "inspect-$token.apk")
+        val base = File(context.cacheDir, "inspect-$token-base.apk")
 
         try {
             if (snapshot == null) copyThroughDescriptor(path, copy)
@@ -166,10 +168,20 @@ object PackageInspect {
             val entry = baseEntry(zip) ?: return false
             val usableSpace = into.parentFile?.usableSpace ?: 0L
             if (entry.size <= 0 || entry.size >= usableSpace) return false
+            val buffer = ByteArray(COPY_CHUNK)
+            var written = 0L
             zip.getInputStream(entry).use { input ->
-                FileOutputStream(into).use { output -> input.copyTo(output, COPY_CHUNK) }
+                FileOutputStream(into).use { output ->
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        written += count
+                        if (written >= usableSpace) return false
+                        output.write(buffer, 0, count)
+                    }
+                }
             }
-            return true
+            return written > 0L
         }
     }
 

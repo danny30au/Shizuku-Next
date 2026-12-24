@@ -178,6 +178,10 @@ class ShellSession {
             return -1
         }
         var process: Process? = null
+        var out: Thread? = null
+        var err: Thread? = null
+        val sinkLock = Any()
+        val safeSink: (ShellLine) -> Unit = { line -> synchronized(sinkLock) { sink(line) } }
         return try {
             stoppedByUser = false
             process = newShellProcess(script) ?: return -1
@@ -185,8 +189,8 @@ class ShellSession {
             runCatching { process.outputStream.close() }
             // Both streams are read on their own thread: a command that writes a lot would
             // otherwise block on a full pipe while the other stream is being read.
-            val out = pump(process.inputStream.bufferedReader(), ShellLine.Kind.OUTPUT, sink)
-            val err = pump(process.errorStream.bufferedReader(), ShellLine.Kind.ERROR, sink)
+            out = pump(process.inputStream.bufferedReader(), ShellLine.Kind.OUTPUT, safeSink)
+            err = pump(process.errorStream.bufferedReader(), ShellLine.Kind.ERROR, safeSink)
 
             val code = process.waitFor()
             out.join()
@@ -194,13 +198,15 @@ class ShellSession {
             if (stoppedByUser) -1 else code
         } catch (e: Throwable) {
             Log.w(AppConstants.TAG, "Shell command failed", e)
-            sink(ShellLine(e.message ?: e.javaClass.simpleName, ShellLine.Kind.ERROR))
+            safeSink(ShellLine(e.message ?: e.javaClass.simpleName, ShellLine.Kind.ERROR))
             -1
         } finally {
             runCatching { process?.destroy() }
             runCatching { process?.inputStream?.close() }
             runCatching { process?.errorStream?.close() }
-            running = null
+            runCatching { out?.join(1_000) }
+            runCatching { err?.join(1_000) }
+            if (running === process) running = null
         }
     }
 

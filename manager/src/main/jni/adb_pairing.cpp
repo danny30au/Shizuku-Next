@@ -3,6 +3,8 @@
 #include <cstring>
 #include <cstdlib>
 #include <cinttypes>
+#include <climits>
+#include <cstdint>
 #include <sys/system_properties.h>
 #include <openssl/curve25519.h>
 #include <openssl/hkdf.h>
@@ -196,6 +198,10 @@ static jbyteArray PairingContext_Encrypt(JNIEnv *env, jobject obj, jlong ptr, jb
         return nullptr;
     }
 
+    if (ctx->enc_sequence == UINT64_MAX) {
+        return nullptr;
+    }
+
     auto nonce_size = EVP_AEAD_nonce_length(EVP_AEAD_CTX_aead(aes_ctx));
     uint8_t nonce[64];
     if (nonce_size > sizeof(nonce) || nonce_size < sizeof(ctx->enc_sequence)) {
@@ -204,7 +210,11 @@ static jbyteArray PairingContext_Encrypt(JNIEnv *env, jobject obj, jlong ptr, jb
     memset(nonce, 0, nonce_size);
     memcpy(nonce, &ctx->enc_sequence, sizeof(ctx->enc_sequence));
 
-    auto out_size = (size_t) in_size + EVP_AEAD_max_overhead(EVP_AEAD_CTX_aead(aes_ctx));
+    size_t max_overhead = EVP_AEAD_max_overhead(EVP_AEAD_CTX_aead(aes_ctx));
+    if ((size_t) in_size > (size_t) INT32_MAX - max_overhead) {
+        return nullptr;
+    }
+    auto out_size = (size_t) in_size + max_overhead;
     auto out = (uint8_t *) malloc(out_size > 0 ? out_size : 1);
     if (out == nullptr) {
         return nullptr;
@@ -221,7 +231,7 @@ static jbyteArray PairingContext_Encrypt(JNIEnv *env, jobject obj, jlong ptr, jb
 
     env->ReleaseByteArrayElements(jIn, in, JNI_ABORT);
 
-    if (!status) {
+    if (!status || written_sz > (size_t) INT32_MAX) {
         LOGE("Failed to encrypt (in_len=%d, out_len=%zu, out_len_needed=%d)", in_size, out_size, in_size);
         free(out);
         return nullptr;
@@ -245,6 +255,10 @@ static jbyteArray PairingContext_Decrypt(JNIEnv *env, jobject obj, jlong ptr, jb
 
     auto in_size = env->GetArrayLength(jIn);
     if (in_size < 0) {
+        return nullptr;
+    }
+
+    if (ctx->dec_sequence == UINT64_MAX) {
         return nullptr;
     }
 
@@ -273,8 +287,9 @@ static jbyteArray PairingContext_Decrypt(JNIEnv *env, jobject obj, jlong ptr, jb
 
     env->ReleaseByteArrayElements(jIn, in, JNI_ABORT);
 
-    if (!status) {
+    if (!status || written_sz > (size_t) INT32_MAX) {
         LOGE("Failed to decrypt (in_len=%d, out_len=%zu, out_len_needed=%d)", in_size, out_size, in_size);
+        secure_zero(out, out_size);
         free(out);
         return nullptr;
     }
@@ -284,6 +299,7 @@ static jbyteArray PairingContext_Decrypt(JNIEnv *env, jobject obj, jlong ptr, jb
     if (jOut != nullptr && written_sz > 0) {
         env->SetByteArrayRegion(jOut, 0, (jsize) written_sz, (jbyte *) out);
     }
+    secure_zero(out, out_size);
     free(out);
     return jOut;
 }

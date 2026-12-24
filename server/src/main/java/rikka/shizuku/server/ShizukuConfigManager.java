@@ -301,8 +301,9 @@ public class ShizukuConfigManager extends ConfigManager {
                     continue;
                 }
 
-                updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED);
-                changed = true;
+                if (updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED)) {
+                    changed = true;
+                }
             }
         }
 
@@ -386,7 +387,7 @@ public class ShizukuConfigManager extends ConfigManager {
         }
     }
 
-    private void updateLocked(int uid, List<String> packages, int mask, int values) {
+    private boolean updateLocked(int uid, List<String> packages, int mask, int values) {
         ShizukuConfig.PackageEntry entry = findLocked(uid);
         boolean changed = false;
         if (entry == null) {
@@ -413,6 +414,7 @@ public class ShizukuConfigManager extends ConfigManager {
         if (changed) {
             scheduleWriteLocked();
         }
+        return changed;
     }
 
     public void update(int uid, List<String> packages, int mask, int values) {

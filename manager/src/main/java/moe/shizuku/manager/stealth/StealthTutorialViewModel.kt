@@ -8,6 +8,7 @@ import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -57,6 +58,7 @@ class StealthTutorialViewModel(
 
     private var _packageName: String? = null
     private var _displayName: String? = null
+    private var createJob: Job? = null
 
     private fun isShizukuHidden() =
         runCatching {
@@ -91,7 +93,8 @@ class StealthTutorialViewModel(
     }
 
     fun createApk(apkType: ApkType) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (createJob?.isActive == true) return
+        createJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 _uiState.postValue(UiState.Loading)
 

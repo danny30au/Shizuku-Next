@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,53 +132,60 @@ class RingerLockService : Service() {
         var lastUnlocked = RingerLock.currentMode(this)
 
         while (scope.isActive) {
-            if (!RingerLock.hasWorkToDo()) {
-                ShizukuSettings.setRingerLockMode(RingerLock.NO_MODE)
-                stopSelf()
-                return
-            }
-
-            val locked = RingerLock.locked(this)
-            val current = RingerLock.currentMode(this)
-
-            if (!locked) {
-                lastUnlocked = current
-                if (held != RingerLock.NO_MODE) {
+            try {
+                if (!RingerLock.hasWorkToDo()) {
                     ShizukuSettings.setRingerLockMode(RingerLock.NO_MODE)
-                    held = RingerLock.NO_MODE
+                    stopSelf()
+                    return
                 }
-                notify(RingerLock.NO_MODE)
+
+                val locked = RingerLock.locked(this)
+                val current = RingerLock.currentMode(this)
+
+                if (!locked) {
+                    lastUnlocked = current
+                    if (held != RingerLock.NO_MODE) {
+                        ShizukuSettings.setRingerLockMode(RingerLock.NO_MODE)
+                        held = RingerLock.NO_MODE
+                    }
+                    notify(RingerLock.NO_MODE)
+                    delay(UNLOCKED_POLL_MS)
+                    continue
+                }
+
+                if (held == RingerLock.NO_MODE) {
+                    // The mode saved at the lock, or the last one seen before it if the watch was
+                    // started while the keyguard was already up.
+                    held = ShizukuSettings.getRingerLockMode()
+                        .takeIf { it != RingerLock.NO_MODE }
+                        ?: lastUnlocked
+                    ShizukuSettings.setRingerLockMode(held)
+                }
+
+                if (current != RingerLock.NO_MODE && current != held) {
+                    Diag.info(
+                        TAG,
+                        "ringer mode changed to ${RingerLock.modeName(current)} while locked; " +
+                            "putting it back to ${RingerLock.modeName(held)}"
+                    )
+                    if (!RingerLock.setMode(held)) {
+                        Diag.warn(TAG, "could not put the ringer mode back; trying again")
+                    }
+                }
+
+                notify(held)
+                delay(LOCKED_POLL_MS)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diag.warn(TAG, "sound lock pass failed", e)
                 delay(UNLOCKED_POLL_MS)
-                continue
             }
-
-            if (held == RingerLock.NO_MODE) {
-                // The mode saved at the lock, or the last one seen before it if the watch was
-                // started while the keyguard was already up.
-                held = ShizukuSettings.getRingerLockMode()
-                    .takeIf { it != RingerLock.NO_MODE }
-                    ?: lastUnlocked
-                ShizukuSettings.setRingerLockMode(held)
-            }
-
-            if (current != RingerLock.NO_MODE && current != held) {
-                Diag.info(
-                    TAG,
-                    "ringer mode changed to ${RingerLock.modeName(current)} while locked; " +
-                        "putting it back to ${RingerLock.modeName(held)}"
-                )
-                if (!RingerLock.setMode(held)) {
-                    Diag.warn(TAG, "could not put the ringer mode back; trying again")
-                }
-            }
-
-            notify(held)
-            delay(LOCKED_POLL_MS)
         }
     }
 
     private fun channel() {
-        getSystemService(NotificationManager::class.java).createChannelCompat(
+        getSystemService(NotificationManager::class.java)?.createChannelCompat(
             CHANNEL_ID,
             getString(R.string.ringer_lock_notification_channel),
             NotificationManager.IMPORTANCE_LOW,

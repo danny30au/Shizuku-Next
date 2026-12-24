@@ -2,6 +2,7 @@ package moe.shizuku.manager.module
 
 import java.io.File
 import java.io.InputStream
+import java.util.UUID
 import java.util.zip.ZipInputStream
 
 /** Why a module zip was refused, in the words the screen shows. */
@@ -82,23 +83,47 @@ object ModulePackage {
     fun install(root: File, zip: InputStream): AdbModule {
         root.mkdirs()
 
-        val staging = File(root, STAGING)
+        val staging = File(root, "$STAGING-${UUID.randomUUID()}")
         staging.deleteRecursively()
         staging.mkdirs()
 
+        var backup: File? = null
+        var installed: File? = null
         try {
             val prop = extract(zip, staging)
 
-            val installed = File(root, prop.id)
-            installed.deleteRecursively()
+            val target = File(root, prop.id)
+            installed = target
+            if (target.exists()) {
+                val backupDir = File(root, ".backup-${prop.id}-${UUID.randomUUID()}")
+                if (target.renameTo(backupDir)) {
+                    backup = backupDir
+                } else {
+                    target.deleteRecursively()
+                }
+            }
 
-            if (!staging.renameTo(installed)) {
+            if (!staging.renameTo(target)) {
+                backup?.let { prev ->
+                    if (!target.exists()) prev.renameTo(target)
+                }
+                backup = null
                 throw ModuleInstallException(ModuleInstallProblem.NOT_A_MODULE)
             }
 
-            return AdbModule(prop, installed)
+            backup?.deleteRecursively()
+            backup = null
+            return AdbModule(prop, target)
         } catch (e: Throwable) {
             staging.deleteRecursively()
+            backup?.let { prev ->
+                val target = installed
+                if (target != null && !target.exists()) {
+                    prev.renameTo(target)
+                } else {
+                    prev.deleteRecursively()
+                }
+            }
             throw e
         }
     }

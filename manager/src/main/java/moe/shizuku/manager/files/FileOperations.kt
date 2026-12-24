@@ -134,8 +134,9 @@ object FileOperations {
         val buffer = ByteArray(Chunk)
         var written = 0L
 
-        ParcelFileDescriptor.AutoCloseOutputStream(PrivilegedFiles.openWrite(target)).use { out ->
-            ZipOutputStream(out).use { zip ->
+        PrivilegedFiles.openWrite(target).use { descriptor ->
+            ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { out ->
+                ZipOutputStream(out).use { zip ->
                 for (source in paths) {
                     val root = File(source).parent.orEmpty()
                     val entries = ArrayList<Pair<String, Boolean>>()
@@ -168,6 +169,7 @@ object FileOperations {
                         onProgress(Progress(Stage.COMPRESSING, name(path), written, scale.bytes))
                     }
                 }
+                }
             }
         }
         Outcome.Done
@@ -193,7 +195,12 @@ object FileOperations {
                         if (cancelled()) return@run Outcome.Cancelled
                         val entry = zip.nextEntry ?: break
                         val entryName = entry.name
-                        if (entryName.isEmpty() || entryName.contains('\u0000')) {
+                        if (entryName.isEmpty() ||
+                            entryName.contains('\u0000') ||
+                            entryName.startsWith("/") ||
+                            entryName.startsWith("\\") ||
+                            entryName.split('/', '\\').any { it == ".." }
+                        ) {
                             return@run Outcome.Failed("archive contains an invalid entry name")
                         }
 
@@ -216,11 +223,11 @@ object FileOperations {
                                     PrivilegedFiles.mkdir(parent)
                                 }
                             }
-                            ParcelFileDescriptor.AutoCloseOutputStream(
-                                PrivilegedFiles.openWrite(target)
-                            ).use { out ->
-                                done += pump(zip, out, cancelled, buffer)
-                                    ?: return@run Outcome.Cancelled
+                            PrivilegedFiles.openWrite(target).use { outDescriptor ->
+                                ParcelFileDescriptor.AutoCloseOutputStream(outDescriptor).use { out ->
+                                    done += pump(zip, out, cancelled, buffer)
+                                        ?: return@run Outcome.Cancelled
+                                }
                             }
                         }
                         zip.closeEntry()

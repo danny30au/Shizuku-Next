@@ -13,6 +13,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -110,7 +111,10 @@ class AdbPairingAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
 
+        handler.removeCallbacksAndMessages(null)
+        pairing = false
         paired = false
+        lastAttempt = null
         driveDone = false
         wirelessOpened = false
         driveAttempts = 0
@@ -413,17 +417,19 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         // The window in front first, for the same reason as [settingsRoot]: the list of open
         // windows can be stale and can leave the dialog that is plainly on screen out of it.
         val roots = mutableListOf<AccessibilityNodeInfo>()
-        runCatching { rootInActiveWindow }.getOrNull()
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
             ?.takeIf { hostsPairingDialog(it.packageName?.toString()) }
-            ?.let { roots.add(it) }
+        if (activeRoot != null) roots.add(activeRoot)
 
         // The same test as the events, now applied to what is about to be read: the walk is
         // bounded by the app it is willing to look at, and not only by what the text in the
         // window happens to say. An app open beside the dialog is not read at all.
         val windows = runCatching { windows }.getOrNull().orEmpty()
-        roots += windows.mapNotNull { window ->
-            val root = window?.root ?: return@mapNotNull null
-            root.takeIf { hostsPairingDialog(it.packageName?.toString()) }
+        for (window in windows) {
+            val root = window?.root ?: continue
+            if (!hostsPairingDialog(root.packageName?.toString())) continue
+            if (activeRoot != null && root == activeRoot) continue
+            roots.add(root)
         }
 
         // The usual shape: title, code and address are siblings in one window.
@@ -565,6 +571,8 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
             val pairResult = runCatching {
                 AdbPairingClient(host, port, dialog.code, key).use { it.start() }
+            }.onFailure {
+                if (it is CancellationException) throw it
             }
             if (!isActive) return@launch
             pairResult

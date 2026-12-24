@@ -470,9 +470,14 @@ private fun exportApk(context: Context, outDir: Uri, apk: File) {
         throw IllegalStateException("The folder refused a new file: ${e.message}", e)
     } ?: throw IllegalStateException("Could not create a file in the selected folder")
 
-    val output = cr.openOutputStream(doc)
-        ?: throw IllegalStateException("The new file could not be opened for writing")
-    output.use { out ->
-        apk.inputStream().use { input -> input.copyTo(out) }
+    try {
+        val output = cr.openOutputStream(doc)
+            ?: throw IllegalStateException("The new file could not be opened for writing")
+        output.use { out ->
+            apk.inputStream().use { input -> input.copyTo(out) }
+        }
+    } catch (e: Throwable) {
+        runCatching { DocumentsContract.deleteDocument(cr, doc) }
+        throw e
     }
 }

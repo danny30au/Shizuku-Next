@@ -13,6 +13,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -685,14 +686,14 @@ class AdbStartRun(
             // rather than by the person holding the phone. The watchdog does a check like this for
             // the restarts it makes, but the watchdog is a setting and this has to hold without it.
             val startedPort = port
-            val previousSettle = settleJob
-            settleJob = settleScope.launch {
-                previousSettle?.cancel()
+            if (adbRoot) {
                 // The root fallback has already unrooted adbd, and a second start from here
                 // would replace the root server with a shell-uid one. The watchdog still
                 // covers a server that really dies.
-                if (adbRoot) return@launch
-                delay(START_SETTLE_MS)
+                settleJob.getAndSet(null)?.cancel()
+            } else {
+                val nextSettle = settleScope.launch {
+                    delay(START_SETTLE_MS)
                 if (Shizuku.pingBinder()) return@launch
                 // A ping that fails right after RUNNING can be momentary, so it is asked twice
                 // before the server is taken to be gone.
@@ -729,6 +730,8 @@ class AdbStartRun(
                     ShizukuStateMachine.markStartFailed()
                     Diag.warn(AppConstants.TAG, "The second connect did not take either", t)
                 }
+                }
+                settleJob.getAndSet(nextSettle)?.cancel()
             }
 
             return Outcome.SUCCESS
@@ -1022,8 +1025,7 @@ class AdbStartRun(
          */
         private val settleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        @Volatile
-        private var settleJob: Job? = null
+        private val settleJob = AtomicReference<Job?>(null)
 
         private val IGNORED_ERROR_NOTIFICATION_TYPES = listOf(
             EOFException::class,

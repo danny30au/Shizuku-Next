@@ -83,7 +83,7 @@ class AdbPairingService : Service() {
     override fun onCreate() {
         super.onCreate()
 
-        getSystemService(NotificationManager::class.java).createNotificationChannel(
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
             NotificationChannel(
                 NOTIFICATION_CHANNEL,
                 getString(R.string.notification_channel_adb_pairing),
@@ -138,7 +138,7 @@ class AdbPairingService : Service() {
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     && e is ForegroundServiceStartNotAllowedException) {
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+                    getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
                 }
             }
         }
@@ -247,7 +247,7 @@ class AdbPairingService : Service() {
                     getString(R.string.adb_error_key_store)
                 }
                 else -> {
-                    exception?.let { Log.getStackTraceString(it) }
+                    exception?.localizedMessage ?: exception?.javaClass?.simpleName
                 }
             }
 
@@ -258,7 +258,7 @@ class AdbPairingService : Service() {
             }
         }
 
-        getSystemService(NotificationManager::class.java).notify(
+        getSystemService(NotificationManager::class.java)?.notify(
             NOTIFICATION_ID,
             Notification.Builder(this, NOTIFICATION_CHANNEL)
                 .setColor(getColor(R.color.notification))

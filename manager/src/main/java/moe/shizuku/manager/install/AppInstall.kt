@@ -217,6 +217,9 @@ object AppInstall {
             }
         } finally {
             runCatching { process.destroy() }
+            runCatching { process.outputStream.close() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
         }
     }
 
@@ -384,10 +387,11 @@ object AppInstall {
         val suffix = name.substringAfterLast('.', "").lowercase()
             .takeIf { it in setOf("apk", "apks", "apkm", "xapk") } ?: "bin"
         val target = "$ShellWorkspace/installer-${UUID.randomUUID()}.$suffix"
-        val descriptor = PrivilegedFiles.openWrite(target)
         return try {
-            ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { sink ->
-                copyPackage(source) { bytes, count -> sink.write(bytes, 0, count) }
+            PrivilegedFiles.openWrite(target).use { descriptor ->
+                ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { sink ->
+                    copyPackage(source) { bytes, count -> sink.write(bytes, 0, count) }
+                }
             }
             target
         } catch (e: Exception) {
@@ -451,7 +455,9 @@ object AppInstall {
         if (target.endsWith(".apk", ignoreCase = true)) return false
 
         return try {
-            ParcelFileDescriptor.AutoCloseInputStream(PrivilegedFiles.openRead(target)).use { probeSplit(it) }
+            PrivilegedFiles.openRead(target).use { descriptor ->
+                ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { probeSplit(it) }
+            }
         } catch (_: IOException) {
             false
         }

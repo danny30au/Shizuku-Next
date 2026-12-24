@@ -171,7 +171,8 @@ object Logcat {
             val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, DIRECTORY)
             runCatching { dir.mkdirs() }
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            val file = File(dir, "$stamp-${scope.label}.log")
+            val safeLabel = sanitizeFileName(scope.label)
+            val file = File(dir, "$stamp-$safeLabel.log")
             val started = System.currentTimeMillis()
 
             if (!runCatching { file.writeText(header(scope, started)) }.isSuccess) {
@@ -374,9 +375,21 @@ object Logcat {
 
     /** The first line of the file, so a capture read back says what it was of. */
     private fun header(scope: Scope, startedAt: Long): String {
-        val packageName = (scope as? Scope.App)?.packageName.orEmpty()
-        return "$MARK scope=${scope.label} package=$packageName started=$startedAt\n"
+        val packageName = sanitizeHeaderToken((scope as? Scope.App)?.packageName.orEmpty())
+        val label = sanitizeHeaderToken(scope.label).ifEmpty { "device" }
+        return "$MARK scope=$label package=$packageName started=$startedAt\n"
     }
+
+    private fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.replace(UNSAFE_FILENAME_CHARS, "_").trim('_', '.')
+        return cleaned.ifEmpty { "capture" }.take(64)
+    }
+
+    private fun sanitizeHeaderToken(raw: String): String =
+        raw.replace(HEADER_WHITESPACE, "_").trim()
+
+    private val UNSAFE_FILENAME_CHARS = Regex("[^A-Za-z0-9._-]")
+    private val HEADER_WHITESPACE = Regex("[\\s\\r\\n]+")
 
     private const val MARK = "#shizuku-logcat"
 

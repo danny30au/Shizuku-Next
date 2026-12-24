@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -176,6 +177,7 @@ class HidingWatchService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var watching: Job? = null
     private var foregroundChannel: HidingChannel? = null
     private var lastShown: HidingNotification? = null
@@ -298,7 +300,10 @@ class HidingWatchService : Service() {
                     cached
                 }
             }
-                .onFailure { Diag.warn(TAG, "the foreground read failed", it) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    Diag.warn(TAG, "the foreground read failed", it)
+                }
                 .getOrNull()
 
             // One answer about the user for both rules: the app in front may be a work copy.
@@ -346,7 +351,7 @@ class HidingWatchService : Service() {
             var attempted = false
             val hidingFor = synchronized(Hiding) {
                 // Do not start another wait or publish an old hold after onDestroy has cleared it.
-                if (watching?.isCancelled == true) return
+                if (!scope.isActive || watching?.isCancelled == true) return
                 runCatching {
                     Hiding.reconcile(foregroundKey) { key ->
                         if (key == restartedFor || !Hiding.isRestartOnOpenEnabled() ||

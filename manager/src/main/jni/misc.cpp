@@ -32,9 +32,9 @@ int get_proc_name(int pid, char *name, size_t size) {
     snprintf(buf, sizeof(buf), "/proc/%d/cmdline", pid);
     if ((fd = open(buf, O_RDONLY | O_CLOEXEC)) == -1)
         return 1;
-    fdgets(name, size, fd);
+    ssize_t n = fdgets(name, size, fd);
     close(fd);
-    return 0;
+    return n < 0 ? 1 : 0;
 }
 
 // Identify a running Shizuku server process using several /proc vectors, so a
@@ -208,7 +208,7 @@ void foreach_proc(foreach_proc_function *func) {
         return;
 
     while ((entry = readdir(dir))) {
-        if (entry->d_type != DT_DIR) continue;
+        if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
         if (!is_num(entry->d_name)) continue;
         pid_t pid = atoi(entry->d_name);
         func(pid);

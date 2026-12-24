@@ -27,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ktx.registerNotExportedReceiver
@@ -73,6 +74,7 @@ class AccessibilityKeepAliveService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var heartbeat: Job? = null
+    private val pendingCheck = AtomicReference<Job?>(null)
     private var observer: ContentObserver? = null
     private val lastCheck = AtomicLong(0L)
 
@@ -144,10 +146,11 @@ class AccessibilityKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun schedule(delayMs: Long) {
-        scope.launch {
+        val job = scope.launch {
             if (delayMs > 0) delay(delayMs)
             check()
         }
+        pendingCheck.getAndSet(job)?.cancel()
     }
 
     private fun check() {
@@ -174,7 +177,7 @@ class AccessibilityKeepAliveService : Service() {
     }
 
     private fun channel() {
-        getSystemService(NotificationManager::class.java).createChannelCompat(
+        getSystemService(NotificationManager::class.java)?.createChannelCompat(
             CHANNEL_ID,
             getString(R.string.accessibility_notification_channel),
             NotificationManager.IMPORTANCE_LOW,

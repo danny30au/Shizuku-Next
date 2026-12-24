@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import androidx.annotation.Keep
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -48,7 +49,22 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
             .start()
         try {
             runCatching { process.outputStream.close() }
-            val output = process.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            val output = process.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var kept = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    val remaining = MAX_OUTPUT_BYTES - kept
+                    if (remaining > 0) {
+                        val toWrite = minOf(read, remaining)
+                        out.write(buffer, 0, toWrite)
+                        kept += toWrite
+                    }
+                }
+                out.toByteArray().toString(Charsets.UTF_8)
+            }
             val code = process.waitFor()
             if (code != 0) {
                 throw IllegalStateException(
@@ -58,6 +74,8 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
             return output
         } finally {
             runCatching { process.destroy() }
+            runCatching { process.inputStream.close() }
+            runCatching { process.errorStream.close() }
         }
     }
 
@@ -136,6 +154,9 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
     private companion object {
         /** Well under the binder's reply limit, so a long error cannot fail the call itself. */
         const val MAX_MESSAGE = 16 * 1024
+
+        /** Safely below the 1 MB Android Binder transaction buffer so large outputs never crash IPC. */
+        const val MAX_OUTPUT_BYTES = 512 * 1024
 
         /**
          * Backslash first, or the escapes added for tab and newline would be escaped again.

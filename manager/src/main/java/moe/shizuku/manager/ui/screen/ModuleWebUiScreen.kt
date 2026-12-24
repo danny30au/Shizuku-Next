@@ -1,6 +1,9 @@
 package moe.shizuku.manager.ui.screen
 
+import android.net.Uri
 import android.os.Build
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -25,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +60,17 @@ fun ModuleWebUiScreen(
     onOpenSettings: () -> Unit,
 ) {
     val webRoot = module.webRoot ?: return
+    val canonicalWebRoot = remember(webRoot) { webRoot.canonicalFile }
+    val canonicalWebRootPrefix = remember(canonicalWebRoot) {
+        canonicalWebRoot.path.trimEnd(File.separatorChar) + File.separatorChar
+    }
+
+    fun isInsideWebRoot(uri: Uri?): Boolean {
+        if (uri == null || uri.scheme != "file") return false
+        val path = uri.path ?: return false
+        val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return false
+        return canonical == canonicalWebRoot.path || canonical.startsWith(canonicalWebRootPrefix)
+    }
 
     var pendingCommand by remember { mutableStateOf<ModuleCommandRequest?>(null) }
     var approval by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
@@ -138,6 +153,7 @@ fun ModuleWebUiScreen(
                     // fetch() of a file sitting next to index.html is refused, and that looks like
                     // the module being broken rather than like a setting of ours.
                     settings.allowFileAccessFromFileURLs = true
+                    settings.allowUniversalAccessFromFileURLs = false
 
                     // Pages that keep a little state expect to find it where they left it.
                     settings.domStorageEnabled = true
@@ -150,9 +166,36 @@ fun ModuleWebUiScreen(
                         settings.isAlgorithmicDarkeningAllowed = true
                     }
 
-                    // Where the page is in its own history, read as it goes: it is what decides
-                    // whether back steps inside the page or leaves it.
+                    // Confine every navigation and subresource request to this module's webroot
+                    // so a module page cannot read app-private files or other modules' data.
                     webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): Boolean {
+                            val url = request.url
+                            if (url.toString() == "about:blank") return false
+                            return !isInsideWebRoot(url)
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView,
+                            request: WebResourceRequest,
+                        ): WebResourceResponse? {
+                            val url = request.url
+                            val scheme = url.scheme
+                            if (scheme == "data" || scheme == "blob") return null
+                            if (isInsideWebRoot(url)) return null
+                            return WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                403,
+                                "Forbidden",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                        }
+
                         override fun doUpdateVisitedHistory(
                             view: WebView,
                             url: String?,
@@ -169,7 +212,7 @@ fun ModuleWebUiScreen(
                         "Shizuku"
                     )
 
-                    loadUrl("file://${File(webRoot, ModuleProp.WEB_UI_ENTRY).absolutePath}")
+                    loadUrl(Uri.fromFile(File(webRoot, ModuleProp.WEB_UI_ENTRY)).toString())
                 }
             }
         )

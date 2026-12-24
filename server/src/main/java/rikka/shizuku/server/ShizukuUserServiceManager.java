@@ -80,7 +80,10 @@ public class ShizukuUserServiceManager extends UserServiceManager {
         };
 
         synchronized (apkChangedListeners) {
-            apkChangedListeners.put(record, listener);
+            ApkChangedListener previous = apkChangedListeners.put(record, listener);
+            if (previous != null) {
+                ApkChangedObservers.stop(previous);
+            }
             ApkChangedObservers.start(packageInfo.applicationInfo.sourceDir, listener);
         }
     }

@@ -223,7 +223,7 @@ static void run_server(const char *dex_path, const char *main_class, const char 
 
 static void start_server(const char *path, const char *main_class, const char *process_name) {
     int fds[2];
-    if (pipe(fds) < 0) {
+    if (pipe2(fds, O_CLOEXEC) < 0) {
         perrorf("fatal: can't create pipe\n");
         exit(EXIT_FATAL_FORK);
     }
@@ -337,7 +337,7 @@ static int check_selinux(const char *s, const char *t, const char *c, const char
  * stayed, and this is the only output a system start can be judged by afterwards.
  */
 static void log_cgroup(const char *when) {
-    FILE *file = fopen("/proc/self/cgroup", "r");
+    FILE *file = fopen("/proc/self/cgroup", "re");
     if (file == nullptr) {
         info("info: cgroup %s: can't read /proc/self/cgroup (%d: %s)\n", when, errno,
              strerror(errno));
@@ -614,7 +614,7 @@ int main(int argc, char *argv[]) {
     }
     fflush(stdout);
 
-    if (access(apk_path.c_str(), R_OK) == 0) {
+    if (!apk_path.empty() && access(apk_path.c_str(), R_OK) == 0) {
         printf("info: use apk path from argv\n");
         fflush(stdout);
     }

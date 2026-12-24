@@ -363,7 +363,16 @@ object AdbModuleManager {
         val reporting = Any()
         val report: (String) -> Unit = { text -> synchronized(reporting) { onOutput(text) } }
 
-        if (moduleId != null) actions[moduleId] = process
+        if (moduleId != null) {
+            actions.put(moduleId, process)?.let { previous ->
+                runCatching { previous.destroy() }
+            }
+        }
+
+        val safeTimeoutSeconds = timeoutSeconds.coerceIn(
+            ModuleRunLimits.MIN_WEB_UI_TIMEOUT_SECONDS,
+            ModuleRunLimits.MAX_WEB_UI_TIMEOUT_SECONDS
+        )
 
         try {
             runCatching { process.outputStream.close() }
@@ -375,7 +384,7 @@ object AdbModuleManager {
                     launch { readCapped(process.errorStream, stderr, report) }
                 )
 
-                val exitCode = awaitExit(process, timeoutSeconds * 1000L)
+                val exitCode = awaitExit(process, safeTimeoutSeconds * 1000L)
                 if (exitCode == null) {
                     // Out of time: the process is killed and the reader coroutines end with their
                     // streams. The exit code is the one the format uses for this, so a module can

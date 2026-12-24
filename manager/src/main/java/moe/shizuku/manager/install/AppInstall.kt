@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -193,6 +194,7 @@ object AppInstall {
                 Outcome.Done(output, flags(options))
             }
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             currentCoroutineContext().ensureActive()
             Diag.warn(TAG, "installing ${name(target)} failed", t)
             Outcome.Failed(t.message ?: "the install failed")

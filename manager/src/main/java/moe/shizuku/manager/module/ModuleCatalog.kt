@@ -6,6 +6,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -212,7 +213,7 @@ object ModuleCatalog {
     internal fun mergeModules(vararg lists: List<ModuleRepo>): List<ModuleRepo> {
         val seen = HashSet<String>()
 
-        return lists.flatMap { it }.filter { repo -> seen.add(repo.fullName.lowercase()) }
+        return lists.flatMap { it }.filter { repo -> seen.add(repo.fullName.lowercase(Locale.ROOT)) }
     }
 
     private suspend fun searchTopic(topic: String): List<ModuleRepo> =
@@ -222,7 +223,7 @@ object ModuleCatalog {
 
     /** Whether [repo] holds a module at its root, asked once per repository per run. */
     private suspend fun isModule(repo: ModuleRepo): Boolean {
-        val key = repo.fullName.lowercase()
+        val key = repo.fullName.lowercase(Locale.ROOT)
         verified[key]?.let { return it }
 
         val holds = holdsModule(repo) ?: return false
@@ -244,6 +245,7 @@ object ModuleCatalog {
      * a search answer does not always carry one.
      */
     private suspend fun holdsModule(repo: ModuleRepo): Boolean? {
+        if (!repoName.matches(repo.fullName)) return false
         val branches = (listOf(repo.defaultBranch) + listOf("main", "master"))
             .filter { it.isNotBlank() }
             .distinct()
@@ -320,7 +322,7 @@ object ModuleCatalog {
     internal suspend fun checkAppRelease(repo: String, explicit: Boolean = false, refresh: Boolean = false) = withContext(Dispatchers.IO) {
         if (!repoName.matches(repo)) return@withContext
         appChecks.withLock {
-            val key = repo.lowercase()
+            val key = repo.lowercase(Locale.ROOT)
             val now = SystemClock.elapsedRealtime()
             if (now < limitedUntil) return@withLock
             appAttempts.removeAll { now - it.at >= 3_600_000 }
@@ -389,7 +391,7 @@ object ModuleCatalog {
                 ModuleRepo.RepoRelease(release.tag, release.name, release.publishedAt.orEmpty(), asset.url, fromGitHub = true)
             }
 
-    private fun String.isSplitBundle(): Boolean = substringAfterLast('.').lowercase() in SPLIT_EXTENSIONS
+    private fun String.isSplitBundle(): Boolean = substringAfterLast('.').lowercase(Locale.ROOT) in SPLIT_EXTENSIONS
 
     private fun isConfigSplit(name: String): Boolean = name.contains("split_config", true)
 
@@ -400,14 +402,14 @@ object ModuleCatalog {
 
     private fun abiRank(filename: String, supported: List<String>): Int? {
         if (supported.isEmpty() || filename.isSplitBundle()) return 0
-        fun normalize(abi: String): String = when (val name = abi.replace('-', '_').lowercase()) {
+        fun normalize(abi: String): String = when (val name = abi.replace('-', '_').lowercase(Locale.ROOT)) {
             "arm64_v8a", "arm64v8a", "aarch64" -> "arm64"
             "armeabi_v7a", "armeabiv7a", "armeabi", "armv7", "armv7a" -> "arm"
             "arm_all", "armall" -> "arm_all"
             "riscv_64" -> "riscv64"
             else -> name
         }
-        val tags = abiTokens.findAll(filename.substringBeforeLast('.').lowercase()).map { normalize(it.value) }.toSet()
+        val tags = abiTokens.findAll(filename.substringBeforeLast('.').lowercase(Locale.ROOT)).map { normalize(it.value) }.toSet()
         val device = supported.map(::normalize)
         return device.indexOfFirst(tags::contains).takeIf { it >= 0 } ?: when {
             "arm_all" in tags && device.any { it == "arm64" || it == "arm" } -> device.size
@@ -557,7 +559,7 @@ object ModuleCatalog {
      * assets but refuse API requests, so an API call is never sent to them.
      */
     internal fun candidateUrls(url: String): List<String> {
-        val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return listOf(url)
+        val host = runCatching { URI(url).host?.lowercase(Locale.ROOT) }.getOrNull() ?: return listOf(url)
         val isGitHubHost = host == "api.github.com" ||
             host == "github.com" ||
             host == "codeload.github.com" ||

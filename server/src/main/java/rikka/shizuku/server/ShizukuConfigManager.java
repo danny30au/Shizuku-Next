@@ -261,6 +261,7 @@ public class ShizukuConfigManager extends ConfigManager {
         for (List<PackageInfo> forUser : installed.values()) {
             for (PackageInfo pi : forUser) {
                 if (pi == null
+                        || pi.packageName == null
                         || pi.applicationInfo == null
                         || pi.requestedPermissions == null
                         || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {

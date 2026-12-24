@@ -61,7 +61,7 @@ object AppDataArchive {
     )
     private val KEYS = SECTIONS.map { it.key }.toSet()
 
-    private data class Manifest(val packageName: String, val sections: List<String>)
+    internal data class Manifest(val packageName: String, val sections: List<String>)
 
     private class Target(val key: String, val path: String) {
         var backup: String? = null
@@ -358,7 +358,7 @@ object AppDataArchive {
         return manifest
     }
 
-    private fun parseManifest(text: String): Manifest? = runCatching {
+    internal fun parseManifest(text: String): Manifest? = runCatching {
         val root = JSONObject(text)
         if (root.optString("format") != FORMAT) return null
         if (root.optInt("version", -1) != VERSION) return null
@@ -480,13 +480,19 @@ object AppDataArchive {
     }
 
     private fun pathFor(userId: Int, packageName: String, section: Section): String {
-        if (packageName.isBlank() || packageName.contains('/') || packageName.contains('\\')) {
+        if (packageName.isBlank() ||
+            packageName == "." ||
+            packageName == ".." ||
+            packageName.contains('\u0000') ||
+            packageName.contains('/') ||
+            packageName.contains('\\')
+        ) {
             throw IllegalArgumentException("invalid package name")
         }
         return "${storageRoot(userId)}/${section.root}/$packageName"
     }
 
-    private fun targetFor(userId: Int, packageName: String, key: String): String {
+    internal fun targetFor(userId: Int, packageName: String, key: String): String {
         val section = SECTIONS.first { it.key == key }
         return pathFor(userId, packageName, section)
     }

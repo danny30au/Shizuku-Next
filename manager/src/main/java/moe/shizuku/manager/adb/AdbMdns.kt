@@ -11,7 +11,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.ArrayDeque
 
 @RequiresApi(Build.VERSION_CODES.R)
 class AdbMdns(
@@ -42,7 +42,7 @@ class AdbMdns(
      */
     @Volatile
     private var pendingResolve: NsdServiceInfo? = null
-    private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
+    private val resolveQueue = ArrayDeque<NsdServiceInfo>()
     private val resolveLock = Any()
 
     fun start() {
@@ -131,6 +131,7 @@ class AdbMdns(
 
     private fun onServiceResolved(resolvedService: NsdServiceInfo) {
         try {
+            if (!running) return
             val host = resolvedService.host?.hostAddress ?: return
             if (running && NetworkInterface.getNetworkInterfaces()
                     ?.asSequence()
@@ -149,13 +150,16 @@ class AdbMdns(
         }
     }
 
-    private fun isPortAvailable(host: String, port: Int) = try {
-        ServerSocket().use {
-            it.bind(InetSocketAddress(host, port), 1)
-            false
+    private fun isPortAvailable(host: String, port: Int): Boolean {
+        if (port !in 1..65535) return false
+        return try {
+            ServerSocket().use {
+                it.bind(InetSocketAddress(host, port), 1)
+                false
+            }
+        } catch (e: IOException) {
+            true
         }
-    } catch (e: IOException) {
-        true
     }
 
     internal class DiscoveryListener(private val adbMdns: AdbMdns) : NsdManager.DiscoveryListener {

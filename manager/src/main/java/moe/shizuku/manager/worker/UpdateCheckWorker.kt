@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import moe.shizuku.manager.ktx.ensureWorkManager
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.UpdateHelper
@@ -28,8 +29,13 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) :
     override suspend fun doWork(): Result {
         if (!UpdateHelper.isCheckForUpdatesEnabled()) return Result.success()
 
-        runCatching { UpdateHelper.checkAndNotify() }
-            .onFailure { Diag.warn(TAG, "Background update check failed", it) }
+        try {
+            UpdateHelper.checkAndNotify()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Diag.warn(TAG, "Background update check failed", e)
+        }
         return Result.success()
     }
 

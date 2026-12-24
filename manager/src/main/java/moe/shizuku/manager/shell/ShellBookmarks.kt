@@ -1,6 +1,7 @@
 package moe.shizuku.manager.shell
 
 import android.content.Context
+import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,8 +31,8 @@ object ShellBookmarks {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(context: Context): List<Bookmark> = runCatching {
-        val raw = prefs(context).getString(KEY, null) ?: return emptyList()
+    internal fun decode(raw: String?): List<Bookmark> = runCatching {
+        if (raw == null) return emptyList()
         val array = JSONArray(raw)
         (0 until array.length()).mapNotNull { index ->
             val item = array.optJSONObject(index) ?: return@mapNotNull null
@@ -44,7 +45,7 @@ object ShellBookmarks {
         }.sortedByDescending { it.addedAt }
     }.getOrDefault(emptyList())
 
-    private fun write(context: Context, bookmarks: List<Bookmark>) {
+    internal fun encode(bookmarks: List<Bookmark>): String {
         val array = JSONArray()
         bookmarks.forEach { bookmark ->
             array.put(
@@ -55,7 +56,29 @@ object ShellBookmarks {
                     .put("addedAt", bookmark.addedAt)
             )
         }
-        prefs(context).edit().putString(KEY, array.toString()).apply()
+        return array.toString()
+    }
+
+    internal fun newBookmark(
+        name: String,
+        command: String,
+        id: String = UUID.randomUUID().toString(),
+        addedAt: Long = System.currentTimeMillis()
+    ): Bookmark {
+        val trimmedCommand = command.trim()
+        return Bookmark(
+            id = id,
+            name = name.trim().ifEmpty { trimmedCommand.substringBefore(' ') },
+            command = trimmedCommand,
+            addedAt = addedAt
+        )
+    }
+
+    fun load(context: Context): List<Bookmark> =
+        decode(prefs(context).getString(KEY, null))
+
+    private fun write(context: Context, bookmarks: List<Bookmark>) {
+        prefs(context).edit().putString(KEY, encode(bookmarks)).apply()
     }
 
     /**
@@ -63,26 +86,25 @@ object ShellBookmarks {
      * allowed the same line is often wanted with different arguments already filled in so
      * the identity is the entry, not the text.
      */
+    @Synchronized
     fun add(context: Context, name: String, command: String): Bookmark {
-        val bookmark = Bookmark(
-            id = System.currentTimeMillis().toString(),
-            name = name.trim().ifEmpty { command.trim().substringBefore(' ') },
-            command = command.trim(),
-            addedAt = System.currentTimeMillis()
-        )
+        val bookmark = newBookmark(name, command)
         write(context, load(context) + bookmark)
         return bookmark
     }
 
+    @Synchronized
     fun remove(context: Context, id: String) {
         write(context, load(context).filterNot { it.id == id })
     }
 
     /** Puts back something that was just removed, which is what the undo offer needs. */
+    @Synchronized
     fun restore(context: Context, bookmark: Bookmark) {
         write(context, load(context).filterNot { it.id == bookmark.id } + bookmark)
     }
 
+    @Synchronized
     fun rename(context: Context, id: String, name: String) {
         write(context, load(context).map { if (it.id == id) it.copy(name = name.trim()) else it })
     }

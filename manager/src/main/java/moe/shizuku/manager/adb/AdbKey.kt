@@ -206,9 +206,11 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
     private fun softwareEncryptionKey(): Key {
         adbKeyStore.getString(PREF_SOFTWARE_KEY)?.let { stored ->
             val decoded = runCatching { Base64.decode(stored, Base64.NO_WRAP) }.getOrNull()
-            if (decoded != null && decoded.size == 32) {
-                return try {
-                    SecretKeySpec(decoded, "AES")
+            if (decoded != null) {
+                try {
+                    if (decoded.size == 32) {
+                        return SecretKeySpec(decoded, "AES")
+                    }
                 } finally {
                     decoded.fill(0)
                 }

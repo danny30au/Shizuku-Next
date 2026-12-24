@@ -28,8 +28,8 @@ object ShellHistory {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun load(context: Context): List<Entry> = runCatching {
-        val raw = prefs(context).getString(KEY, null) ?: return emptyList()
+    internal fun decode(raw: String?): List<Entry> = runCatching {
+        if (raw == null) return emptyList()
         val array = JSONArray(raw)
 
         (0 until array.length()).mapNotNull { index ->
@@ -40,29 +40,7 @@ object ShellHistory {
         }.sortedByDescending { it.ranAt }
     }.getOrDefault(emptyList())
 
-    fun record(context: Context, command: String): List<Entry> {
-        val trimmed = command.trim()
-        if (trimmed.isEmpty()) return load(context)
-
-        val updated = (listOf(Entry(trimmed, System.currentTimeMillis())) +
-            load(context).filterNot { it.command == trimmed }).take(LIMIT)
-
-        save(context, updated)
-        return updated
-    }
-
-    fun forget(context: Context, command: String): List<Entry> {
-        val updated = load(context).filterNot { it.command == command }
-        save(context, updated)
-        return updated
-    }
-
-    fun clear(context: Context): List<Entry> {
-        prefs(context).edit().remove(KEY).apply()
-        return emptyList()
-    }
-
-    private fun save(context: Context, entries: List<Entry>) {
+    internal fun encode(entries: List<Entry>): String {
         val array = JSONArray()
         entries.forEach { entry ->
             array.put(
@@ -72,6 +50,48 @@ object ShellHistory {
                 }
             )
         }
-        prefs(context).edit().putString(KEY, array.toString()).apply()
+        return array.toString()
+    }
+
+    internal fun append(
+        existing: List<Entry>,
+        command: String,
+        ranAt: Long = System.currentTimeMillis()
+    ): List<Entry> {
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return existing
+        return (listOf(Entry(trimmed, ranAt)) +
+            existing.filterNot { it.command == trimmed }).take(LIMIT)
+    }
+
+    fun load(context: Context): List<Entry> =
+        decode(prefs(context).getString(KEY, null))
+
+    @Synchronized
+    fun record(context: Context, command: String): List<Entry> {
+        val existing = load(context)
+        val trimmed = command.trim()
+        if (trimmed.isEmpty()) return existing
+
+        val updated = append(existing, trimmed)
+        save(context, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun forget(context: Context, command: String): List<Entry> {
+        val updated = load(context).filterNot { it.command == command }
+        save(context, updated)
+        return updated
+    }
+
+    @Synchronized
+    fun clear(context: Context): List<Entry> {
+        prefs(context).edit().remove(KEY).apply()
+        return emptyList()
+    }
+
+    private fun save(context: Context, entries: List<Entry>) {
+        prefs(context).edit().putString(KEY, encode(entries)).apply()
     }
 }

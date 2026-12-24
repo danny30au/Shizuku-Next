@@ -22,11 +22,13 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object SwitchIcon {
 
-    private val cache = ConcurrentHashMap<Int, Bitmap>()
+    private data class CacheKey(val name: String, val sizePx: Int)
+
+    private val cache = ConcurrentHashMap<CacheKey, Bitmap>()
 
     /** [image] drawn [sizePx] square in white, or a cached copy of it. */
     fun bitmap(image: ImageVector, sizePx: Int): Bitmap {
-        val key = image.name.hashCode() * 31 + sizePx
+        val key = CacheKey(image.name, sizePx)
         return cache.getOrPut(key) { render(image, sizePx) }
     }
 
@@ -36,7 +38,9 @@ object SwitchIcon {
 
         // The vector's own coordinate space onto the bitmap, the whole of it: the icons are built
         // for a viewport that is not always 24 by 24.
-        canvas.scale(sizePx / image.viewportWidth, sizePx / image.viewportHeight)
+        if (image.viewportWidth > 0f && image.viewportHeight > 0f) {
+            canvas.scale(sizePx / image.viewportWidth, sizePx / image.viewportHeight)
+        }
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFFFFFFFF.toInt()

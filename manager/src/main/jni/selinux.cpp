@@ -10,6 +10,10 @@
 namespace se {
 
     static int __getcon(char **context) {
+        if (!context)
+            return -1;
+        *context = nullptr;
+
         int fd = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
         if (fd < 0)
             return fd;
@@ -35,6 +39,7 @@ namespace se {
 
         if (ret == 0) {
             *context = nullptr;
+            ret = -1;
             goto out2;
         }
 
@@ -50,7 +55,7 @@ namespace se {
         errno_hold = errno;
         close(fd);
         errno = errno_hold;
-        return 0;
+        return (int) ret;
     }
 
     static int __setcon(const char *ctx) {
@@ -96,10 +101,10 @@ namespace se {
         if (handle == nullptr)
             return;
 
-        getcon = (getcon_t *) dlsym(handle, "getcon");
-        setcon = (setcon_t *) dlsym(handle, "setcon");
-        setfilecon = (setfilecon_t *) dlsym(handle, "setfilecon");
-        selinux_check_access = (selinux_check_access_t *) dlsym(handle, "selinux_check_access");
-        freecon = (freecon_t *) (dlsym(handle, "freecon"));
+        if (auto fn = (getcon_t *) dlsym(handle, "getcon")) getcon = fn;
+        if (auto fn = (setcon_t *) dlsym(handle, "setcon")) setcon = fn;
+        if (auto fn = (setfilecon_t *) dlsym(handle, "setfilecon")) setfilecon = fn;
+        if (auto fn = (selinux_check_access_t *) dlsym(handle, "selinux_check_access")) selinux_check_access = fn;
+        if (auto fn = (freecon_t *) dlsym(handle, "freecon")) freecon = fn;
     }
 }

@@ -6,6 +6,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.annotation.RequiresApi
@@ -223,42 +224,44 @@ object ForcedWirelessDebugging {
             return writeOnce(cr)
         }
 
-        if (!pass()) {
-            watch?.cancel()
-            log("the wireless debugging setting could not be written")
-            return@withContext
-        }
-        log(if (writes == 0) "wireless debugging is already on" else "asking for wireless debugging")
-
-        val deadline = System.currentTimeMillis() + WINDOW_MS
-
-        var burst = 1
-        while (burst < BURST_COUNT && !displaced.get()) {
-            if (!isActive) return@withContext
-            pass()
-            delay(BURST_INTERVAL_MS)
-            burst++
-        }
-
-        while (isActive && System.currentTimeMillis() < deadline && !displaced.get()) {
-            // The setting can read 1 after the framework refused to start the server. Keep the
-            // start from trusting that read: once, after a grace period, ask again with a 0 -> 1
-            // bounce so the framework checks the network it actually has.
-            if (ForcedWirelessRule.shouldBounceAlreadyOn(writes, passes, bouncedAlreadyOn)) {
-                bouncedAlreadyOn = true
-                writes++
-                log("wireless debugging read on but no port was found: asking again")
-                writeValue(cr, 0)
-                try {
-                    delay(BOUNCE_MS)
-                } finally {
-                    writeValue(cr, 1)
-                }
+        try {
+            if (!pass()) {
+                log("the wireless debugging setting could not be written")
+                return@withContext
             }
-            pass()
-            delay(INTERVAL_MS)
+            log(if (writes == 0) "wireless debugging is already on" else "asking for wireless debugging")
+
+            val deadline = SystemClock.elapsedRealtime() + WINDOW_MS
+
+            var burst = 1
+            while (burst < BURST_COUNT && !displaced.get()) {
+                if (!isActive) return@withContext
+                pass()
+                delay(BURST_INTERVAL_MS)
+                burst++
+            }
+
+            while (isActive && SystemClock.elapsedRealtime() < deadline && !displaced.get()) {
+                // The setting can read 1 after the framework refused to start the server. Keep the
+                // start from trusting that read: once, after a grace period, ask again with a 0 -> 1
+                // bounce so the framework checks the network it actually has.
+                if (ForcedWirelessRule.shouldBounceAlreadyOn(writes, passes, bouncedAlreadyOn)) {
+                    bouncedAlreadyOn = true
+                    writes++
+                    log("wireless debugging read on but no port was found: asking again")
+                    writeValue(cr, 0)
+                    try {
+                        delay(BOUNCE_MS)
+                    } finally {
+                        writeValue(cr, 1)
+                    }
+                }
+                pass()
+                delay(INTERVAL_MS)
+            }
+        } finally {
+            watch?.cancel()
         }
-        watch?.cancel()
 
         if (displaced.get()) {
             ClientWifi.rememberDisplacement()
@@ -291,10 +294,10 @@ object ForcedWirelessDebugging {
         log: (String) -> Unit,
         onNetworkChanged: () -> Unit
     ) {
-        val deadline = System.currentTimeMillis() + WINDOW_MS
+        val deadline = SystemClock.elapsedRealtime() + WINDOW_MS
         var connected = false
         var asked = 0
-        while (currentCoroutineContext().isActive && System.currentTimeMillis() < deadline) {
+        while (currentCoroutineContext().isActive && SystemClock.elapsedRealtime() < deadline) {
             val now = ClientWifi.isConnected(context)
             if (now && !connected) {
                 asked++
@@ -324,10 +327,10 @@ object ForcedWirelessDebugging {
      * stays on costs nothing but the watch itself.
      */
     private suspend fun watchForDisplacement(context: Context): Boolean {
-        val start = System.currentTimeMillis()
+        val start = SystemClock.elapsedRealtime()
         var offSince = -1L
         while (true) {
-            val now = System.currentTimeMillis()
+            val now = SystemClock.elapsedRealtime()
             if (displacementObserved(true, ClientWifi.isEnabled(context))) {
                 if (offSince < 0) offSince = now
                 if (now - offSince >= DISPLACEMENT_CONFIRM_MS) return true
@@ -443,7 +446,11 @@ object ForcedWirelessDebugging {
                             object : WifiManager.LocalOnlyHotspotCallback() {
                                 override fun onStarted(res: WifiManager.LocalOnlyHotspotReservation) {
                                     answered = true
-                                    if (cont.isActive) cont.resume(res)
+                                    if (cont.isActive) {
+                                        cont.resume(res)
+                                    } else {
+                                        runCatching { res.close() }
+                                    }
                                 }
 
                                 override fun onStopped() {

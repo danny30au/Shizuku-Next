@@ -1,6 +1,7 @@
 package moe.shizuku.manager.ui.screen
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -101,7 +102,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.module.AdbModule
 import moe.shizuku.manager.module.AdbModuleManager
@@ -243,7 +246,14 @@ fun ModulesScreen(
     // to stop dragging - and told again when the screen is closed.
     val fullscreen = webUiFor != null || actionFor != null || catalogOpen
     LaunchedEffect(fullscreen) { onFullscreenChange(fullscreen) }
-    DisposableEffect(Unit) { onDispose { onFullscreenChange(false) } }
+    DisposableEffect(Unit) {
+        onDispose {
+            onFullscreenChange(false)
+            pendingCommand = null
+            approval?.complete(false)
+            approval = null
+        }
+    }
 
     // Android's own way back on the screens that take the whole tab: the system's back gesture and
     // the back button close whichever one is up and land on the module list, which is exactly what
@@ -496,7 +506,7 @@ fun ModulesScreen(
                 }
 
                 shown.forEach { module ->
-                    item {
+                    item(key = module.id) {
                         ModuleCard(
                             module = module,
                             // Passed rather than read inside the card, and that is the whole of the
@@ -811,6 +821,23 @@ fun ModulesScreen(
     }
 }
 
+private val moduleBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        (value.width * value.height * 4).coerceAtLeast(1)
+}
+
+private fun decodeSampledBannerFile(path: String, targetPx: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+}
+
 /**
  * One module, drawn the way KernelSU-Next draws one.
  *
@@ -839,14 +866,24 @@ private fun ModuleCard(
     onUpdate: (ModuleUpdate) -> Unit,
     onDelete: () -> Unit,
 ) {
-    var bitmap by remember(module.banner) { mutableStateOf<ImageBitmap?>(null) }
+    val banner = module.banner
+    val cacheKey = remember(banner) {
+        banner?.let { "${it.absolutePath}:${it.lastModified()}" }
+    }
+    var bitmap by remember(cacheKey) { mutableStateOf(cacheKey?.let { moduleBannerCache.get(it) }) }
 
-    LaunchedEffect(module.banner) {
-        val banner = module.banner ?: return@LaunchedEffect
+    LaunchedEffect(cacheKey) {
+        val file = banner ?: return@LaunchedEffect
+        val key = cacheKey ?: return@LaunchedEffect
+        if (bitmap != null) return@LaunchedEffect
 
-        bitmap = runCatching {
-            BitmapFactory.decodeFile(banner.absolutePath)?.asImageBitmap()
-        }.getOrNull()
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching { decodeSampledBannerFile(file.absolutePath, 512) }.getOrNull()
+        }
+        if (decoded != null) {
+            moduleBannerCache.put(key, decoded)
+            bitmap = decoded
+        }
     }
 
     Card(

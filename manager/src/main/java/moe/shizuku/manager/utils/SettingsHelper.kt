@@ -10,18 +10,20 @@ import android.provider.Settings
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.start.isDeveloperOptionsEnabled
-import moe.shizuku.manager.utils.SettingsPage
 import android.widget.Toast
 import rikka.shizuku.Shizuku
 
 private const val TAG = "SettingsHelper"
 
 object SettingsHelper {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     fun launchOrHighlightWirelessDebugging(context: Context) {
         // Wireless debugging lives under Developer options, which our "ADB without Developer
@@ -68,7 +70,7 @@ object SettingsHelper {
         launcher: ActivityResultLauncher<Intent>? = null,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
-        CoroutineScope(Dispatchers.Main).launch {
+        scope.launch {
             when {
                 tryGrantBatteryExemption(context) -> onComplete?.invoke(true)
                 // Let the provided launcher deliver the dialog result.
@@ -82,7 +84,8 @@ object SettingsHelper {
     }
 
     internal suspend fun tryGrantBatteryExemption(context: Context): Boolean {
-        val pkg = context.packageName
+        val appContext = context.applicationContext
+        val pkg = appContext.packageName
         val cmds = listOf(
             "cmd deviceidle whitelist +$pkg",
             "dumpsys deviceidle whitelist +$pkg",
@@ -97,20 +100,11 @@ object SettingsHelper {
 
             if (Shizuku.pingBinder()) {
                 try {
-                    // Shizuku#newProcess is private, reach it through reflection.
-                    val newProcess = Shizuku::class.java.getDeclaredMethod(
-                        "newProcess",
-                        Array<String>::class.java,
-                        Array<String>::class.java,
-                        String::class.java
-                    ).apply { isAccessible = true }
-
                     for (cmd in cmds) {
                         ensureActive()
-                        val process = newProcess.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process
-                        process?.waitFor()
+                        runShellCommand(cmd)
                     }
-                    success = isIgnoringBatteryOptimizations(context)
+                    success = isIgnoringBatteryOptimizations(appContext)
                 } catch (e: Throwable) {
                     ensureActive()
                     Log.w(TAG, "Privileged battery whitelist via Shizuku failed", e)
@@ -123,7 +117,7 @@ object SettingsHelper {
                         ensureActive()
                         Shell.cmd(cmd).exec()
                     }
-                    success = isIgnoringBatteryOptimizations(context)
+                    success = isIgnoringBatteryOptimizations(appContext)
                 } catch (e: Throwable) {
                     ensureActive()
                     Log.w(TAG, "Privileged battery whitelist via root failed", e)

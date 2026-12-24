@@ -18,6 +18,7 @@ import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -63,7 +64,7 @@ public class ShizukuConfigManager extends ConfigManager {
 
         ShizukuConfig config = null;
         try {
-            config = GSON_IN.fromJson(new InputStreamReader(stream), ShizukuConfig.class);
+            config = GSON_IN.fromJson(new InputStreamReader(stream, StandardCharsets.UTF_8), ShizukuConfig.class);
         } catch (Throwable tr) {
             LOGGER.w(tr, "load config");
         } finally {
@@ -78,6 +79,10 @@ public class ShizukuConfigManager extends ConfigManager {
     }
 
     public static void write(ShizukuConfig config) {
+        writeJson(GSON_OUT.toJson(config));
+    }
+
+    private static void writeJson(String json) {
         synchronized (ATOMIC_FILE) {
             FileOutputStream stream;
             try {
@@ -88,8 +93,7 @@ public class ShizukuConfigManager extends ConfigManager {
             }
 
             try {
-                String json = GSON_OUT.toJson(config);
-                stream.write(json.getBytes());
+                stream.write(json.getBytes(StandardCharsets.UTF_8));
 
                 ATOMIC_FILE.finishWrite(stream);
                 LOGGER.v("config saved");
@@ -104,7 +108,11 @@ public class ShizukuConfigManager extends ConfigManager {
 
         @Override
         public void run() {
-            write(config);
+            String json;
+            synchronized (ShizukuConfigManager.this) {
+                json = GSON_OUT.toJson(config);
+            }
+            writeJson(json);
         }
     };
 

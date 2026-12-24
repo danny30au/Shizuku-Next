@@ -12,11 +12,13 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.MainActivity
@@ -61,10 +63,13 @@ class AdbPairingAccessibilityService : AccessibilityService() {
     private data class PairingDialog(val code: String, val host: String?, val port: Int?)
 
     private val handler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    @Volatile
     private var pairing = false
 
     /** True once a pair succeeded: the dialog can stay open, but it must not be read again. */
+    @Volatile
     private var paired = false
 
     /** Last code we attempted, so dialog refreshes don't retry the code we failed on. */
@@ -526,7 +531,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         }
         pairing = true
 
-        GlobalScope.launch(Dispatchers.IO) {
+        serviceScope.launch {
             // The dialog's own address when it has one, and the port the device advertises when
             // it does not: the pairing service is on `_adb-tls-pairing._tcp` either way, which
             // is how the notification flow finds it. On Android 17 this is the only way to
@@ -556,8 +561,9 @@ class AdbPairingAccessibilityService : AccessibilityService() {
                 return@launch
             }
 
-            AdbPairingClient(host, port, dialog.code, key)
-                .runCatching { start() }
+            runCatching {
+                AdbPairingClient(host, port, dialog.code, key).use { it.start() }
+            }
                 .onFailure { e ->
                     Diag.warn(TAG, "Pair failed", e)
                     finish(
@@ -617,7 +623,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
     }
 
     private fun toast(message: String) {
-        GlobalScope.launch(Dispatchers.Main) {
+        handler.post {
             Toast.makeText(this@AdbPairingAccessibilityService, message, Toast.LENGTH_LONG).show()
         }
     }
@@ -633,8 +639,16 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         // process died (no line, and a crash entry instead).
         Diag.info(TAG, "Unbound, paired: $paired")
         if (instance === this) instance = null
+        serviceScope.coroutineContext.cancelChildren()
         handler.removeCallbacksAndMessages(null)
         return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        serviceScope.cancel()
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     companion object {

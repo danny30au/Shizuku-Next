@@ -98,9 +98,10 @@ object UpdateHelper {
             if (commit == 0)  "$major.$minor.$patch" else "$major.$minor.$patch.r$commit"
 
         companion object {
+            private val VERSION_REGEX = Regex("""(\d+)\.(\d+)\.(\d+)(?:\.r(\d+))?""")
+
             fun parse(tag: String): Version? {
-                val regex = Regex("""(\d+)\.(\d+)\.(\d+)(?:\.r(\d+))?""")
-                val match = regex.find(tag) ?: return null
+                val match = VERSION_REGEX.find(tag) ?: return null
                 val (major, minor, patch, commit) = match.destructured
                 return Version(
                     major.toInt(),
@@ -137,8 +138,12 @@ object UpdateHelper {
         val digest: String
     )
 
-    private lateinit var latestRelease: Release
+    @Volatile
+    private var latestRelease: Release? = null
+    @Volatile
     private var fetchedAt = 0L
+    @Volatile
+    private var fetchedMode: ShizukuSettings.UpdateMode? = null
 
     /**
      * The outcome of one check. Keeping the failure separate from "nothing newer" is what
@@ -225,8 +230,10 @@ object UpdateHelper {
         onFailure: ((UpdateFailure) -> Unit)? = null
     ) {
         val target = release ?: run {
-            if (!::latestRelease.isInitialized && !isUpdateAvailable()) return
-            latestRelease
+            latestRelease ?: run {
+                if (!isUpdateAvailable()) return
+                latestRelease ?: return
+            }
         }
 
         // Keep one confirmed update through the foreground handoff, including across rotation.
@@ -363,15 +370,18 @@ object UpdateHelper {
 
     private suspend fun fetchLatestRelease(useCache: Boolean = true): Release =
         withContext(Dispatchers.IO) {
-            if (useCache && ::latestRelease.isInitialized &&
+            val mode = ShizukuSettings.getUpdateMode()
+            val cached = latestRelease
+            if (useCache && cached != null && fetchedMode == mode &&
                 System.currentTimeMillis() - fetchedAt < CACHE_TTL_MS
             ) {
-                return@withContext latestRelease
+                return@withContext cached
             }
 
             try {
-                requestLatestRelease().also {
+                requestLatestRelease(mode).also {
                     latestRelease = it
+                    fetchedMode = mode
                     fetchedAt = System.currentTimeMillis()
                 }
             } catch (e: UpdateCheckException) {
@@ -382,7 +392,7 @@ object UpdateHelper {
             }
         }
 
-    private fun requestLatestRelease(): Release {
+    private fun requestLatestRelease(mode: ShizukuSettings.UpdateMode): Release {
         val request =
             Request.Builder()
                 .url(RELEASES_API_URL)
@@ -415,8 +425,7 @@ object UpdateHelper {
 
             return chooseRelease(
                 releases,
-                includePrereleases =
-                    ShizukuSettings.getUpdateMode() == ShizukuSettings.UpdateMode.BETA
+                includePrereleases = mode == ShizukuSettings.UpdateMode.BETA
             )
                 ?: throw UpdateCheckException(
                     appContext.getString(R.string.update_check_no_release)
@@ -439,6 +448,9 @@ object UpdateHelper {
         withContext(Dispatchers.IO) {
             val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("Update download failed with HTTP ${response.code}")
+                }
                 val body = response.body ?: throw IOException("Empty update response")
                 source.cache(appContext, body.byteStream())
             }

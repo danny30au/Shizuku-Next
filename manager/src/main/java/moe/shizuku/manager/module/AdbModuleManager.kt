@@ -198,14 +198,32 @@ object AdbModuleManager {
         Diag.info(TAG, "service started for ${module.id}")
 
         scope.launch {
-            val output = StringBuilder()
-            readCapped(process.inputStream, output)
-            runCatching {
-                module.lastServiceLog.parentFile?.mkdirs()
-                module.lastServiceLog.writeText(output.toString())
+            val stdout = StringBuilder()
+            val stderr = StringBuilder()
+            try {
+                runCatching { process.outputStream.close() }
+                coroutineScope {
+                    val outReader = launch { readCapped(process.inputStream, stdout) }
+                    val errReader = launch { readCapped(process.errorStream, stderr) }
+                    outReader.join()
+                    errReader.join()
+                }
+                val combined = buildString {
+                    append(stdout)
+                    if (stderr.isNotEmpty()) {
+                        if (isNotEmpty() && !endsWith('\n')) append('\n')
+                        append(stderr)
+                    }
+                }
+                runCatching {
+                    module.lastServiceLog.parentFile?.mkdirs()
+                    module.lastServiceLog.writeText(combined)
+                }
+            } finally {
+                runCatching { process.destroy() }
+                services.remove(module.id, process)
+                Diag.info(TAG, "service for ${module.id} exited")
             }
-            services.remove(module.id)
-            Diag.info(TAG, "service for ${module.id} exited")
         }
 
         return ModuleActionResult(0, "Started.", "")
@@ -333,6 +351,7 @@ object AdbModuleManager {
         if (moduleId != null) actions[moduleId] = process
 
         try {
+            runCatching { process.outputStream.close() }
             coroutineScope {
                 // Both streams are read on their own coroutine: a command that writes a lot would
                 // otherwise block on a full pipe while the other stream is being read.
@@ -355,17 +374,18 @@ object AdbModuleManager {
                 }
             }
         } finally {
+            runCatching { process.destroy() }
             // A run that has ended is not something to stop, so the entry goes as soon as it does -
             // whether it ended on its own, on the clock, or on the stop button.
-            if (moduleId != null) actions.remove(moduleId)
+            if (moduleId != null) actions.remove(moduleId, process)
         }
     }
 
     /** The process's exit code, or null when it is still running when the time is up. */
     private suspend fun awaitExit(process: Process, timeoutMillis: Long): Int? {
-        val deadline = System.currentTimeMillis() + timeoutMillis
+        val deadlineNanos = System.nanoTime() + timeoutMillis * 1_000_000L
 
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() - deadlineNanos < 0L) {
             val exit = runCatching { process.exitValue() }.getOrNull()
             if (exit != null) return exit
 
@@ -404,58 +424,60 @@ object AdbModuleManager {
         onChunk: (String) -> Unit = {},
     ) {
         runCatching {
-            val bytes = ByteBuffer.allocate(READ_BUFFER_BYTES)
-            val chars = CharBuffer.allocate(READ_BUFFER_BYTES)
-            val decoder = Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPLACE)
-                .onUnmappableCharacter(CodingErrorAction.REPLACE)
+            stream.use { input ->
+                val bytes = ByteBuffer.allocate(READ_BUFFER_BYTES)
+                val chars = CharBuffer.allocate(READ_BUFFER_BYTES)
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
 
-            var total = 0
-            val drained = ByteArray(READ_BUFFER_BYTES)
+                var total = 0
+                val drained = ByteArray(READ_BUFFER_BYTES)
 
-            while (true) {
-                // At the cap the bytes are read and dropped, so the process never blocks on a full
-                // pipe. Under it, only what is left of the cap is read: the cap is the cap, and no
-                // byte that is kept is read past it.
-                if (total >= ModuleRunLimits.MAX_OUTPUT_BYTES) {
-                    if (stream.read(drained) <= 0) break
-                    continue
+                while (true) {
+                    // At the cap the bytes are read and dropped, so the process never blocks on a full
+                    // pipe. Under it, only what is left of the cap is read: the cap is the cap, and no
+                    // byte that is kept is read past it.
+                    if (total >= ModuleRunLimits.MAX_OUTPUT_BYTES) {
+                        if (input.read(drained) <= 0) break
+                        continue
+                    }
+
+                    val room = minOf(bytes.remaining(), ModuleRunLimits.MAX_OUTPUT_BYTES - total)
+                    val read = input.read(bytes.array(), bytes.position(), room)
+                    if (read <= 0) break
+
+                    total += read
+                    bytes.position(bytes.position() + read)
+
+                    // Decode everything that is whole and keep the tail: the bytes the decoder did not
+                    // consume are a character that is not finished, and compact() moves them to the
+                    // front of the buffer for the next read to complete.
+                    bytes.flip()
+                    chars.clear()
+                    decoder.decode(bytes, chars, false)
+                    bytes.compact()
+
+                    chars.flip()
+                    if (chars.hasRemaining()) {
+                        val text = chars.toString()
+                        sink.append(text)
+                        onChunk(text)
+                    }
                 }
 
-                val room = minOf(bytes.remaining(), ModuleRunLimits.MAX_OUTPUT_BYTES - total)
-                val read = stream.read(bytes.array(), bytes.position(), room)
-                if (read <= 0) break
-
-                total += read
-                bytes.position(bytes.position() + read)
-
-                // Decode everything that is whole and keep the tail: the bytes the decoder did not
-                // consume are a character that is not finished, and compact() moves them to the
-                // front of the buffer for the next read to complete.
+                // What the decoder is still holding is a character the stream stopped in the middle of.
+                // It is reported as the replacement character it is rather than dropped silently.
                 bytes.flip()
                 chars.clear()
-                decoder.decode(bytes, chars, false)
-                bytes.compact()
-
+                decoder.decode(bytes, chars, true)
+                decoder.flush(chars)
                 chars.flip()
                 if (chars.hasRemaining()) {
                     val text = chars.toString()
                     sink.append(text)
                     onChunk(text)
                 }
-            }
-
-            // What the decoder is still holding is a character the stream stopped in the middle of.
-            // It is reported as the replacement character it is rather than dropped silently.
-            bytes.flip()
-            chars.clear()
-            decoder.decode(bytes, chars, true)
-            decoder.flush(chars)
-            chars.flip()
-            if (chars.hasRemaining()) {
-                val text = chars.toString()
-                sink.append(text)
-                onChunk(text)
             }
         }
     }

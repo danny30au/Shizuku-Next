@@ -57,10 +57,11 @@ object FileOperations {
     ): Outcome = run("copy") {
         val jobs = plan(paths, into)
         val scale = jobs.fold(Scale(0, 0)) { acc, (from, _) -> acc + weigh(from, cancelled) }
+        val buffer = ByteArray(Chunk)
         var moved = 0L
         for ((from, to) in jobs) {
             if (cancelled()) return@run Outcome.Cancelled
-            moved += transfer(from, to, moved, scale.bytes, Stage.COPYING, onProgress, cancelled)
+            moved += transfer(from, to, moved, scale.bytes, Stage.COPYING, onProgress, cancelled, buffer)
                 ?: return@run Outcome.Cancelled
         }
         Outcome.Done
@@ -79,21 +80,24 @@ object FileOperations {
         cancelled: () -> Boolean
     ): Outcome = run("move") {
         val jobs = plan(paths, into)
-        val scale = jobs.fold(Scale(0, 0)) { acc, (from, _) -> acc + weigh(from, cancelled) }
+        val weighted = jobs.map { job -> job to weigh(job.first, cancelled) }
+        val totalBytes = weighted.sumOf { it.second.bytes }
+        val buffer = ByteArray(Chunk)
         var moved = 0L
 
-        for ((from, to) in jobs) {
+        for ((job, jobScale) in weighted) {
+            val (from, to) = job
             if (cancelled()) return@run Outcome.Cancelled
             val renamed = runCatching { PrivilegedFiles.rename(from, to) }.getOrDefault(false)
             if (renamed) {
-                moved += weigh(from, cancelled).bytes
-                onProgress(Progress(Stage.MOVING, name(to), moved, scale.bytes))
+                moved += jobScale.bytes
+                onProgress(Progress(Stage.MOVING, name(to), moved, totalBytes))
                 continue
             }
             // Another filesystem, or a rename the platform refused: same work as a copy, with the
             // source taken away afterwards - and only afterwards, so a failed move leaves the
             // file where it was.
-            val copied = transfer(from, to, moved, scale.bytes, Stage.MOVING, onProgress, cancelled)
+            val copied = transfer(from, to, moved, totalBytes, Stage.MOVING, onProgress, cancelled, buffer)
                 ?: return@run Outcome.Cancelled
             moved += copied
             if (!runCatching { PrivilegedFiles.delete(from) }.isSuccess) {
@@ -126,6 +130,7 @@ object FileOperations {
         cancelled: () -> Boolean
     ): Outcome = run("compress") {
         val scale = paths.fold(Scale(0, 0)) { acc, path -> acc + weigh(path, cancelled) }
+        val buffer = ByteArray(Chunk)
         var written = 0L
 
         ParcelFileDescriptor.AutoCloseOutputStream(PrivilegedFiles.openWrite(target)).use { out ->
@@ -154,7 +159,7 @@ object FileOperations {
                         zip.putNextEntry(ZipEntry(entryName))
                         PrivilegedFiles.openRead(path).use { descriptor ->
                             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                                written += pump(input, zip, cancelled)
+                                written += pump(input, zip, cancelled, buffer)
                                     ?: return@run Outcome.Cancelled
                             }
                         }
@@ -176,6 +181,8 @@ object FileOperations {
         openArchive: (String) -> ParcelFileDescriptor = PrivilegedFiles::openRead
     ): Outcome = run("extract") {
         if (!PrivilegedFiles.exists(into)) PrivilegedFiles.mkdir(into)
+        val createdDirs = HashSet<String>().apply { add(into) }
+        val buffer = ByteArray(Chunk)
 
         openArchive(archive).use { descriptor ->
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
@@ -195,11 +202,22 @@ object FileOperations {
                         }
 
                         if (entry.isDirectory) {
-                            runCatching { PrivilegedFiles.mkdir(target) }
+                            if (createdDirs.add(target)) {
+                                runCatching { PrivilegedFiles.mkdir(target) }
+                            }
                         } else {
+                            val parent = File(target).parent
+                            if (parent != null && createdDirs.add(parent)) {
+                                if (!PrivilegedFiles.exists(parent)) {
+                                    PrivilegedFiles.mkdir(parent)
+                                }
+                            }
                             ParcelFileDescriptor.AutoCloseOutputStream(
                                 PrivilegedFiles.openWrite(target)
-                            ).use { out -> done += pump(zip, out, cancelled) ?: return@run Outcome.Cancelled }
+                            ).use { out ->
+                                done += pump(zip, out, cancelled, buffer)
+                                    ?: return@run Outcome.Cancelled
+                            }
                         }
                         zip.closeEntry()
                         onProgress(Progress(Stage.EXTRACTING, name(entryName), done, entry.size.coerceAtLeast(0)))
@@ -241,9 +259,11 @@ object FileOperations {
         total: Long,
         stage: Stage,
         onProgress: (Progress) -> Unit,
-        cancelled: () -> Boolean
+        cancelled: () -> Boolean,
+        buffer: ByteArray,
+        knownEntry: PrivilegedFiles.Entry? = null
     ): Long? {
-        val entry = entryOf(from)
+        val entry = knownEntry ?: entryOf(from)
         if (entry == null) return if (cancelled()) null else fail(from)
 
         if (!entry.directory) {
@@ -251,7 +271,7 @@ object FileOperations {
                 ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
                     PrivilegedFiles.openWrite(to).use { sink ->
                         ParcelFileDescriptor.AutoCloseOutputStream(sink).use { output ->
-                            val moved = pump(input, output, cancelled) ?: return null
+                            val moved = pump(input, output, cancelled, buffer) ?: return null
                             onProgress(Progress(stage, name(from), alreadyMoved + moved, total))
                             return moved
                         }
@@ -276,7 +296,9 @@ object FileOperations {
                 total,
                 stage,
                 onProgress,
-                cancelled
+                cancelled,
+                buffer,
+                child
             ) ?: return null
             moved += childMoved
         }
@@ -292,32 +314,41 @@ object FileOperations {
     private fun fail(path: String): Nothing = throw IOException("$path is no longer there")
 
     /** How much is under a path, counted so a progress bar has a denominator. */
-    private fun weigh(path: String, cancelled: () -> Boolean): Scale {
+    private fun weigh(
+        path: String,
+        cancelled: () -> Boolean,
+        knownEntry: PrivilegedFiles.Entry? = null
+    ): Scale {
         if (cancelled()) return Scale(0, 0)
-        val entry = entryOf(path) ?: return Scale(0, 0)
+        val entry = knownEntry ?: entryOf(path) ?: return Scale(0, 0)
         if (!entry.directory) return Scale(entry.size, 1)
 
         var scale = Scale(0, 0)
         runCatching {
             PrivilegedFiles.list(path).forEach { child ->
                 if (cancelled()) return@forEach
-                scale += weigh(join(path, child.name), cancelled)
+                scale += weigh(join(path, child.name), cancelled, child)
             }
         }
         return scale
     }
 
     /** Every path under one, deepest last, with what each of them is. */
-    private fun collect(path: String, cancelled: () -> Boolean, onEach: (String, Boolean, Long) -> Unit) {
+    private fun collect(
+        path: String,
+        cancelled: () -> Boolean,
+        knownEntry: PrivilegedFiles.Entry? = null,
+        onEach: (String, Boolean, Long) -> Unit
+    ) {
         if (cancelled()) return
-        val entry = entryOf(path) ?: return
+        val entry = knownEntry ?: entryOf(path) ?: return
         onEach(path, entry.directory, entry.size)
         if (!entry.directory) return
 
         runCatching {
             PrivilegedFiles.list(path).forEach { child ->
                 if (cancelled()) return@forEach
-                collect(join(path, child.name), cancelled, onEach)
+                collect(join(path, child.name), cancelled, child, onEach)
             }
         }
     }
@@ -331,8 +362,12 @@ object FileOperations {
     }
 
     /** Moves bytes until the input ends, reporting how many, or null when it was cancelled. */
-    private fun pump(input: InputStream, output: OutputStream, cancelled: () -> Boolean): Long? {
-        val buffer = ByteArray(Chunk)
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+        cancelled: () -> Boolean,
+        buffer: ByteArray = ByteArray(Chunk)
+    ): Long? {
         var moved = 0L
         while (true) {
             if (cancelled()) return null

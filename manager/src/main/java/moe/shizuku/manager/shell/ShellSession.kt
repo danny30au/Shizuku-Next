@@ -4,11 +4,10 @@ import android.util.Log
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicLong
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.utils.ShizukuStateMachine
-import rikka.shizuku.Shizuku
+import moe.shizuku.manager.utils.newShellProcess
 
 /** Where a command runs. */
 enum class ShellBackend {
@@ -63,7 +62,11 @@ class ShellSession {
     @Volatile
     private var running: Process? = null
 
+    @Volatile
+    private var stoppedByUser = false
+
     fun stop() {
+        stoppedByUser = true
         runCatching { running?.destroy() }
     }
 
@@ -166,18 +169,12 @@ class ShellSession {
             sink(ShellLine("Shizuku is not running.", ShellLine.Kind.ERROR))
             return -1
         }
+        var process: Process? = null
         return try {
-            // Shizuku#newProcess is private, and it is the only way in from the app side.
-            val method = Shizuku::class.java.getDeclaredMethod(
-                "newProcess",
-                Array<String>::class.java,
-                Array<String>::class.java,
-                String::class.java
-            ).apply { isAccessible = true }
-            val process = method.invoke(null, arrayOf("sh", "-c", script), null, null) as? Process
-                ?: return -1
-
+            stoppedByUser = false
+            process = newShellProcess(script) ?: return -1
             running = process
+            runCatching { process.outputStream.close() }
             // Both streams are read on their own thread: a command that writes a lot would
             // otherwise block on a full pipe while the other stream is being read.
             val out = pump(process.inputStream.bufferedReader(), ShellLine.Kind.OUTPUT, sink)
@@ -186,16 +183,14 @@ class ShellSession {
             val code = process.waitFor()
             out.join()
             err.join()
-            // Stop removed the process underneath it, so there is no exit code to report.
-            val stopped = runCatching { process.exitValue() }.isFailure
-            runCatching { process.destroy() }
-            running = null
-            if (stopped) -1 else code
+            if (stoppedByUser) -1 else code
         } catch (e: Throwable) {
             Log.w(AppConstants.TAG, "Shell command failed", e)
             sink(ShellLine(e.message ?: e.javaClass.simpleName, ShellLine.Kind.ERROR))
-            running = null
             -1
+        } finally {
+            runCatching { process?.destroy() }
+            running = null
         }
     }
 

@@ -9,7 +9,9 @@ import android.util.Log;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 import rikka.hidden.compat.PackageManagerApis;
 import rikka.hidden.compat.PermissionManagerApis;
@@ -255,13 +257,19 @@ public class Android17Compat {
         }
     }
 
+    private static final ConcurrentHashMap<String, List<Method>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+
     /** Every overload of [name], whatever its parameters: the shapes are tried, not guessed. */
     private static List<Method> overloads(Object target, String name) {
-        List<Method> found = new ArrayList<>();
-        for (Method method : target.getClass().getMethods()) {
-            if (name.equals(method.getName())) found.add(method);
-        }
-        return found;
+        Class<?> cls = target.getClass();
+        String key = cls.getName() + "#" + name;
+        return OVERLOAD_CACHE.computeIfAbsent(key, k -> {
+            List<Method> found = new ArrayList<>();
+            for (Method method : cls.getMethods()) {
+                if (name.equals(method.getName())) found.add(method);
+            }
+            return Collections.unmodifiableList(found);
+        });
     }
 
     /**

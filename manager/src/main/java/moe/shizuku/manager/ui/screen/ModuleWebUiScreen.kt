@@ -16,6 +16,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,9 +63,35 @@ fun ModuleWebUiScreen(
             true
         } else {
             val answer = CompletableDeferred<Boolean>()
+            approval?.complete(false)
             approval = answer
             pendingCommand = request
-            answer.await()
+            try {
+                answer.await()
+            } finally {
+                if (approval === answer) {
+                    approval = null
+                    pendingCommand = null
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            pendingCommand = null
+            approval?.complete(false)
+            approval = null
+            webView?.apply {
+                removeJavascriptInterface("Shizuku")
+                stopLoading()
+                webViewClient = WebViewClient()
+                loadUrl("about:blank")
+                clearHistory()
+                removeAllViews()
+                destroy()
+            }
+            webView = null
         }
     }
 

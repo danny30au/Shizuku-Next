@@ -5,7 +5,10 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.File;
-import java.io.FileWriter;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -43,6 +46,11 @@ public class ServerLog {
             "/storage/emulated/0/Android/data/%s/files",
     };
 
+    private static final long MAX_LOG_SIZE = 256 * 1024;
+    private static final Object WRITE_LOCK = new Object();
+    private static final SimpleDateFormat TIMESTAMP_FORMAT =
+            new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
+
     private static File file;
 
     /** Whether the last attempt to write the file failed, so that a failure is said once and not at every line. */
@@ -74,21 +82,25 @@ public class ServerLog {
     public static void mark(String message) {
         Log.i(TAG, message);
 
-        try {
-            File target = target();
-            if (target == null) {
-                return;
-            }
+        synchronized (WRITE_LOCK) {
+            try {
+                File target = target();
+                if (target == null) {
+                    return;
+                }
 
-            try (FileWriter writer = new FileWriter(target, true)) {
-                writer.write(new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
-                        .format(new Date()) + " server(" + Process.myPid() + "): " + message + "\n");
-            }
-            writeFailed = false;
-        } catch (Throwable tr) {
-            if (!writeFailed) {
-                writeFailed = true;
-                Log.w(TAG, "Couldn't append to the manager's log; will try again", tr);
+                boolean append = target.length() <= MAX_LOG_SIZE;
+                try (Writer writer = new OutputStreamWriter(
+                        new FileOutputStream(target, append), StandardCharsets.UTF_8)) {
+                    writer.write(TIMESTAMP_FORMAT.format(new Date())
+                            + " server(" + Process.myPid() + "): " + message + "\n");
+                }
+                writeFailed = false;
+            } catch (Throwable tr) {
+                if (!writeFailed) {
+                    writeFailed = true;
+                    Log.w(TAG, "Couldn't append to the manager's log; will try again", tr);
+                }
             }
         }
     }

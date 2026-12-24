@@ -1,23 +1,21 @@
 package rikka.shizuku.server;
 
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.util.ArrayMap;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.List;
 import java.util.Map;
 
 import moe.shizuku.starter.ServiceStarter;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.shizuku.server.util.UsersCompat;
-import rikka.shizuku.server.util.UserHandleCompat;
 
 public class ShizukuUserServiceManager extends UserServiceManager {
 
-    private final Map<UserServiceRecord, ApkChangedListener> apkChangedListeners = new ArrayMap<>();
-    private final Map<String, List<UserServiceRecord>> userServiceRecords = Collections.synchronizedMap(new ArrayMap<>());
+    private final Map<UserServiceRecord, ApkChangedListener> apkChangedListeners =
+            Collections.synchronizedMap(new ArrayMap<>());
 
     public ShizukuUserServiceManager() {
         super();
@@ -32,9 +30,13 @@ public class ShizukuUserServiceManager extends UserServiceManager {
         if (use32Bits && new File("/system/bin/app_process32").exists()) {
             appProcess = "/system/bin/app_process32";
         }
+        ApplicationInfo managerInfo = ShizukuService.getManagerApplicationInfo();
+        if (managerInfo == null || managerInfo.sourceDir == null) {
+            throw new IllegalStateException("Manager application info not found");
+        }
         return ServiceStarter.commandForUserService(
                 appProcess,
-                ShizukuService.getManagerApplicationInfo().sourceDir,
+                managerInfo.sourceDir,
                 ShizukuService.MANAGER_APPLICATION_ID,
                 token, packageName, classname, processNameSuffix, callingUid, debug);
     }
@@ -43,6 +45,9 @@ public class ShizukuUserServiceManager extends UserServiceManager {
     public void onUserServiceRecordCreated(UserServiceRecord record, PackageInfo packageInfo) {
         super.onUserServiceRecordCreated(record, packageInfo);
 
+        if (packageInfo.applicationInfo == null || packageInfo.applicationInfo.sourceDir == null) {
+            return;
+        }
         String packageName = packageInfo.packageName;
         ApkChangedListener listener = new ApkChangedListener() {
             @Override
@@ -75,10 +80,9 @@ public class ShizukuUserServiceManager extends UserServiceManager {
     @Override
     public void onUserServiceRecordRemoved(UserServiceRecord record) {
         super.onUserServiceRecordRemoved(record);
-        ApkChangedListener listener = apkChangedListeners.get(record);
+        ApkChangedListener listener = apkChangedListeners.remove(record);
         if (listener != null) {
             ApkChangedObservers.stop(listener);
-            apkChangedListeners.remove(record);
         }
     }
 }

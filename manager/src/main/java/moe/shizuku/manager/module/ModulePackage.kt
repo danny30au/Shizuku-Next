@@ -110,6 +110,7 @@ object ModulePackage {
         var total = 0L
         var propText: String? = null
 
+        val buffer = ByteArray(64 * 1024)
         ZipInputStream(zip.buffered()).use { stream ->
             while (true) {
                 val entry = stream.nextEntry ?: break
@@ -135,7 +136,6 @@ object ModulePackage {
                 val limit = if (isScript(entry.name)) MAX_SCRIPT_BYTES else Long.MAX_VALUE
                 var written = 0L
                 target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val read = stream.read(buffer)
                         if (read <= 0) break

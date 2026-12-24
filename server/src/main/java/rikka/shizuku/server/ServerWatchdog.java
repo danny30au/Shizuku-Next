@@ -68,15 +68,16 @@ public final class ServerWatchdog {
 
     private static volatile long lastBeat;
     private static volatile boolean stopped;
-    private static Handler handler;
+    private static volatile Handler handler;
     private static Thread thread;
 
     private static final Runnable BEAT = new Runnable() {
         @Override
         public void run() {
             lastBeat = SystemClock.uptimeMillis();
-            if (!stopped && handler != null) {
-                handler.postDelayed(this, BEAT_INTERVAL_MS);
+            Handler h = handler;
+            if (!stopped && h != null) {
+                h.postDelayed(this, BEAT_INTERVAL_MS);
             }
         }
     };
@@ -139,7 +140,11 @@ public final class ServerWatchdog {
     /** Stops watching, for the exits that are meant to happen. */
     public static synchronized void stop() {
         stopped = true;
+        Handler h = handler;
         handler = null;
+        if (h != null) {
+            h.removeCallbacks(BEAT);
+        }
         Thread running = thread;
         thread = null;
         if (running != null) {

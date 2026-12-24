@@ -121,7 +121,7 @@ class SmartForegroundFirewallService : Service() {
         requestedMode = FirewallMode.DEFAULT
         scope.cancel()
         Shizuku.removeBinderDeadListener(binderDead)
-        unregisterReceiver(screen)
+        runCatching { unregisterReceiver(screen) }
         mutableMode.value = FirewallMode.DEFAULT
         mutableStatus.value = Status.OFF
         super.onDestroy()
@@ -154,8 +154,8 @@ class SmartForegroundFirewallService : Service() {
             }
             if (startId != lastStartId) continue
             if (status == Status.OFF) {
-                stopSelfResult(startId)
-                return
+                if (stopSelfResult(startId)) return
+                continue
             }
             if (status != mutableStatus.value || requestedMode != mutableMode.value) {
                 mutableStatus.value = status

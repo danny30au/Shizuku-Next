@@ -30,13 +30,14 @@ object AuthorizationManager {
     private const val MASK_PERMISSION = FLAG_ALLOWED or FLAG_DENIED
 
     private fun getApplications(userId: Int): List<PackageInfo> {
+        val binder = Shizuku.getBinder() ?: throw IllegalStateException("Binder is not received")
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
             data.writeInt(userId)
             try {
-                Shizuku.getBinder()!!.transact(ServerConstants.BINDER_TRANSACTION_getApplications, data, reply, 0)
+                binder.transact(ServerConstants.BINDER_TRANSACTION_getApplications, data, reply, 0)
             } catch (e: Throwable) {
                 throw RuntimeException(e)
             }
@@ -80,7 +81,8 @@ object AuthorizationManager {
      * every process the app has running, and it does not persist anything.
      */
     fun getClientProcesses(uids: IntArray): List<ClientProcessInfo> {
-        if (uids.isEmpty() || Shizuku.getBinder() == null) return emptyList()
+        if (uids.isEmpty()) return emptyList()
+        val binder = Shizuku.getBinder() ?: return emptyList()
 
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -88,7 +90,7 @@ object AuthorizationManager {
             data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
             data.writeInt(uids.size)
             data.writeIntArray(uids)
-            Shizuku.getBinder()!!.transact(
+            binder.transact(
                 ServerConstants.BINDER_TRANSACTION_getClientProcesses, data, reply, 0
             )
             reply.readException()
@@ -116,7 +118,8 @@ object AuthorizationManager {
 
     /** Stops one attached client process. The app itself is not force-stopped. */
     fun stopClientProcess(uid: Int, pid: Int): Boolean {
-        if (pid <= 0 || Shizuku.getBinder() == null) return false
+        if (pid <= 0) return false
+        val binder = Shizuku.getBinder() ?: return false
 
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -124,7 +127,7 @@ object AuthorizationManager {
             data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
             data.writeInt(uid)
             data.writeInt(pid)
-            Shizuku.getBinder()!!.transact(
+            binder.transact(
                 ServerConstants.BINDER_TRANSACTION_stopClientProcess, data, reply, 0
             )
             reply.readException()

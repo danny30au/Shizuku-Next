@@ -178,6 +178,7 @@ class HidingWatchService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var watching: Job? = null
     private var foregroundChannel: HidingChannel? = null
+    private var lastShown: HidingNotification? = null
 
     /** When a start was last asked for, so a server that cannot come back is not nagged. */
     private var lastStartAttempt = 0L
@@ -444,28 +445,36 @@ class HidingWatchService : Service() {
     }
 
     private fun show(state: HidingNotification) {
+        val change = state.changeFrom(foregroundChannel)
+        if (change == Change.UPDATE && state == lastShown) return
+
         val manager = getSystemService(NotificationManager::class.java)
         val channel = state.channel
         val notification = buildNotification(state)
 
-        when (val change = state.changeFrom(foregroundChannel)) {
+        when (change) {
             Change.FOREGROUND -> {
                 ServiceCompat.startForeground(
                     this, channel.notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                 )
                 foregroundChannel = channel
+                lastShown = state
                 // Also clear a previous run's Start again notice when starting idle.
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     val old = if (channel == HidingChannel.IDLE) HidingChannel.HIDING else HidingChannel.IDLE
                     manager?.cancel(old.notificationId)
                 }
             }
-            Change.UPDATE -> manager?.notify(channel.notificationId, notification)
+            Change.UPDATE -> {
+                lastShown = state
+                manager?.notify(channel.notificationId, notification)
+            }
             Change.DETACH, Change.REMOVE -> {
                 // The Start again action must outlive stopSelf. Detach its ID if the service
                 // already owns it, otherwise remove just the idle foreground notification.
                 stopForeground(if (change == Change.DETACH) STOP_FOREGROUND_DETACH else STOP_FOREGROUND_REMOVE)
                 foregroundChannel = null
+                lastShown = null
                 manager?.notify(channel.notificationId, notification)
             }
         }

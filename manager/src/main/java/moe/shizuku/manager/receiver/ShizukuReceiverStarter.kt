@@ -685,6 +685,7 @@ object ShizukuReceiverStarter {
         generation: Long,
         forceStart: Boolean
     ) {
+        val appContext = context.applicationContext
         var lockedFailure = false
         rootScope.launch {
             if (!isCurrentStart(generation)) return@launch
@@ -705,7 +706,7 @@ object ShizukuReceiverStarter {
                 }
                 if (forceStart && (resolved != root || shell?.isRoot == true)) WatchdogGuard.expectDeath()
                 if (resolved != root) {
-                    startResolved(context, resolved, userInitiated, lockedStart, generation)
+                    startResolved(appContext, resolved, userInitiated, lockedStart, generation)
                     return@withContext false
                 }
                 ShizukuSettings.setRunningStartMethod(root)
@@ -727,8 +728,18 @@ object ShizukuReceiverStarter {
                     if (pid != null && probeGeneration.get() == generation) {
                         activeRootPid = generation to pid
                     }
-                    val state = withTimeoutOrNull(deadline - SystemClock.elapsedRealtime()) {
-                        ShizukuStateMachine.asFlow().first { it != ShizukuStateMachine.State.STARTING }
+                    val currentState = ShizukuStateMachine.get()
+                    val state = if (currentState != ShizukuStateMachine.State.STARTING) {
+                        currentState
+                    } else {
+                        val remaining = deadline - SystemClock.elapsedRealtime()
+                        if (remaining > 0L) {
+                            withTimeoutOrNull(remaining) {
+                                ShizukuStateMachine.asFlow().first { it != ShizukuStateMachine.State.STARTING }
+                            }
+                        } else {
+                            ShizukuStateMachine.update()
+                        }
                     }
                     // STOPPING falls through to the pending stop below when this request was
                     // cancelled; a binder that still arrives is stopped on the RUNNING change.
@@ -742,14 +753,14 @@ object ShizukuReceiverStarter {
                     if (ShizukuStateMachine.get() == ShizukuStateMachine.State.STARTING) ShizukuStateMachine.markStartFailed()
                     if (isCurrentRequest(generation) && ShizukuStateMachine.isDead()) {
                         Diag.error(AppConstants.TAG, "Failed to start Shizuku with root", e)
-                        StartStatusReporter.failed(context.getString(R.string.start_failed))
+                        StartStatusReporter.failed(appContext.getString(R.string.start_failed))
                     }
                 }
                 // The final ping in markStartFailed can itself discover the cancelled server.
                 if (pid != null && cancelledGeneration == generation) withContext(Dispatchers.Main) {
                     if (probeGeneration.get() != generation) return@withContext
                     pendingRootStop = generation to pid
-                    stopCancelledRoot(context.applicationContext)
+                    stopCancelledRoot(appContext)
                 }
                 return@launch
             }
@@ -767,7 +778,7 @@ object ShizukuReceiverStarter {
             if (!ShizukuSettings.getAdbFallback()) {
                 Diag.warn(AppConstants.TAG, "No root shell and the ADB fallback is off")
                 StartStatusReporter.failed(
-                    context.getString(R.string.start_failed_root_no_fallback)
+                    appContext.getString(R.string.start_failed_root_no_fallback)
                 )
                 ShizukuStateMachine.markStartFailed()
                 return@launch
@@ -778,7 +789,7 @@ object ShizukuReceiverStarter {
                     AppConstants.TAG,
                     "No root shell before the unlock; the unlocked start can try adb root"
                 )
-                StartStatusReporter.failed(context.getString(R.string.start_failed_root_unavailable))
+                StartStatusReporter.failed(appContext.getString(R.string.start_failed_root_unavailable))
                 ShizukuStateMachine.markStartFailed()
                 return@launch
             }
@@ -787,7 +798,7 @@ object ShizukuReceiverStarter {
                 if (!isCurrentStart(generation)) return@launch
                 Diag.info(AppConstants.TAG, "No root shell; starting adbd as root over USB")
                 adbStart(
-                    context,
+                    appContext,
                     userInitiated,
                     ShizukuSettings.StartMethod.USB,
                     lockedStart = false,
@@ -798,11 +809,11 @@ object ShizukuReceiverStarter {
             }
 
             Diag.warn(AppConstants.TAG, "No root shell and adb root is not available")
-            StartStatusReporter.failed(context.getString(R.string.start_failed_root_unavailable))
+            StartStatusReporter.failed(appContext.getString(R.string.start_failed_root_unavailable))
             ShizukuStateMachine.markStartFailed()
         }.invokeOnCompletion {
             if (endRootProbe(generation, lockedFailure)) {
-                rootStart(context, userInitiated, false, generation, forceStart)
+                rootStart(appContext, userInitiated, false, generation, forceStart)
             }
         }
     }

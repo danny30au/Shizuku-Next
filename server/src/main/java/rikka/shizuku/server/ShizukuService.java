@@ -364,6 +364,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         if (recheckedAt != null && now - recheckedAt < MANAGER_RECHECK_INTERVAL_MS) {
             return false;
         }
+        if (managerRecheckedAt.size() > 64) {
+            managerRecheckedAt.clear();
+        }
         managerRecheckedAt.put(appId, now);
         ApplicationInfo ai = getManagerApplicationInfo();
         if (ai == null) {
@@ -459,7 +462,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             throw new SecurityException("Request package " + requestPackageName + "does not belong to uid " + callingUid);
         }
 
-        isManager = MANAGER_APPLICATION_ID.equals(requestPackageName);
+        isManager = Objects.equals(MANAGER_APPLICATION_ID, requestPackageName);
 
         // The existing client is taken, not just looked for: asking whether one is there and
         // adding one only when there is not left clientRecord null for a client that was already
@@ -469,7 +472,10 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         clientRecord = clientManager.findClient(callingUid, callingPid);
         if (clientRecord == null) {
             synchronized (this) {
-                clientRecord = clientManager.addClient(callingUid, callingPid, application, requestPackageName, apiVersion);
+                clientRecord = clientManager.findClient(callingUid, callingPid);
+                if (clientRecord == null) {
+                    clientRecord = clientManager.addClient(callingUid, callingPid, application, requestPackageName, apiVersion);
+                }
             }
             if (clientRecord == null) {
                 LOGGER.w("Add client failed");
@@ -522,9 +528,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
         PackageInfo pi = Android17Compat.getPackageInfo(MANAGER_APPLICATION_ID, 0, userId);
         UserInfo userInfo = UserManagerApis.getUserInfo(userId);
-        boolean isWorkProfileUser = BuildUtils.atLeast30() ?
+        boolean isWorkProfileUser = userInfo != null && (BuildUtils.atLeast30() ?
                 "android.os.usertype.profile.MANAGED".equals(userInfo.userType) :
-                (userInfo.flags & UserInfo.FLAG_MANAGED_PROFILE) != 0;
+                (userInfo.flags & UserInfo.FLAG_MANAGED_PROFILE) != 0);
         if (pi == null && !isWorkProfileUser) {
             LOGGER.w("Manager not found in non work profile user %d. Revoke permission", userId);
             clientRecord.dispatchRequestPermissionResult(requestCode, false);
@@ -796,12 +802,19 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         }
         if (code == ServerConstants.BINDER_TRANSACTION_getClientProcesses) {
             data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
-            int count = data.readInt();
-            int[] uids = new int[count];
-            data.readIntArray(uids);
-            ParcelableListSlice<Bundle> result = isManagerAppId(Binder.getCallingUid())
-                    ? getClientProcesses(uids)
-                    : new ParcelableListSlice<>(new ArrayList<>());
+            ParcelableListSlice<Bundle> result;
+            if (isManagerAppId(Binder.getCallingUid())) {
+                int count = data.readInt();
+                if (count >= 0 && count <= data.dataAvail() / 4) {
+                    int[] uids = new int[count];
+                    data.readIntArray(uids);
+                    result = getClientProcesses(uids);
+                } else {
+                    result = new ParcelableListSlice<>(new ArrayList<>());
+                }
+            } else {
+                result = new ParcelableListSlice<>(new ArrayList<>());
+            }
             reply.writeNoException();
             result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
             return true;

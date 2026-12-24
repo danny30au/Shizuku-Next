@@ -49,6 +49,11 @@ object Diag {
     private val lock = Any()
     private var loaded = false
     private val entries = ArrayDeque<Entry>()
+    private var appendedSinceCompact = 0
+
+    private val stampFormat = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    }
 
     private fun file(): File = File(ShizukuApplication.application.filesDir, FILE_NAME)
 
@@ -99,6 +104,7 @@ object Diag {
     private fun storageReady(): Boolean = ShizukuApplication.application.isUserUnlockedCompat()
 
     private fun rewriteLocked() {
+        appendedSinceCompact = 0
         val f = file()
         if (entries.isEmpty()) {
             f.delete()
@@ -163,7 +169,13 @@ object Diag {
             loadLocked()
             entries.addLast(Entry(at, level, tag, clean))
             while (entries.size > MAX_LINES) entries.removeFirst()
-            if (loaded) runCatching { file().appendText("$at$SEP$level$SEP$tag$SEP$clean\n") }
+            if (loaded) {
+                if (++appendedSinceCompact >= MAX_LINES) {
+                    runCatching { rewriteLocked() }
+                } else {
+                    runCatching { file().appendText("$at$SEP$level$SEP$tag$SEP$clean\n") }
+                }
+            }
         }
     }
 
@@ -209,6 +221,7 @@ object Diag {
         synchronized(lock) {
             loaded = true
             entries.clear()
+            appendedSinceCompact = 0
             runCatching { file().delete() }
         }
         Log.i("ShizukuManager", "the log was cleared")
@@ -253,5 +266,5 @@ object Diag {
 
     /** `HH:mm:ss.SSS`, the shape a log line wants. */
     fun stamp(at: Long): String =
-        SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(at))
+        stampFormat.get()!!.format(Date(at))
 }

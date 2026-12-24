@@ -147,14 +147,20 @@ private fun ApkModule.buildAndSign(
     val outputDir = requireNotNull(outFile.parentFile)
     outputDir.mkdirs()
     val unsignedApk = File(outputDir, "unsigned.apk")
-    writeApk(unsignedApk)
+    try {
+        writeApk(unsignedApk)
 
-    Log.i(TAG, "Signing APK")
-    val key = ApkSigner.getSigningKey(maybeCreateSigningKey)
-    ApkSigner.sign(unsignedApk, outFile, key)
+        Log.i(TAG, "Signing APK")
+        val key = ApkSigner.getSigningKey(maybeCreateSigningKey)
+        ApkSigner.sign(unsignedApk, outFile, key)
+    } finally {
+        unsignedApk.delete()
+    }
 
     return outFile
 }
+
+private val SAFE_FILENAME_CHARS = Regex("[^a-z0-9._-]")
 
 fun getAppLabel(): String =
     app
@@ -173,7 +179,7 @@ fun buildApkFilename(): String {
     val safeLabel =
         getAppLabel()
             .lowercase()
-            .replace("[^a-z0-9._-]".toRegex(), "-")
+            .replace(SAFE_FILENAME_CHARS, "-")
 
     return "$safeLabel-${getVersionName()}"
 }
@@ -301,7 +307,7 @@ private fun submitPackageRequest(
                     }
                 }
             }
-            appContext.unregisterReceiver(this)
+            runCatching { appContext.unregisterReceiver(this) }
             callback?.invoke(status == PackageInstaller.STATUS_SUCCESS, msg)
         }
     }

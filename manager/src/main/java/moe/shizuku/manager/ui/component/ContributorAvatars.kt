@@ -99,24 +99,29 @@ internal object ContributorAvatars {
             val parent = target.parentFile
             parent?.mkdirs()
             val staging = File(parent, target.name + ".part")
-            connection.inputStream.use { input ->
-                staging.outputStream().use { output ->
-                    val buffer = ByteArray(8 * 1024)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        if (total > MAX_BYTES) error("avatar is larger than an avatar")
-                        output.write(buffer, 0, read)
+            try {
+                connection.inputStream.use { input ->
+                    staging.outputStream().use { output ->
+                        val buffer = ByteArray(8 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_BYTES) error("avatar is larger than an avatar")
+                            output.write(buffer, 0, read)
+                        }
                     }
                 }
-            }
-            if (!staging.renameTo(target)) {
-                staging.copyTo(target, overwrite = true)
+                if (!staging.renameTo(target)) {
+                    staging.copyTo(target, overwrite = true)
+                    staging.delete()
+                }
+                true
+            } catch (t: Throwable) {
                 staging.delete()
+                throw t
             }
-            true
         } finally {
             connection.disconnect()
         }

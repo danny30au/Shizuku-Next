@@ -2,6 +2,8 @@ package moe.shizuku.manager.files
 
 import android.content.Context
 import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
 import androidx.annotation.Keep
 import java.io.File
 
@@ -44,15 +46,19 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
         val process = ProcessBuilder("sh", "-c", command)
             .redirectErrorStream(true)
             .start()
-
-        val output = process.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-        val code = process.waitFor()
-        if (code != 0) {
-            throw IllegalStateException(
-                output.trim().ifEmpty { "the command exited with $code" }.take(MAX_MESSAGE)
-            )
+        try {
+            runCatching { process.outputStream.close() }
+            val output = process.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            val code = process.waitFor()
+            if (code != 0) {
+                throw IllegalStateException(
+                    output.trim().ifEmpty { "the command exited with $code" }.take(MAX_MESSAGE)
+                )
+            }
+            return output
+        } finally {
+            runCatching { process.destroy() }
         }
-        return output
     }
 
     /**
@@ -68,15 +74,17 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
 
         // Directories first, then by name, so the screen and the service agree on the order and
         // the app is not sorting several hundred records it just paid a binder call for.
-        val sorted = entries.sortedWith(
-            compareByDescending<File> { it.isDirectory }
-                .thenBy { it.name.lowercase() }
-        )
+        val sorted = entries
+            .map { entry -> entry to entry.isDirectory }
+            .sortedWith(
+                compareByDescending<Pair<File, Boolean>> { it.second }
+                    .thenBy { it.first.name.lowercase() }
+            )
 
-        return sorted.joinToString("\n") { entry ->
-            val size = if (entry.isDirectory) 0L else runCatching { entry.length() }.getOrDefault(0L)
+        return sorted.joinToString("\n") { (entry, isDir) ->
+            val size = if (isDir) 0L else runCatching { entry.length() }.getOrDefault(0L)
             escape(entry.name) + '\t' +
-                (if (entry.isDirectory) 'd' else 'f') + '\t' +
+                (if (isDir) 'd' else 'f') + '\t' +
                 size + '\t' +
                 entry.lastModified()
         }
@@ -100,8 +108,9 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
      */
     override fun delete(path: String, recursive: Boolean): Boolean {
         val file = File(path)
-        if (!file.exists()) return false
-        if (file.isDirectory) {
+        val symlink = isSymlink(file)
+        if (!file.exists() && !symlink) return false
+        if (!symlink && file.isDirectory) {
             if (!recursive) return file.delete()
             file.listFiles()?.forEach { child ->
                 if (!delete(child.path, true)) return false
@@ -109,6 +118,10 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
         }
         return file.delete()
     }
+
+    private fun isSymlink(file: File): Boolean = runCatching {
+        OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)
+    }.getOrDefault(false)
 
     /**
      * Leaves the process.

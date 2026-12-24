@@ -25,10 +25,15 @@ fun readSelinuxMode(): SelinuxMode? {
 
     val (stdout, stderr) = runCatching {
         val process = ProcessBuilder("/system/bin/sh", "-c", "getenforce").start()
-        val out = process.inputStream.bufferedReader().use { it.readText() }.trim()
-        val err = process.errorStream.bufferedReader().use { it.readText() }.trim()
-        process.waitFor()
-        out to err
+        try {
+            runCatching { process.outputStream.close() }
+            val out = process.inputStream.bufferedReader().use { it.readText() }.trim()
+            val err = process.errorStream.bufferedReader().use { it.readText() }.trim()
+            process.waitFor()
+            out to err
+        } finally {
+            runCatching { process.destroy() }
+        }
     }.getOrNull() ?: return null
 
     return when {

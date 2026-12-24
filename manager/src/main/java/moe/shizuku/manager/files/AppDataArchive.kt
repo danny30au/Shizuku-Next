@@ -152,6 +152,7 @@ object AppDataArchive {
                 onProgress(FileOperations.Progress(FileOperations.Stage.COMPRESSING, "", 0, total))
 
                 var done = 0L
+                val buffer = ByteArray(CHUNK)
                 for (section in present) {
                     val root = pathFor(userId, packageName, section)
                     zip.putNextEntry(ZipEntry("${section.key}/"))
@@ -176,7 +177,7 @@ object AppDataArchive {
                         zip.putNextEntry(ZipEntry(entryName))
                         PrivilegedFiles.openRead(path).use { descriptor ->
                             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                                val moved = pump(input, zip, cancelled)
+                                val moved = pump(input, zip, cancelled, buffer)
                                     ?: return Outcome.Cancelled
                                 done += moved
                                 onProgress(
@@ -392,28 +393,33 @@ object AppDataArchive {
     private fun collect(
         path: String,
         cancelled: () -> Boolean,
+        knownEntry: PrivilegedFiles.Entry? = null,
         onEach: (String, Boolean, Long) -> Unit
     ) {
         if (cancelled()) return
-        val entry = entryOf(path) ?: throw IOException("$path is no longer there")
+        val entry = knownEntry ?: entryOf(path) ?: throw IOException("$path is no longer there")
         onEach(path, entry.directory, entry.size)
         if (!entry.directory) return
 
         for (child in PrivilegedFiles.list(path)) {
             if (cancelled()) return
-            collect(join(path, child.name), cancelled, onEach)
+            collect(join(path, child.name), cancelled, child, onEach)
         }
     }
 
-    private fun weigh(path: String, cancelled: () -> Boolean): Scale {
+    private fun weigh(
+        path: String,
+        cancelled: () -> Boolean,
+        knownEntry: PrivilegedFiles.Entry? = null
+    ): Scale {
         if (cancelled()) return Scale(0, 0)
-        val entry = entryOf(path) ?: throw IOException("$path is no longer there")
+        val entry = knownEntry ?: entryOf(path) ?: throw IOException("$path is no longer there")
         if (!entry.directory) return Scale(entry.size, 1)
 
         var scale = Scale(0, 0)
         for (child in PrivilegedFiles.list(path)) {
             if (cancelled()) return scale
-            val childScale = weigh(join(path, child.name), cancelled)
+            val childScale = weigh(join(path, child.name), cancelled, child)
             scale = Scale(scale.bytes + childScale.bytes, scale.files + childScale.files)
         }
         return scale
@@ -424,8 +430,12 @@ object AppDataArchive {
             .firstOrNull { it.name == File(path).name }
     }.getOrNull()
 
-    private fun pump(input: InputStream, output: OutputStream, cancelled: () -> Boolean): Long? {
-        val buffer = ByteArray(CHUNK)
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+        cancelled: () -> Boolean,
+        buffer: ByteArray = ByteArray(CHUNK)
+    ): Long? {
         var moved = 0L
         while (true) {
             if (cancelled()) return null

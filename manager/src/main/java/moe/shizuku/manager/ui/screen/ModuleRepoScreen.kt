@@ -1,6 +1,7 @@
 package moe.shizuku.manager.ui.screen
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -71,7 +72,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.module.AdbModuleManager
 import moe.shizuku.manager.module.ModuleCatalog
@@ -286,7 +289,7 @@ fun ModuleRepoScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(shown.size) { index ->
+                        items(shown.size, key = { shown[it].fullName }) { index ->
                             val repo = shown[index]
 
                             ModuleRepoCard(
@@ -491,6 +494,23 @@ private fun ModuleRepoCard(
     }
 }
 
+private val repoBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        (value.width * value.height * 4).coerceAtLeast(1)
+}
+
+private fun decodeSampledBanner(bytes: ByteArray, targetPx: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
+
 /**
  * The picture behind a card, the way their banner is: full bleed, faint, and gone by the bottom.
  *
@@ -499,15 +519,21 @@ private fun ModuleRepoCard(
  */
 @Composable
 private fun BoxScope.RepoBanner(url: String?) {
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(url) { mutableStateOf(url?.let { repoBannerCache.get(it) }) }
 
     LaunchedEffect(url) {
-        if (url == null) return@LaunchedEffect
+        if (url == null || bitmap != null) return@LaunchedEffect
 
-        bitmap = runCatching {
-            val bytes = ModuleCatalog.download(url)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = ModuleCatalog.download(url)
+                decodeSampledBanner(bytes, 512)
+            }.getOrNull()
+        }
+        if (decoded != null) {
+            repoBannerCache.put(url, decoded)
+            bitmap = decoded
+        }
     }
 
     val image = bitmap ?: return

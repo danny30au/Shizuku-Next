@@ -601,10 +601,13 @@ object AdbStarter {
         port: Int,
         timeoutMs: Long = 15_000L
     ): Boolean = withContext(Dispatchers.IO) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             try {
-                Socket(host, port).use { return@withContext true }
+                Socket().use {
+                    it.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                    return@withContext true
+                }
             } catch (_: Exception) {
                 delay(300)
             }

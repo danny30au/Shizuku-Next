@@ -11,6 +11,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 
 private const val TAG = "AdbPairClient"
@@ -57,7 +58,7 @@ private class PeerInfo(
     }
 
     fun toStringShort(): String {
-        return "type=$type, data=${data.contentToString()}"
+        return "type=$type, size=${data.size}"
     }
 
     companion object {
@@ -126,7 +127,9 @@ private class PairingPacketHeader(
     }
 }
 
-private class PairingContext private constructor(private val nativePtr: Long) {
+private class PairingContext private constructor(nativePtr: Long) {
+
+    private val nativePtr = AtomicLong(nativePtr)
 
     val msg: ByteArray
 
@@ -134,13 +137,25 @@ private class PairingContext private constructor(private val nativePtr: Long) {
         msg = nativeMsg(nativePtr)
     }
 
-    fun initCipher(theirMsg: ByteArray) = nativeInitCipher(nativePtr, theirMsg)
+    fun initCipher(theirMsg: ByteArray): Boolean {
+        val ptr = nativePtr.get()
+        return ptr != 0L && nativeInitCipher(ptr, theirMsg)
+    }
 
-    fun encrypt(`in`: ByteArray) = nativeEncrypt(nativePtr, `in`)
+    fun encrypt(`in`: ByteArray): ByteArray? {
+        val ptr = nativePtr.get()
+        return if (ptr != 0L) nativeEncrypt(ptr, `in`) else null
+    }
 
-    fun decrypt(`in`: ByteArray) = nativeDecrypt(nativePtr, `in`)
+    fun decrypt(`in`: ByteArray): ByteArray? {
+        val ptr = nativePtr.get()
+        return if (ptr != 0L) nativeDecrypt(ptr, `in`) else null
+    }
 
-    fun destroy() = nativeDestroy(nativePtr)
+    fun destroy() {
+        val ptr = nativePtr.getAndSet(0L)
+        if (ptr != 0L) nativeDestroy(ptr)
+    }
 
     private external fun nativeMsg(nativePtr: Long): ByteArray
 
@@ -174,7 +189,8 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         Stopped
     }
 
-    private lateinit var socket: Socket
+    private var socket: Socket? = null
+    private var sslSocket: SSLSocket? = null
     private lateinit var inputStream: DataInputStream
     private lateinit var outputStream: DataOutputStream
 
@@ -204,23 +220,25 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     }
 
     private fun setupTlsConnection() {
-        socket = Socket()
-        socket.connect(InetSocketAddress(host, port), kSocketTimeoutMs)
-        socket.soTimeout = kSocketTimeoutMs
-        socket.tcpNoDelay = true
+        val rawSocket = Socket()
+        socket = rawSocket
+        rawSocket.connect(InetSocketAddress(host, port), kSocketTimeoutMs)
+        rawSocket.soTimeout = kSocketTimeoutMs
+        rawSocket.tcpNoDelay = true
 
         val sslContext = key.sslContext
-        val sslSocket = sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
-        sslSocket.soTimeout = kSocketTimeoutMs
-        sslSocket.startHandshake()
+        val tlsSocket = sslContext.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
+        sslSocket = tlsSocket
+        tlsSocket.soTimeout = kSocketTimeoutMs
+        tlsSocket.startHandshake()
         Log.d(TAG, "Handshake succeeded.")
 
-        inputStream = DataInputStream(sslSocket.inputStream)
-        outputStream = DataOutputStream(sslSocket.outputStream)
+        inputStream = DataInputStream(tlsSocket.inputStream)
+        outputStream = DataOutputStream(tlsSocket.outputStream)
 
         // The bytes, not the character count: a non-ASCII code made the array too small.
         val pairCodeBytes = pairCode.toByteArray(Charsets.UTF_8)
-        val keyMaterial = Conscrypt.exportKeyingMaterial(sslSocket, kExportedKeyLabel, null, kExportedKeySize)
+        val keyMaterial = Conscrypt.exportKeyingMaterial(tlsSocket, kExportedKeyLabel, null, kExportedKeySize)
         val passwordBytes = ByteArray(pairCodeBytes.size + keyMaterial.size)
         pairCodeBytes.copyInto(passwordBytes)
         keyMaterial.copyInto(passwordBytes, pairCodeBytes.size)
@@ -293,21 +311,16 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     }
 
     override fun close() {
-        try {
-            inputStream.close()
-        } catch (e: Throwable) {
+        if (::inputStream.isInitialized) {
+            runCatching { inputStream.close() }
         }
-        try {
-            outputStream.close()
-        } catch (e: Throwable) {
+        if (::outputStream.isInitialized) {
+            runCatching { outputStream.close() }
         }
-        try {
-            socket.close()
-        } catch (e: Exception) {
-        }
+        runCatching { sslSocket?.close() }
+        runCatching { socket?.close() }
 
-        if (state != State.Ready) {
-            // The context may not have been made when the connection failed early.
+        if (::pairingContext.isInitialized) {
             runCatching { pairingContext.destroy() }
         }
     }

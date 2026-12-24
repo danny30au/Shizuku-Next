@@ -124,21 +124,28 @@ class AdbMdns(
         if (info.serviceName == serviceName) observer.onChanged("" to -1)
     }
 
+    private fun onStartDiscoveryFailed() {
+        running = false
+    }
+
     private fun onServiceResolved(resolvedService: NsdServiceInfo) {
-        val host = resolvedService.host?.hostAddress ?: return
-        if (running && NetworkInterface.getNetworkInterfaces()
-                .asSequence()
-                .any { networkInterface ->
-                    networkInterface.inetAddresses
-                        .asSequence()
-                        .any { host == it.hostAddress }
-                }
-            && isPortAvailable(host, resolvedService.port)
-        ) {
-            serviceName = resolvedService.serviceName
-            observer.onChanged(host to resolvedService.port)
+        try {
+            val host = resolvedService.host?.hostAddress ?: return
+            if (running && NetworkInterface.getNetworkInterfaces()
+                    ?.asSequence()
+                    ?.any { networkInterface ->
+                        networkInterface.inetAddresses
+                            .asSequence()
+                            .any { host == it.hostAddress }
+                    } == true
+                && isPortAvailable(host, resolvedService.port)
+            ) {
+                serviceName = resolvedService.serviceName
+                observer.onChanged(host to resolvedService.port)
+            }
+        } finally {
+            drainResolveQueue()
         }
-        drainResolveQueue()
     }
 
     private fun isPortAvailable(host: String, port: Int) = try {
@@ -157,6 +164,7 @@ class AdbMdns(
 
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStartDiscoveryFailed: $serviceType, $errorCode")
+            adbMdns.onStartDiscoveryFailed()
         }
 
         override fun onDiscoveryStopped(serviceType: String) {

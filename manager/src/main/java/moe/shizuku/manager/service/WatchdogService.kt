@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.WorkManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -52,7 +53,9 @@ import moe.shizuku.manager.utils.Diag
 class WatchdogService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    @Volatile
     private var pendingRestart = false
+    private var probeJob: Job? = null
 
     /** Set while the user owes a notification that an outage is over. */
     @Volatile
@@ -181,7 +184,8 @@ class WatchdogService : Service() {
      * request or a confirmed RUNNING state clears it).
      */
     private fun checkServerAndRestartIfDead() {
-        serviceScope.launch {
+        if (probeJob?.isActive == true) return
+        probeJob = serviceScope.launch {
             // Grace period so a sticky binder delivered right after process start
             // can flip the state to RUNNING before we probe it.
             delay(BINDER_GRACE_MS)

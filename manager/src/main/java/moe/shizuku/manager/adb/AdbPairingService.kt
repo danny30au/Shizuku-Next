@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
@@ -175,16 +176,22 @@ class AdbPairingService : Service() {
             val key = try {
                 AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
             } catch (e: Throwable) {
-                e.printStackTrace()
+                Log.w(tag, "Failed to load adb key", e)
+                withContext(Dispatchers.Main) {
+                    handleResult(false, AdbKeyException(e))
+                }
                 return@launch
             }
 
-            runCatching {
+            val result = runCatching {
                 AdbPairingClient(host, port, code, key).use { it.start() }
-            }.onFailure {
-                handleResult(false, it)
-            }.onSuccess {
-                handleResult(it, null)
+            }
+            withContext(Dispatchers.Main) {
+                result.onFailure {
+                    handleResult(false, it)
+                }.onSuccess {
+                    handleResult(it, null)
+                }
             }
         }
 

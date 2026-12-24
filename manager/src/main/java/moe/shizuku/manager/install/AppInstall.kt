@@ -9,6 +9,7 @@ import java.util.UUID
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -412,7 +413,7 @@ object AppInstall {
 
     // The screen's scope is cancelled on the way out, exactly when cleanup has to run.
     // Retry only the specific UUID we opened. Other apps share the shell workspace.
-    private val cleanup = CoroutineScope(Dispatchers.IO)
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingRemovals = MutableStateFlow(emptySet<String>())
 
     internal fun removeStaged(path: String) {

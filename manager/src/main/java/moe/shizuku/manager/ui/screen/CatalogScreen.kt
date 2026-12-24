@@ -1,6 +1,7 @@
 package moe.shizuku.manager.ui.screen
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -66,8 +67,10 @@ import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.install.AppInstall
 import moe.shizuku.manager.module.ModuleCatalog
@@ -126,6 +129,13 @@ private fun withinDays(timestamp: String, days: Int, now: Long): Boolean {
     return now - at in 0L..days * 86_400_000L
 }
 
+private val isoDateFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat =
+        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+}
+
 /** An ISO 8601 UTC stamp in milliseconds, or null when it is empty or not one. */
 private fun isoMillis(timestamp: String): Long? {
     if (timestamp.isBlank()) return null
@@ -135,10 +145,7 @@ private fun isoMillis(timestamp: String): Long? {
     val whole = timestamp.substringBefore('.').substringBefore('Z') + "Z"
 
     return runCatching {
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
-            .apply { timeZone = TimeZone.getTimeZone("UTC") }
-            .parse(whole)
-            ?.time
+        isoDateFormat.get()!!.parse(whole)?.time
     }.getOrNull()
 }
 
@@ -624,18 +631,41 @@ fun CatalogScreen(
     }
 }
 
-/** A repository's avatar, fetched once and kept for as long as the row is. */
+private val catalogAvatarCache = object : LruCache<String, ImageBitmap>(4 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: ImageBitmap): Int =
+        (value.width * value.height * 4).coerceAtLeast(1)
+}
+
+private fun decodeSampledAvatar(bytes: ByteArray, targetPx: Int): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}
+
+/** A repository's avatar, fetched once and kept in a bounded memory cache. */
 @Composable
 private fun Avatar(url: String?) {
-    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var bitmap by remember(url) { mutableStateOf(url?.let { catalogAvatarCache.get(it) }) }
 
     LaunchedEffect(url) {
-        if (url == null) return@LaunchedEffect
+        if (url == null || bitmap != null) return@LaunchedEffect
 
-        bitmap = runCatching {
-            val bytes = ModuleCatalog.download(url)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+        val decoded = withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = ModuleCatalog.download(url)
+                decodeSampledAvatar(bytes, 128)
+            }.getOrNull()
+        }
+        if (decoded != null) {
+            catalogAvatarCache.put(url, decoded)
+            bitmap = decoded
+        }
     }
 
     val image = bitmap

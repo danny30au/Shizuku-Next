@@ -192,6 +192,13 @@ v_current = (uintptr_t) v + v_size - sizeof(char *); \
         perrorf("warn: can't exec %s (%d: %s)\n", (const char *) argv[0], errno,
                 strerror(errno));
     }
+
+    if (argv != nullptr) {
+        for (size_t i = 0; argv[i] != nullptr; ++i) {
+            free(argv[i]);
+        }
+        free(argv);
+    }
 }
 
 static void start_server(const char *path, const char *main_class, const char *process_name) {
@@ -426,7 +433,10 @@ static bool open_log(const char *path, bool append) {
         append = false;
     }
 
-    s_manager_log = fopen(path, append ? "a" : "w");
+    s_manager_log = fopen(path, append ? "ae" : "we");
+    if (s_manager_log != nullptr) {
+        fcntl(fileno(s_manager_log), F_SETFD, FD_CLOEXEC);
+    }
     return s_manager_log != nullptr;
 }
 
@@ -520,7 +530,7 @@ int main(int argc, char *argv[]) {
 
     if (uid == 0) {
         char *context = nullptr;
-        if (se::getcon(&context) == 0) {
+        if (se::getcon(&context) == 0 && context != nullptr) {
             int res = 0;
 
             res |= check_selinux("u:r:untrusted_app:s0", context, "binder", "call");
@@ -529,6 +539,7 @@ int main(int argc, char *argv[]) {
             if (res != 0) {
                 perrorf("fatal: the su you are using does not allow app (u:r:untrusted_app:s0) to connect to su (%s) with binder.\n",
                         context);
+                se::freecon(context);
                 exit(EXIT_FATAL_BINDER_BLOCKED_BY_SELINUX);
             }
             se::freecon(context);

@@ -45,7 +45,7 @@ class RingerLockService : Service() {
     companion object {
         private const val TAG = AppConstants.TAG
         private const val CHANNEL_ID = "ringer_lock"
-        private const val NOTIFICATION_ID = 1453
+        private const val NOTIFICATION_ID = 1457
 
         /** Slow while there is nothing to hold: only the last unlocked mode is being kept. */
         private const val UNLOCKED_POLL_MS = 1200L

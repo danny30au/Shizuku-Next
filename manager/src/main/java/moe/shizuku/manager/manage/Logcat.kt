@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.newShellProcess
 import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
 import java.io.Writer
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -129,6 +131,8 @@ object Logcat {
     enum class StopReason { SIZE, TIME, ENDED }
 
     private val work = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Any()
+    @Volatile
     private var job: Job? = null
     private var process: Process? = null
 
@@ -138,10 +142,11 @@ object Logcat {
     internal fun nextId(): Long = ids.incrementAndGet()
 
     private val ring = ArrayDeque<Line>()
-    private var startedAt = 0L
+    private var startedNanos = 0L
     private var written = 0L
     private var crashes = 0
     private var lastPublish = 0L
+    @Volatile
     private var outFile: File? = null
 
     private val _state = MutableStateFlow(State())
@@ -157,76 +162,111 @@ object Logcat {
      * that looks like a quiet device.
      */
     fun start(context: Context, scope: Scope): Boolean {
-        if (job != null) return false
+        synchronized(lock) {
+            if (job != null) return false
 
-        val app = context.applicationContext
-        val process = newShellProcess(command(scope)) ?: return false
+            val app = context.applicationContext
+            val proc = newShellProcess(command(scope)) ?: return false
 
-        val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, DIRECTORY)
-        runCatching { dir.mkdirs() }
-        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        val file = File(dir, "$stamp-${scope.label}.log")
-        val started = System.currentTimeMillis()
+            val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, DIRECTORY)
+            runCatching { dir.mkdirs() }
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val file = File(dir, "$stamp-${scope.label}.log")
+            val started = System.currentTimeMillis()
 
-        if (!runCatching { file.writeText(header(scope, started)) }.isSuccess) {
-            runCatching { process.destroy() }
-            return false
-        }
+            if (!runCatching { file.writeText(header(scope, started)) }.isSuccess) {
+                runCatching { proc.destroy() }
+                return false
+            }
 
-        this.process = process
-        this.outFile = file
-        startedAt = started
-        written = 0
-        crashes = 0
-        lastPublish = 0
-        ring.clear()
-        _state.value = State(running = true, scopeLabel = scope.label, file = file)
+            this.process = proc
+            this.outFile = file
+            startedNanos = System.nanoTime()
+            written = 0
+            crashes = 0
+            lastPublish = 0
+            ring.clear()
+            _state.value = State(running = true, scopeLabel = scope.label, file = file)
 
-        Diag.info(TAG, "started a capture of ${scope.label}")
+            Diag.info(TAG, "started a capture of ${scope.label}")
 
-        job = work.launch {
-            var writer: Writer? = null
-            try {
-                writer = file.bufferedWriter()
-                process.inputStream.bufferedReader().forEachLine { raw ->
-                    val line = parse(raw, System.currentTimeMillis()).copy(id = nextId())
-                    append(line, writer)
-
-                    if (written >= MAX_BYTES) {
-                        stop(StopReason.SIZE)
-                    } else if (System.currentTimeMillis() - startedAt >= MAX_MILLIS) {
-                        stop(StopReason.TIME)
+            job = work.launch {
+                var writer: Writer? = null
+                val stderrDrainer = work.launch {
+                    runCatching {
+                        proc.errorStream.use { err ->
+                            val buf = ByteArray(1024)
+                            while (err.read(buf) > 0) {
+                                // Drain stderr so logcat never blocks on a full pipe.
+                            }
+                        }
                     }
                 }
-                // The stream ended on its own, which happens when the shell goes away under it.
-                if (job != null) stop(StopReason.ENDED)
-            } catch (tr: Throwable) {
-                Diag.warn(TAG, "the capture stopped reading", tr)
-                if (job != null) stop(StopReason.ENDED)
-            } finally {
-                runCatching { writer?.close() }
-            }
-        }
+                try {
+                    runCatching { proc.outputStream.close() }
+                    writer = OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8).buffered()
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        for (raw in lines) {
+                            val line = parse(raw, System.currentTimeMillis()).copy(id = nextId())
+                            val currentWritten = append(line, writer)
 
-        return true
+                            if (currentWritten >= MAX_BYTES) {
+                                stop(StopReason.SIZE)
+                                break
+                            } else if ((System.nanoTime() - startedNanos) / 1_000_000L >= MAX_MILLIS) {
+                                stop(StopReason.TIME)
+                                break
+                            }
+                        }
+                    }
+                    // The stream ended on its own, which happens when the shell goes away under it.
+                    if (job != null) stop(StopReason.ENDED)
+                } catch (tr: Throwable) {
+                    if (job != null) {
+                        Diag.warn(TAG, "the capture stopped reading", tr)
+                        stop(StopReason.ENDED)
+                    }
+                } finally {
+                    runCatching { writer?.flush() }
+                    runCatching { writer?.close() }
+                    runCatching { proc.destroy() }
+                    stderrDrainer.cancel()
+                }
+            }
+
+            return true
+        }
     }
 
     /** Ends the capture, and says why if it was not the user. */
     fun stop(reason: StopReason? = null) {
-        val stopped = job ?: return
-        job = null
+        val stopped: Job
+        val proc: Process?
+        val snapshotLines: List<Line>
+        val snapshotCrashes: Int
+        val snapshotWritten: Long
+        synchronized(lock) {
+            stopped = job ?: return
+            job = null
+            proc = process
+            process = null
+            snapshotLines = ring.toList()
+            snapshotCrashes = crashes
+            snapshotWritten = written
+        }
 
-        runCatching { process?.destroy() }
-        process = null
+        runCatching { proc?.destroy() }
 
         _state.value = _state.value.copy(
             running = false,
-            bytes = written,
+            lines = snapshotLines,
+            crashes = snapshotCrashes,
+            bytes = snapshotWritten,
             stoppedBy = reason
         )
         Diag.info(
             TAG,
-            "stopped the capture after ${written / 1024} kB" + (reason?.let { " ($it)" } ?: "")
+            "stopped the capture after ${snapshotWritten / 1024} kB" + (reason?.let { " ($it)" } ?: "")
         )
 
         // Nothing else uses the job; it ends when the process dies, which is what destroying it
@@ -281,12 +321,18 @@ object Logcat {
      * taken from the capture it is in. Falls back to the capture's own start when the line has no
      * stamp, which is the best that can be said about it.
      */
-    private fun stampOf(raw: String, fallback: Long): Long {
-        val parsed = runCatching { STAMP.parse(raw.take(18)) }.getOrNull() ?: return fallback
-        return Calendar.getInstance().apply {
-            timeInMillis = parsed.time
-            set(Calendar.YEAR, Calendar.getInstance().apply { timeInMillis = fallback }.get(Calendar.YEAR))
-        }.timeInMillis
+    private fun stampOf(
+        raw: String,
+        fallback: Long,
+        format: SimpleDateFormat,
+        calendar: Calendar,
+        fallbackYear: Int
+    ): Long {
+        if (raw.length < 18) return fallback
+        val parsed = runCatching { format.parse(raw.substring(0, 18)) }.getOrNull() ?: return fallback
+        calendar.timeInMillis = parsed.time
+        calendar.set(Calendar.YEAR, fallbackYear)
+        return calendar.timeInMillis
     }
 
     /**
@@ -334,35 +380,44 @@ object Logcat {
 
     private const val MARK = "#shizuku-logcat"
 
-    /** The shape logcat stamps a line with, without the year - which comes from the capture. */
-    private val STAMP = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
-
-    private fun append(line: Line, writer: Writer?) {
-        ring.addLast(line)
-        while (ring.size > MAX_LINES) ring.removeFirst()
-        if (line.crash) crashes++
-
+    private fun append(line: Line, writer: Writer?): Long {
         // The file gets the line as logcat wrote it, not as this app parsed it: whoever reads it
         // afterwards may have a better parser, and its own stamp carries the date, which the one
         // this app builds out of it does not.
         val text = (line.raw.ifEmpty { line.text }) + "\n"
-        written += text.length
-        runCatching {
-            writer?.write(text)
-            writer?.flush()
-        }
+        runCatching { writer?.write(text) }
 
         val now = System.currentTimeMillis()
-        if (now - lastPublish >= PUBLISH_MILLIS) publish(now)
-    }
+        var shouldPublish = false
+        val currentWritten: Long
+        val snapshotLines: List<Line>?
+        val snapshotCrashes: Int
+        synchronized(lock) {
+            ring.addLast(line)
+            while (ring.size > MAX_LINES) ring.removeFirst()
+            if (line.crash) crashes++
+            written += text.length
+            currentWritten = written
+            if (now - lastPublish >= PUBLISH_MILLIS) {
+                lastPublish = now
+                shouldPublish = true
+                snapshotLines = ring.toList()
+                snapshotCrashes = crashes
+            } else {
+                snapshotLines = null
+                snapshotCrashes = 0
+            }
+        }
 
-    private fun publish(now: Long) {
-        lastPublish = now
-        _state.value = _state.value.copy(
-            lines = ring.toList(),
-            crashes = crashes,
-            bytes = written
-        )
+        if (shouldPublish) {
+            runCatching { writer?.flush() }
+            _state.value = _state.value.copy(
+                lines = snapshotLines!!,
+                crashes = snapshotCrashes,
+                bytes = currentWritten
+            )
+        }
+        return currentWritten
     }
 
     // ---- what is on disk ---------------------------------------------------------
@@ -408,8 +463,13 @@ object Logcat {
      * ran for an hour is a hundred thousand lines and the screen can hold a few thousand.
      */
     fun read(session: Session, limit: Int = MAX_LINES): List<Line> {
-        val lines = mutableListOf<Line>()
+        val cap = limit.coerceAtLeast(1)
+        val lines = ArrayDeque<Line>(cap + 1)
         val at = session.startedAt
+        val format = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+        val calendar = Calendar.getInstance()
+        calendar.timeInMillis = at
+        val fallbackYear = calendar.get(Calendar.YEAR)
         runCatching {
             session.file.bufferedReader().use { reader ->
                 var first = true
@@ -420,11 +480,11 @@ object Logcat {
                         first = false
                         if (raw.startsWith(MARK)) return@forEachLine
                     }
-                    lines.add(parse(raw, stampOf(raw, at)).copy(id = ++id))
-                    if (lines.size > limit) lines.removeAt(0)
+                    lines.addLast(parse(raw, stampOf(raw, at, format, calendar, fallbackYear)).copy(id = ++id))
+                    if (lines.size > cap) lines.removeFirst()
                 }
             }
         }
-        return lines
+        return lines.toList()
     }
 }

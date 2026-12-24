@@ -170,6 +170,7 @@ class StarterActivity : AppBarActivity() {
     private var payloadStageReceiver: BroadcastReceiver? = null
 
     override fun onDestroy() {
+        viewModel.agentStopped = null
         payloadStageReceiver?.let { runCatching { unregisterReceiver(it) } }
         payloadStageReceiver = null
         super.onDestroy()
@@ -526,11 +527,14 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun log(line: String? = null, error: Throwable? = null) {
-        line?.let { sb.appendLine(it) }
-        error?.let { sb.appendLine().appendLine(Log.getStackTraceString(it)) }
+        val snapshot = synchronized(sb) {
+            line?.let { sb.appendLine(it) }
+            error?.let { sb.appendLine().appendLine(Log.getStackTraceString(it)) }
+            StringBuilder(sb)
+        }
 
-        if (error == null) _output.postValue(Resource.success(sb))
-        else _output.postValue(Resource.error(error, sb))
+        if (error == null) _output.postValue(Resource.success(snapshot))
+        else _output.postValue(Resource.error(error, snapshot))
     }
 
     private suspend fun startRoot() {

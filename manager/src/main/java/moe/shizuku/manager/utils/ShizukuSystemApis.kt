@@ -82,7 +82,7 @@ object ShizukuSystemApis {
                     usersAt = System.currentTimeMillis()
                 }
             }
-            return users
+            return users.toList()
         }
     }
 

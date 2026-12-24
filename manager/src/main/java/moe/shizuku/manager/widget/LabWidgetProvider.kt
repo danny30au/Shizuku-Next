@@ -11,6 +11,8 @@ import android.util.TypedValue
 import android.widget.RemoteViews
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.R
 import moe.shizuku.manager.manage.LabSwitch
@@ -70,20 +72,21 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
 
     /** Switches the feature, then draws whatever it ended up as. */
     private fun toggle(context: Context) {
+        val appContext = context.applicationContext
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        widgetScope.launch {
             try {
                 // A state that cannot be read is taken as off, so the click still turns a redacted
                 // debug setting on while the server is stopped: a click that did nothing at all
                 // was the same bug the home screen's buttons had.
-                val changed = switch.toggle(context, readState())
-                if (switch == LabSwitch.AUTOSTART) LabSwitch.notifyChanged(context, switch)
+                val changed = switch.toggle(appContext, readState())
+                if (switch == LabSwitch.AUTOSTART) LabSwitch.notifyChanged(appContext, switch)
 
                 // A read that still has no answer after the write keeps the card saying that it
                 // does not know, rather than naming a state the feature never reported.
                 val state = if (changed != null) readState() else null
-                drawNow(context, widgetIds(context), state)
-                switch.announce(context, state)
+                drawNow(appContext, widgetIds(appContext), state)
+                switch.announce(appContext, state)
             } finally {
                 pending.finish()
             }
@@ -94,10 +97,11 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
     private fun draw(context: Context, ids: IntArray) {
         if (ids.isEmpty()) return
 
+        val appContext = context.applicationContext
         val pending = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        widgetScope.launch {
             try {
-                drawNow(context, ids, readState())
+                drawNow(appContext, ids, readState())
             } finally {
                 pending.finish()
             }
@@ -112,10 +116,10 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
      * the process. Saying Unavailable during that window would be true for a second and wrong for
      * the rest of the day.
      */
-    private fun readState(): Boolean? {
+    private suspend fun readState(): Boolean? {
         repeat(3) { attempt ->
             switch.isOn()?.let { return it }
-            if (attempt < 2) Thread.sleep(500)
+            if (attempt < 2) delay(500)
         }
         return null
     }
@@ -198,6 +202,7 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
 
     companion object {
         private val autostartDrawLock = Any()
+        private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** A click, from any instance. */
         const val ACTION_TOGGLE = "moe.shizuku.manager.action.LAB_WIDGET_TOGGLE"

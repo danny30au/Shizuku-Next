@@ -26,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ktx.registerNotExportedReceiver
@@ -73,7 +74,7 @@ class AccessibilityKeepAliveService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var heartbeat: Job? = null
     private var observer: ContentObserver? = null
-    private var lastCheck = 0L
+    private val lastCheck = AtomicLong(0L)
 
     private val screenOn = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -152,8 +153,11 @@ class AccessibilityKeepAliveService : Service() {
         // A restore writes the list, which notifies the observer, which would check again. Two
         // seconds apart is enough for that second look to see the list already repaired.
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCheck < MIN_GAP_MS) return
-        lastCheck = now
+        while (true) {
+            val prev = lastCheck.get()
+            if (prev != 0L && now - prev < MIN_GAP_MS) return
+            if (lastCheck.compareAndSet(prev, now)) break
+        }
 
         if (!AccessibilityKeepAlive.isEnabled(this) ||
             AccessibilityKeepAlive.pinned(this).isEmpty()

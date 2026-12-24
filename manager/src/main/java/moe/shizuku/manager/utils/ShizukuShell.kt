@@ -1,9 +1,25 @@
 package moe.shizuku.manager.utils
 
 import android.util.Log
+import java.lang.reflect.Method
 import rikka.shizuku.Shizuku
 
 private const val TAG = "ShizukuShell"
+
+private val newProcessMethod: Method? by lazy {
+    try {
+        // Shizuku#newProcess is private, reach it through reflection once and reuse it.
+        Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java
+        ).apply { isAccessible = true }
+    } catch (e: Throwable) {
+        Log.w(TAG, "Could not resolve Shizuku#newProcess", e)
+        null
+    }
+}
 
 /**
  * Runs [cmd] as shell through Shizuku and returns its output, or null when it couldn't
@@ -16,11 +32,13 @@ fun runShellCommand(cmd: String): String? {
     val process = newShellProcess(cmd) ?: return null
 
     return try {
+        runCatching { process.outputStream.close() }
         process.inputStream.bufferedReader().use { it.readText() }.trim().ifEmpty { null }
     } catch (e: Throwable) {
         Log.w(TAG, "Shell command via Shizuku failed: $cmd", e)
         null
     } finally {
+        runCatching { process.errorStream.close() }
         runCatching { process.destroy() }
     }
 }
@@ -37,17 +55,10 @@ fun runShellCommand(cmd: String): String? {
  */
 fun newShellProcess(cmd: String): Process? {
     if (!Shizuku.pingBinder()) return null
+    val method = newProcessMethod ?: return null
 
     return try {
-        // Shizuku#newProcess is private, reach it through reflection.
-        val newProcess = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java,
-            Array<String>::class.java,
-            String::class.java
-        ).apply { isAccessible = true }
-
-        newProcess.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process
+        method.invoke(null, arrayOf("sh", "-c", cmd), null, null) as? Process
     } catch (e: Throwable) {
         Log.w(TAG, "Could not start a shell process via Shizuku: $cmd", e)
         null

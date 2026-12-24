@@ -46,12 +46,14 @@ object ActivityFavorites {
      * at is returned, so a screen that has just toggled a row does not have to read the
      * preference again to draw the result.
      */
+    @Synchronized
     fun toggle(activity: Activities.Activity): List<Saved> {
         val next = toggled(all(), activity)
         write(next)
         return next
     }
 
+    @Synchronized
     fun remove(
         packageName: String,
         name: String,

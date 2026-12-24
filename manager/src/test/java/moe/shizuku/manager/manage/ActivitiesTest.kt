@@ -129,4 +129,36 @@ class ActivitiesTest {
         assertNull(Activities.parseBackup("only-one-value"))
         assertNull(Activities.parseBackup("a\u001Fb\u001Fc"))
     }
+
+    @Test
+    fun `multi-user saved activities roundtrip with user id intact`() {
+        val workSaved = listOf(
+            ActivityFavorites.Saved("com.work.app", "com.work.app.Secret", "Secret Activity", userId = 10),
+            ActivityFavorites.Saved("com.personal.app", "com.personal.app.Main", "Personal Main", userId = 0)
+        )
+        val formatted = ActivityFavorites.format(workSaved)
+        val parsed = ActivityFavorites.parse(formatted)
+        assertEquals(workSaved, parsed)
+        assertEquals(10, parsed[0].userId)
+        assertEquals("10:com.work.app/com.work.app.Secret", parsed[0].key)
+        assertEquals("com.personal.app/com.personal.app.Main", parsed[1].key)
+    }
+
+    @Test
+    fun `legacy three-part records without user id are parsed with default user id`() {
+        val legacy = "com.legacy.app\u001Fcom.legacy.app.Old\u001FOld Title"
+        val parsed = ActivityFavorites.parse(legacy)
+        assertEquals(1, parsed.size)
+        assertEquals("com.legacy.app", parsed[0].packageName)
+        assertEquals("com.legacy.app.Old", parsed[0].name)
+        assertEquals("Old Title", parsed[0].title)
+    }
+
+    @Test
+    fun `records with empty package name or class name are rejected`() {
+        val emptyPkg = "\u001Fcom.example.Main\u001FTitle\u001F0"
+        val emptyClass = "com.example\u001F\u001FTitle\u001F0"
+        assertTrue(ActivityFavorites.parse(emptyPkg).isEmpty())
+        assertTrue(ActivityFavorites.parse(emptyClass).isEmpty())
+    }
 }

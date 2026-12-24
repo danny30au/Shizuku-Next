@@ -994,10 +994,12 @@ object Hiding {
         return resolveComponent(packageName, userId) != null
     }
 
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
     /** The activity `am start` would name for a package under [userId], or null. */
     private fun resolveComponent(packageName: String, userId: Int): String? {
         val out = runShellCommand(
-            "cmd package resolve-activity --brief --user $userId $packageName"
+            "cmd package resolve-activity --brief --user $userId ${shellQuote(packageName)}"
         ) ?: return null
         return out.lineSequence().map { it.trim() }.lastOrNull { it.contains('/') }
     }
@@ -1029,7 +1031,7 @@ object Hiding {
             // No component named: let am resolve the launcher activity itself. `-p` is the
             // package filter, and this form is the one am documents.
             "am start --user $userId -a android.intent.action.MAIN " +
-                "-c android.intent.category.LAUNCHER -p $packageName"
+                "-c android.intent.category.LAUNCHER -p ${shellQuote(packageName)}"
         }
         // `set -e` keeps the marker off a start that failed, and am prints Error on the ones
         // it answers anyway.
@@ -1135,7 +1137,7 @@ object Hiding {
         val self = ShizukuApplication.appContext.packageName
         val trampoline = "$self/${HidingLaunchActivity::class.java.name}"
         val output = runShellCommand(
-            "am start -n $trampoline --es ${HidingLaunchActivity.EXTRA_KEY} $key"
+            "am start -n $trampoline --es ${HidingLaunchActivity.EXTRA_KEY} ${shellQuote(key)}"
         )
         // No output is not a failure here: the trampoline may hide the shell's own transport
         // before `am start` has finished answering.
@@ -1574,9 +1576,9 @@ object Hiding {
         }
 
         rememberVpnClient(client)
+        val targetPkg = shellQuote(FirewallKey.packageOf(client))
         runShellCommand(
-            "am force-stop --user ${FirewallKey.userIdOf(client)} " +
-                FirewallKey.packageOf(client)
+            "am force-stop --user ${FirewallKey.userIdOf(client)} $targetPkg"
         )
         // Asked, not assumed: the tunnel is gone when the platform says there is no VPN network.
         return !vpnUp()

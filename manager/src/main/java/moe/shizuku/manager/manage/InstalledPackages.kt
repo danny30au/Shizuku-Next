@@ -142,22 +142,25 @@ object InstalledPackages {
         if (!ShizukuStateMachine.isRunning()) return null
 
         val found = mutableSetOf<String>()
+        var readAny = false
         LauncherCategories.forEach { category ->
             val command = "cmd package query-activities --brief" +
                 " -a android.intent.action.MAIN -c $category"
-            val output = runShellCommand(command) ?: return null
-
-            output.lineSequence()
-                .map { it.trim() }
-                // The component lines are the ones with a slash in them; everything else is the
-                // command's own framing - the count on the first line, the matching on the rest.
-                .filter { it.contains('/') }
-                .map { it.substringBefore('/') }
-                .filter { it.isNotEmpty() }
-                .forEach { found += it }
+            val output = runShellCommand(command)
+            if (output != null) {
+                readAny = true
+                output.lineSequence()
+                    .map { it.trim() }
+                    // The component lines are the ones with a slash in them; everything else is the
+                    // command's own framing - the count on the first line, the matching on the rest.
+                    .filter { it.contains('/') }
+                    .map { it.substringBefore('/') }
+                    .filter { it.isNotEmpty() }
+                    .forEach { found += it }
+            }
         }
 
-        return found
+        return if (readAny) found else null
     }
 
     /**

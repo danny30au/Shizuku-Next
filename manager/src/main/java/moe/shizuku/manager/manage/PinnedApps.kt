@@ -26,6 +26,7 @@ object PinnedApps {
         .toSet()
 
     /** Pins or unpins the app [key] names, returning whether it is pinned afterwards. */
+    @Synchronized
     fun toggle(key: String): Boolean {
         val pinned = all()
         val shouldPin = key !in pinned
@@ -33,6 +34,7 @@ object PinnedApps {
         return shouldPin
     }
 
+    @Synchronized
     fun clear() {
         ShizukuSettings.getPreferences().edit().remove(KEY).apply()
     }

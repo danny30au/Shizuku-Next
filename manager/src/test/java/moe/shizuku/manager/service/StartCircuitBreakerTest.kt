@@ -1,8 +1,14 @@
 package moe.shizuku.manager.service
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The arithmetic behind the watchdog giving up.
@@ -115,5 +121,70 @@ class StartCircuitBreakerTest {
 
         assertFalse(breaker.open)
         assertFalse(breaker.record(30_000))
+    }
+
+    @Test
+    fun `concurrent attempts open the breaker and report the opening exactly once`() {
+        val breaker = breaker()
+        val threads = 16
+        val startGate = CountDownLatch(1)
+        val done = CountDownLatch(threads)
+        val openedCount = AtomicInteger(0)
+        val failure = AtomicReference<Throwable?>()
+
+        for (i in 0 until threads) {
+            Thread {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    if (breaker.record(i * 1_000L)) {
+                        openedCount.incrementAndGet()
+                    }
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                } finally {
+                    done.countDown()
+                }
+            }.start()
+        }
+
+        startGate.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertNull(failure.get())
+        assertTrue(breaker.open)
+        assertEquals(1, openedCount.get())
+    }
+
+    @Test
+    fun `concurrent record and reset calls remain consistent without throwing`() {
+        val breaker = breaker()
+        val threads = 8
+        val startGate = CountDownLatch(1)
+        val done = CountDownLatch(threads)
+        val failure = AtomicReference<Throwable?>()
+
+        for (i in 0 until threads) {
+            Thread {
+                try {
+                    startGate.await(5, TimeUnit.SECONDS)
+                    for (step in 0 until 200) {
+                        if ((i + step) % 5 == 0) {
+                            breaker.reset()
+                        } else {
+                            breaker.record(step * 1_000L)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                } finally {
+                    done.countDown()
+                }
+            }.start()
+        }
+
+        startGate.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertNull(failure.get())
+        breaker.reset()
+        assertFalse(breaker.open)
     }
 }

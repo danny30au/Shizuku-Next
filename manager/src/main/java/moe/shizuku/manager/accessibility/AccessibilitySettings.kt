@@ -160,6 +160,9 @@ object AccessibilitySettings {
             runCatching { process.inputStream.close() }
             runCatching { process.errorStream.close() }
             process.waitFor() == 0
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         } catch (e: Throwable) {
             Log.w(TAG, "Accessibility list could not be written through the shell", e)
             false

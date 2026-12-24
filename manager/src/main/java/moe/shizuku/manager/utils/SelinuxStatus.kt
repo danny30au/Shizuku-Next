@@ -42,6 +42,9 @@ fun readSelinuxMode(): SelinuxMode? {
             }
             process.waitFor()
             out
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } finally {
             runCatching { process.inputStream.close() }
             runCatching { process.errorStream.close() }

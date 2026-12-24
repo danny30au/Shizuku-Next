@@ -266,6 +266,9 @@ object NetworkModeControl {
             val ok = shellApplySucceeded(exit, output)
             if (!ok) Diag.warn(TAG, "Shell command failed ($exit): $command: ${output.trim()}")
             ok
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         } catch (e: Throwable) {
             Diag.warn(TAG, "Shell command could not run: $command", e)
             false

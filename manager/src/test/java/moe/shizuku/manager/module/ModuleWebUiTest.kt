@@ -244,6 +244,29 @@ class ModuleWebUiTest {
         )
     }
 
+    @Test
+    fun `an oversized options object is refused before parsing`() {
+        val oversized = """{"padding":"${"a".repeat(8200)}"}"""
+        val refused = ModuleWebUi.optionsFrom(oversized)
+
+        assertTrue(refused is ModuleWebUi.Options.Refused)
+        assertTrue((refused as ModuleWebUi.Options.Refused).reason.contains("too large"))
+
+        // Exactly at the 8192-character boundary is still accepted.
+        val prefix = "{\"timeoutSeconds\":15,\"p\":\""
+        val suffix = "\"}"
+        val atLimit = prefix + "a".repeat(8192 - prefix.length - suffix.length) + suffix
+        assertEquals(8192, atLimit.length)
+        assertEquals(15, timeoutOf(ModuleWebUi.optionsFrom(atLimit)))
+    }
+
+    @Test
+    fun `boolean, object, and array timeoutSeconds values are refused`() {
+        assertTrue(ModuleWebUi.optionsFrom("""{"timeoutSeconds":true}""") is ModuleWebUi.Options.Refused)
+        assertTrue(ModuleWebUi.optionsFrom("""{"timeoutSeconds":[]}""") is ModuleWebUi.Options.Refused)
+        assertTrue(ModuleWebUi.optionsFrom("""{"timeoutSeconds":{}}""") is ModuleWebUi.Options.Refused)
+    }
+
     /** The timeout a parsed options object means, failing loudly when it was refused. */
     private fun timeoutOf(options: ModuleWebUi.Options): Int {
         assertTrue("expected options to be honoured, not refused", options is ModuleWebUi.Options.Supported)

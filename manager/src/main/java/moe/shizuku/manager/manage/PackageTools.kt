@@ -411,9 +411,10 @@ object PackageTools {
     private fun readOps(context: Context, packageName: String, userId: Int): List<AppOp> {
         // `cmd appops` is the modern entry point; the old `appops` binary still answers on
         // a few releases where the cmd is unavailable.
+        val quotedPkg = shellQuote(packageName)
         val modes = parseOpModes(
-            runShellCommand("cmd appops get --user $userId $packageName")
-                ?: runShellCommand("appops get --user $userId $packageName")
+            runShellCommand("cmd appops get --user $userId $quotedPkg")
+                ?: runShellCommand("appops get --user $userId $quotedPkg")
         )
 
         // The curated ones are always drawn, in the order they are written: an op the platform
@@ -485,11 +486,11 @@ object PackageTools {
     }
 
     private fun readBucket(context: Context, packageName: String, userId: Int): StandbyBucket? =
-        StandbyBucket.from(runShellCommand("am get-standby-bucket --user $userId $packageName"))
+        StandbyBucket.from(runShellCommand("am get-standby-bucket --user $userId ${shellQuote(packageName)}"))
 
     /** The mode one op is in, or the default when it has never been set. */
     private fun readOp(packageName: String, op: String, userId: Int): OpMode {
-        val output = runShellCommand("cmd appops get --user $userId $packageName $op")
+        val output = runShellCommand("cmd appops get --user $userId ${shellQuote(packageName)} ${shellQuote(op)}")
             ?: return OpMode.DEFAULT
         val line = output.lineSequence().lastOrNull { it.isNotBlank() } ?: return OpMode.DEFAULT
         val value = line.substringAfterLast(':')
@@ -562,7 +563,7 @@ object PackageTools {
     private fun installerOf(context: Context, packageName: String, userId: Int): String? {
         if (userId != UserHandleCompat.myUserId()) {
             val output = runShellCommand(
-                "pm list packages -i --user $userId $packageName"
+                "pm list packages -i --user $userId ${shellQuote(packageName)}"
             ) ?: return null
             return output.lineSequence()
                 .firstOrNull { it.contains("package:$packageName") }
@@ -629,7 +630,7 @@ object PackageTools {
         if (granted(context, packageName, permission, userId) == grant) return true
 
         val verb = if (grant) "grant" else "revoke"
-        shellOk("pm $verb --user $userId $packageName $permission")
+        shellOk("pm $verb --user $userId ${shellQuote(packageName)} ${shellQuote(permission)}")
         return granted(context, packageName, permission, userId) == grant
     }
 
@@ -647,7 +648,7 @@ object PackageTools {
         mode: OpMode,
         userId: Int = UserHandleCompat.myUserId()
     ): Boolean {
-        shellOk("cmd appops set --user $userId $packageName $op ${mode.id}")
+        shellOk("cmd appops set --user $userId ${shellQuote(packageName)} ${shellQuote(op)} ${mode.id}")
         return readOp(packageName, op, userId) == mode
     }
 
@@ -668,7 +669,7 @@ object PackageTools {
         bucket: StandbyBucket,
         userId: Int = UserHandleCompat.myUserId()
     ): Boolean {
-        shellOk("am set-standby-bucket --user $userId $packageName ${bucket.id}")
+        shellOk("am set-standby-bucket --user $userId ${shellQuote(packageName)} ${bucket.id}")
         return readBucket(context, packageName, userId) == bucket
     }
 
@@ -684,10 +685,11 @@ object PackageTools {
         // the platform would have accepted it, and a package installed only in the work profile
         // resolves there too.
         val sign = if (unrestricted) "+" else "-"
+        val arg = shellQuote("$sign$packageName")
         // The two entry points that exist across the range we support; the second is the
         // newer one and is where the first goes missing.
-        val ran = shellOk("dumpsys deviceidle whitelist $sign$packageName") ||
-            shellOk("cmd deviceidle whitelist $sign$packageName")
+        val ran = shellOk("dumpsys deviceidle whitelist $arg") ||
+            shellOk("cmd deviceidle whitelist $arg")
         return ran && isBatteryUnrestricted(context, packageName, userId) == unrestricted
     }
 
@@ -765,7 +767,7 @@ object PackageTools {
         // uid the firewall actually holds. The metered chain is not the command's either.
         if (chain == FirewallApi.CHAIN && userId == UserHandleCompat.myUserId()) {
             val answer = runShellCommand(
-                "cmd connectivity get-package-networking-enabled $packageName"
+                "cmd connectivity get-package-networking-enabled ${shellQuote(packageName)}"
             )
             when {
                 answer?.endsWith(":deny") == true -> return true
@@ -901,7 +903,7 @@ object PackageTools {
             // set through the interface behind the command when the answer is not the one asked
             // for.
             val commandWrote =
-                shellOk("cmd connectivity set-package-networking-enabled $value $packageName")
+                shellOk("cmd connectivity set-package-networking-enabled $value ${shellQuote(packageName)}")
             val commandRead = readNetworkBlocked(context, key)
             val applied = FirewallApi.writeApplied(commandWrote, blocked, commandRead)
             Diag.info(
@@ -945,7 +947,7 @@ object PackageTools {
      * apps instead of six hundred of them.
      */
     fun readOpDenied(op: String, userId: Int = UserHandleCompat.myUserId()): Set<String> =
-        parseOpDenied(runShellCommand("cmd appops query-op --user $userId $op deny"))
+        parseOpDenied(runShellCommand("cmd appops query-op --user $userId ${shellQuote(op)} deny"))
 
     /**
      * The names `cmd appops query-op` printed, and only the ones that are names.
@@ -1184,13 +1186,13 @@ object PackageTools {
         context: Context,
         packageName: String,
         userId: Int = UserHandleCompat.myUserId()
-    ): Boolean = shellOk("am force-stop --user $userId $packageName")
+    ): Boolean = shellOk("am force-stop --user $userId ${shellQuote(packageName)}")
 
     fun clearData(
         context: Context,
         packageName: String,
         userId: Int = UserHandleCompat.myUserId()
-    ): Boolean = shellOk("pm clear --user $userId $packageName")
+    ): Boolean = shellOk("pm clear --user $userId ${shellQuote(packageName)}")
 
     fun setSuspended(
         context: Context,
@@ -1199,7 +1201,7 @@ object PackageTools {
         userId: Int = UserHandleCompat.myUserId()
     ): Boolean {
         val verb = if (suspended) "suspend" else "unsuspend"
-        return shellOk("pm $verb --user $userId $packageName")
+        return shellOk("pm $verb --user $userId ${shellQuote(packageName)}")
     }
 
     /**
@@ -1213,7 +1215,7 @@ object PackageTools {
         userId: Int = UserHandleCompat.myUserId()
     ): Boolean {
         val verb = if (disabled) "disable-user" else "enable"
-        shellOk("pm $verb --user $userId $packageName")
+        shellOk("pm $verb --user $userId ${shellQuote(packageName)}")
         val now = InstalledPackages.one(context, packageName, 0, userId)
             ?.applicationInfo?.enabled ?: return false
         return now != disabled
@@ -1224,7 +1226,7 @@ object PackageTools {
         packageName: String,
         userId: Int = UserHandleCompat.myUserId()
     ): Boolean {
-        shellOk("pm uninstall --user $userId $packageName")
+        shellOk("pm uninstall --user $userId ${shellQuote(packageName)}")
         return InstalledPackages.one(context, packageName, 0, userId) == null
     }
 
@@ -1233,11 +1235,13 @@ object PackageTools {
         packageName: String,
         userId: Int = UserHandleCompat.myUserId()
     ): Boolean {
-        shellOk("pm install-existing --user $userId $packageName")
+        shellOk("pm install-existing --user $userId ${shellQuote(packageName)}")
         return InstalledPackages.one(context, packageName, 0, userId) != null
     }
 
     // ---- shell plumbing ----------------------------------------------------------
+
+    private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     /**
      * Runs [cmd] and reports its exit code.

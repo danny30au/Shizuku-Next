@@ -279,7 +279,8 @@ object RotationOverride {
         if (current == enabled) return true
 
         val verb = if (enabled) "enable" else "disable"
-        runShellCommand("am compat $verb $CHANGE $packageName")
+        val quotedPkg = "'" + packageName.replace("'", "'\\''") + "'"
+        runShellCommand("am compat $verb $CHANGE $quotedPkg")
         return isEnabled(packageName) == enabled
     }
 

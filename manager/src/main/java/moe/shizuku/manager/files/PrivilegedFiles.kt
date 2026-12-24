@@ -267,8 +267,12 @@ object PrivilegedFiles {
         // thread would be waiting for the thread that has to end the wait.
         if (Looper.myLooper() == Looper.getMainLooper()) return service
 
-        val connected = runCatching { latch.await(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
-            .getOrDefault(false)
+        val connected = try {
+            latch.await(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
         if (!connected) {
             Diag.warn(TAG, "the privileged file service did not bind in ${BIND_TIMEOUT_SECONDS}s")
             complete(latch)
@@ -318,11 +322,13 @@ object PrivilegedFiles {
         .mapNotNull { line ->
             val fields = line.split('\t', limit = 4)
             if (fields.size != 4) return@mapNotNull null
+            val kind = fields[1]
+            if (kind != "d" && kind != "f") return@mapNotNull null
             val size = fields[2].toLongOrNull() ?: return@mapNotNull null
             val modified = fields[3].toLongOrNull() ?: return@mapNotNull null
             Entry(
                 name = unescape(fields[0]),
-                directory = fields[1] == "d",
+                directory = kind == "d",
                 size = size,
                 modified = modified
             )
@@ -346,6 +352,7 @@ object PrivilegedFiles {
             when (val escaped = name[index + 1]) {
                 '\\' -> out.append('\\')
                 't' -> out.append('\t')
+                'r' -> out.append('\r')
                 'n' -> out.append('\n')
                 else -> out.append(escaped)
             }

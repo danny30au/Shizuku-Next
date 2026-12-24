@@ -207,32 +207,48 @@ object SettingsBackup {
                 out.toString(Charsets.UTF_8.name())
             } ?: return@runCatching null
 
-            val root = JSONObject(text)
-            if (root.optString(KEY_FORMAT) != FORMAT) return@runCatching null
-            if (root.optInt(KEY_VERSION, -1) != VERSION) return@runCatching null
-
-            val entries = root.getJSONObject(KEY_SETTINGS)
-            val settings = decode(entries) ?: return@runCatching null
-            // optBoolean also accepts strings. Only an explicit boolean may enable external handoff.
-            for (key in PACKAGE_HANDLER_KEYS) {
-                val value = settings[key] ?: continue
-                if (value !is Value.Bool || entries.getJSONObject(key).opt(KEY_VALUE) !is Boolean) {
-                    return@runCatching null
-                }
-            }
-            val accessibility = root.optJSONObject(KEY_ACCESSIBILITY)?.let(::decode) ?: emptyMap()
-            val bookmarks = if (root.has(KEY_BOOKMARKS)) {
-                decode(root.getJSONObject(KEY_BOOKMARKS)) ?: return@runCatching null
-            } else {
-                null
-            }
-            val exportedAt = root.optString(KEY_EXPORTED_AT, "").takeIf { it.isNotEmpty() }
-            val autostart = root.optJSONArray(KEY_AUTOSTART)?.let { array ->
-                decodePackages(array) ?: return@runCatching null
-            }
-            Backup(settings, accessibility, exportedAt, autostart, bookmarks)
+            parse(text)
         }.getOrNull()
     }
+
+    /** Parses a settings backup JSON payload, returning null if malformed or incompatible. */
+    internal fun parse(text: String): Backup? = runCatching {
+        val root = JSONObject(text)
+        if (root.optString(KEY_FORMAT) != FORMAT) return null
+        if (root.optInt(KEY_VERSION, -1) != VERSION) return null
+
+        val entries = root.getJSONObject(KEY_SETTINGS)
+        val settings = decode(entries) ?: return null
+        // Only an explicit boolean may enable external handoff.
+        for (key in PACKAGE_HANDLER_KEYS) {
+            val value = settings[key] ?: continue
+            if (value !is Value.Bool || entries.getJSONObject(key).opt(KEY_VALUE) !is Boolean) {
+                return null
+            }
+        }
+        val accessibility = if (root.has(KEY_ACCESSIBILITY) && !root.isNull(KEY_ACCESSIBILITY)) {
+            decode(root.getJSONObject(KEY_ACCESSIBILITY)) ?: return null
+        } else {
+            emptyMap()
+        }
+        val bookmarks = if (root.has(KEY_BOOKMARKS) && !root.isNull(KEY_BOOKMARKS)) {
+            decode(root.getJSONObject(KEY_BOOKMARKS)) ?: return null
+        } else {
+            null
+        }
+        val exportedAt = if (root.isNull(KEY_EXPORTED_AT)) {
+            null
+        } else {
+            (root.opt(KEY_EXPORTED_AT) as? String)?.takeIf { it.isNotEmpty() }
+        }
+        val autostart = if (root.has(KEY_AUTOSTART) && !root.isNull(KEY_AUTOSTART)) {
+            val array = root.optJSONArray(KEY_AUTOSTART) ?: return null
+            decodePackages(array) ?: return null
+        } else {
+            null
+        }
+        Backup(settings, accessibility, exportedAt, autostart, bookmarks)
+    }.getOrNull()
 
     /**
      * Replaces the current settings with [backup].
@@ -382,8 +398,8 @@ object SettingsBackup {
         if (!json.has(KEY_VALUE)) return null
 
         return when (json.optString(KEY_TYPE)) {
-            "boolean" -> Value.Bool(json.optBoolean(KEY_VALUE))
-            "string" -> Value.Text(json.optString(KEY_VALUE))
+            "boolean" -> (json.opt(KEY_VALUE) as? Boolean)?.let(Value::Bool)
+            "string" -> (json.opt(KEY_VALUE) as? String)?.let(Value::Text)
             "int" -> (json.opt(KEY_VALUE) as? Number)?.let { Value.IntValue(it.toInt()) }
             "long" -> (json.opt(KEY_VALUE) as? Number)?.let { Value.LongValue(it.toLong()) }
             "float" -> (json.opt(KEY_VALUE) as? Number)

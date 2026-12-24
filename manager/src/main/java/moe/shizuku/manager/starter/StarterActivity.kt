@@ -462,6 +462,8 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
                 log(message)
                 withContext(Dispatchers.Main) { StartStatusReporter.failed(message) }
                 false
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 log("Start system failed!", e)
                 false

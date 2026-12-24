@@ -124,14 +124,17 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
      * each one's own answer matters, because a tree that could not be finished has to say so
      * rather than report success over the part that went.
      */
-    override fun delete(path: String, recursive: Boolean): Boolean {
-        val file = File(path)
+    override fun delete(path: String, recursive: Boolean): Boolean =
+        deleteInternal(File(path), recursive, 0)
+
+    private fun deleteInternal(file: File, recursive: Boolean, depth: Int): Boolean {
+        if (depth > MAX_DELETE_DEPTH) return false
         val symlink = isSymlink(file)
         if (!file.exists() && !symlink) return false
         if (!symlink && file.isDirectory) {
             if (!recursive) return file.delete()
             file.listFiles()?.forEach { child ->
-                if (!delete(child.path, true)) return false
+                if (!deleteInternal(child, true, depth + 1)) return false
             }
         }
         return file.delete()
@@ -158,12 +161,17 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
         /** Safely below the 1 MB Android Binder transaction buffer so large outputs never crash IPC. */
         const val MAX_OUTPUT_BYTES = 512 * 1024
 
+        /** Caps recursive tree deletion against circular bind mounts or adversarial deep trees. */
+        const val MAX_DELETE_DEPTH = 64
+
         /**
-         * Backslash first, or the escapes added for tab and newline would be escaped again.
+         * Backslash first, or the escapes added for tab, carriage return and newline would be
+         * escaped again.
          */
         fun escape(name: String): String = name
             .replace("\\", "\\\\")
             .replace("\t", "\\t")
+            .replace("\r", "\\r")
             .replace("\n", "\\n")
     }
 }

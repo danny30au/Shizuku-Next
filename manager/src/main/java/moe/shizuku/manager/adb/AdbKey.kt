@@ -182,7 +182,14 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
                 // Removing it is safe: a key that could not be read is not one this run can use,
                 // and the ciphertext it would have opened is unreadable either way.
                 runCatching { keyStore.deleteEntry(ENCRYPTION_KEY_ALIAS) }
-                if (attempt < 2) Thread.sleep(100)
+                if (attempt < 2) {
+                    try {
+                        Thread.sleep(100)
+                    } catch (ie: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw ie
+                    }
+                }
             }
         }
         throw failure ?: IllegalStateException("AndroidKeyStore generated no key and gave no reason")
@@ -242,8 +249,12 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
             try {
                 val plaintext = decrypt(ciphertext, aad)
                 if (plaintext != null) {
-                    val keyFactory = KeyFactory.getInstance("RSA")
-                    privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(plaintext)) as RSAPrivateKey
+                    try {
+                        val keyFactory = KeyFactory.getInstance("RSA")
+                        privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(plaintext)) as RSAPrivateKey
+                    } finally {
+                        plaintext.fill(0)
+                    }
                 }
             } catch (e: Exception) {
                 // A key that cannot be read is not a key that does not exist, and before the first

@@ -101,8 +101,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
@@ -211,11 +213,22 @@ fun ModulesScreen(
         if (ModuleSettings.isTrusted(request.module.id)) {
             true
         } else {
-            approval?.complete(false)
             val answer = CompletableDeferred<Boolean>()
-            approval = answer
-            pendingCommand = request
-            answer.await()
+            withContext(Dispatchers.Main.immediate) {
+                approval?.complete(false)
+                approval = answer
+                pendingCommand = request
+            }
+            try {
+                answer.await()
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (approval === answer) {
+                        approval = null
+                        pendingCommand = null
+                    }
+                }
+            }
         }
     }
 
@@ -310,20 +323,22 @@ fun ModulesScreen(
 
         scope.launch {
             busy = true
-            runCatching { AdbModuleManager.install(context, uri) }
-                .onFailure { failure ->
-                    errorRes = (failure as? ModuleInstallException)
-                        ?.let { installProblem(it.problem) }
-                        ?: R.string.modules_error_install_failed
-                }
-                .onSuccess { installed ->
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.modules_installed, installed.name),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            busy = false
+            try {
+                val installed = AdbModuleManager.install(context, uri)
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.modules_installed, installed.name),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (failure: Throwable) {
+                errorRes = (failure as? ModuleInstallException)
+                    ?.let { installProblem(it.problem) }
+                    ?: R.string.modules_error_install_failed
+            } finally {
+                busy = false
+            }
             reload()
         }
     }
@@ -565,8 +580,11 @@ fun ModulesScreen(
                                 } else {
                                     scope.launch {
                                         busy = true
-                                        val started = AdbModuleManager.startService(module, approve)
-                                        busy = false
+                                        val started = try {
+                                            AdbModuleManager.startService(module, approve)
+                                        } finally {
+                                            busy = false
+                                        }
                                         if (started.exitCode == 0) {
                                             running = running + module.id
                                         } else {
@@ -580,13 +598,18 @@ fun ModulesScreen(
                             onUpdate = { manifest ->
                                 scope.launch {
                                     busy = true
-                                    runCatching {
+                                    try {
                                         AdbModuleManager.install(
                                             context,
                                             ModuleCatalog.download(manifest.zipUrl)
                                         )
-                                    }.onFailure { errorRes = R.string.modules_error_install_failed }
-                                    busy = false
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        errorRes = R.string.modules_error_install_failed
+                                    } finally {
+                                        busy = false
+                                    }
                                     reload()
                                 }
                             },
@@ -829,12 +852,17 @@ private val moduleBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+internal fun clearModuleBannerCache() {
+    moduleBannerCache.evictAll()
+}
+
 private fun decodeSampledBannerFile(path: String, targetPx: Int): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(path, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val safeTarget = targetPx.coerceAtLeast(1)
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+    while (bounds.outWidth / (sample * 2) >= safeTarget && bounds.outHeight / (sample * 2) >= safeTarget) {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }

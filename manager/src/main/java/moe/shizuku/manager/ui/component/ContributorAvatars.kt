@@ -46,7 +46,12 @@ internal object ContributorAvatars {
     private const val MAX_BYTES = 512 * 1024
 
     private val memory = object : LruCache<String, ImageBitmap>(MEMORY_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+        override fun sizeOf(key: String, value: ImageBitmap) =
+            (value.width * value.height * 4).coerceAtLeast(1)
+    }
+
+    fun clearCache() {
+        memory.evictAll()
     }
 
     private val fetches = Semaphore(MAX_PARALLEL_FETCHES)
@@ -153,11 +158,13 @@ internal object ContributorAvatars {
     private fun decode(open: () -> InputStream, targetPx: Int): ImageBitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         runCatching { open().use { BitmapFactory.decodeStream(it, null, bounds) } }
-        if (bounds.outWidth <= 0) return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         // Halve until the next halving would go under what is being drawn.
+        val safeTarget = targetPx.coerceAtLeast(1)
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
         var sample = 1
-        while (bounds.outWidth / (sample * 2) >= targetPx) sample *= 2
+        while (maxDim / (sample * 2) >= safeTarget) sample *= 2
 
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap: Bitmap = runCatching {
@@ -180,7 +187,7 @@ internal object ContributorAvatars {
 
     private fun fileFor(context: Context, url: String): File {
         val directory = File(context.cacheDir, DISK_DIR).apply { mkdirs() }
-        val bytes = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+        val bytes = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
         val hex = CharArray(bytes.size * 2)
         for (i in bytes.indices) {
             val v = bytes[i].toInt() and 0xFF

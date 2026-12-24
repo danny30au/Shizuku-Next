@@ -20,12 +20,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.module.AdbModule
 import moe.shizuku.manager.module.AdbModuleManager
 import moe.shizuku.manager.module.ModuleCommandRequest
@@ -58,20 +62,26 @@ fun ModuleWebUiScreen(
     var webView by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
 
+    val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
+
     val approve: suspend (ModuleCommandRequest) -> Boolean = { request ->
         if (ModuleSettings.isTrusted(request.module.id)) {
             true
         } else {
             val answer = CompletableDeferred<Boolean>()
-            approval?.complete(false)
-            approval = answer
-            pendingCommand = request
+            withContext(Dispatchers.Main.immediate) {
+                approval?.complete(false)
+                approval = answer
+                pendingCommand = request
+            }
             try {
                 answer.await()
             } finally {
-                if (approval === answer) {
-                    approval = null
-                    pendingCommand = null
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (approval === answer) {
+                        approval = null
+                        pendingCommand = null
+                    }
                 }
             }
         }
@@ -153,7 +163,7 @@ fun ModuleWebUiScreen(
                     }
 
                     addJavascriptInterface(
-                        ModuleJsBridge(module, onOpenSettings) { command, timeoutSeconds ->
+                        ModuleJsBridge(module, { currentOnOpenSettings() }) { command, timeoutSeconds ->
                             AdbModuleManager.runWebUiCommand(module, command, approve, timeoutSeconds)
                         },
                         "Shizuku"

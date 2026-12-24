@@ -359,6 +359,7 @@ object AdbStarter {
         }.fold(
             onSuccess = { CloseOutcome.CLOSED },
             onFailure = { throwable ->
+                if (throwable is CancellationException) throw throwable
                 Diag.warn(TAG, "closing port $port failed", throwable)
                 if (throwable is AdbKeyException) CloseOutcome.KEY_STORE else CloseOutcome.FAILED
             }
@@ -603,11 +604,14 @@ object AdbStarter {
     ): Boolean = withContext(Dispatchers.IO) {
         val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
         while (System.nanoTime() < deadlineNanos) {
+            currentCoroutineContext().ensureActive()
             try {
                 Socket().use {
                     it.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                     return@withContext true
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 delay(300)
             }

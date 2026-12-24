@@ -9,11 +9,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.TypedValue
 import android.widget.RemoteViews
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.shizuku.manager.R
 import moe.shizuku.manager.manage.LabSwitch
 import moe.shizuku.manager.manage.SwitchIcon
@@ -76,17 +78,23 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
         val pending = goAsync()
         widgetScope.launch {
             try {
-                // A state that cannot be read is taken as off, so the click still turns a redacted
-                // debug setting on while the server is stopped: a click that did nothing at all
-                // was the same bug the home screen's buttons had.
-                val changed = switch.toggle(appContext, readState())
-                if (switch == LabSwitch.AUTOSTART) LabSwitch.notifyChanged(appContext, switch)
+                withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
+                    // A state that cannot be read is taken as off, so the click still turns a redacted
+                    // debug setting on while the server is stopped: a click that did nothing at all
+                    // was the same bug the home screen's buttons had.
+                    val changed = switch.toggle(appContext, readState())
+                    if (switch == LabSwitch.AUTOSTART) LabSwitch.notifyChanged(appContext, switch)
 
-                // A read that still has no answer after the write keeps the card saying that it
-                // does not know, rather than naming a state the feature never reported.
-                val state = if (changed != null) readState() else null
-                drawNow(appContext, widgetIds(appContext), state)
-                switch.announce(appContext, state)
+                    // A read that still has no answer after the write keeps the card saying that it
+                    // does not know, rather than naming a state the feature never reported.
+                    val state = if (changed != null) readState() else null
+                    drawNow(appContext, widgetIds(appContext), state)
+                    switch.announce(appContext, state)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep the widget broadcast from crashing the process if IPC fails mid-toggle.
             } finally {
                 pending.finish()
             }
@@ -101,7 +109,13 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
         val pending = goAsync()
         widgetScope.launch {
             try {
-                drawNow(appContext, ids, readState())
+                withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
+                    drawNow(appContext, ids, readState())
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep the widget broadcast from crashing the process if IPC fails mid-draw.
             } finally {
                 pending.finish()
             }
@@ -203,6 +217,7 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
     companion object {
         private val autostartDrawLock = Any()
         private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private const val BROADCAST_TIMEOUT_MS = 8_000L
 
         /** A click, from any instance. */
         const val ACTION_TOGGLE = "moe.shizuku.manager.action.LAB_WIDGET_TOGGLE"

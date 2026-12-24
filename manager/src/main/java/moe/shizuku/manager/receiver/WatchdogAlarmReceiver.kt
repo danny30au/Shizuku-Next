@@ -166,7 +166,7 @@ class WatchdogAlarmReceiver : BroadcastReceiver() {
         fun schedule(context: Context) {
             if (!ShizukuSettings.getWatchdog()) return
             val manager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            val at = System.currentTimeMillis() + INTERVAL_MS
+            val at = SystemClock.elapsedRealtime() + INTERVAL_MS
             val pending = pendingIntent(context)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !manager.canScheduleExactAlarms()) {
@@ -176,9 +176,9 @@ class WatchdogAlarmReceiver : BroadcastReceiver() {
                     // re-arm fifteen minutes out has no need to be to the millisecond. Inexact
                     // still survives a dead process, which is the entire point; it is only the
                     // delivery time the platform gets to batch.
-                    manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                    manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
                 } else {
-                    manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pending)
+                    manager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, at, pending)
                 }
                 Diag.debug(TAG, "Watchdog backstop armed for ${INTERVAL_MS / 60_000} minutes' time")
             } catch (e: Exception) {

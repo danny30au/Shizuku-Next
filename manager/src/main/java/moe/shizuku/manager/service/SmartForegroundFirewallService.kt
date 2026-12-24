@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import java.io.IOException
@@ -91,8 +92,14 @@ class SmartForegroundFirewallService : Service() {
             NotificationManager.IMPORTANCE_LOW, showBadge = false
         )
         ServiceCompat.startForeground(
-            this, NOTIFICATION_ID, notification(Status.STARTING, FirewallMode.DEFAULT),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            this,
+            NOTIFICATION_ID,
+            notification(Status.STARTING, FirewallMode.DEFAULT),
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
         )
         Shizuku.addBinderDeadListener(binderDead)
         ContextCompat.registerReceiver(
@@ -120,6 +127,7 @@ class SmartForegroundFirewallService : Service() {
     override fun onDestroy() {
         requestedMode = FirewallMode.DEFAULT
         scope.cancel()
+        wake.close()
         Shizuku.removeBinderDeadListener(binderDead)
         runCatching { unregisterReceiver(screen) }
         mutableMode.value = FirewallMode.DEFAULT
@@ -160,7 +168,7 @@ class SmartForegroundFirewallService : Service() {
             if (status != mutableStatus.value || requestedMode != mutableMode.value) {
                 mutableStatus.value = status
                 mutableMode.value = requestedMode
-                getSystemService(NotificationManager::class.java).notify(
+                getSystemService(NotificationManager::class.java)?.notify(
                     NOTIFICATION_ID, notification(status, requestedMode)
                 )
             }

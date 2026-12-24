@@ -75,7 +75,7 @@ internal object NetworkModeBinder {
                     sig(INT, INT, STRING),
                     sig(INT)
                 ) ?: return@withPhone null
-                val args: Array<Any> = when (method.parameterCount) {
+                val args: Array<Any> = when (method.parameterTypes.size) {
                     2 -> arrayOf(subId, REASON_USER)
                     3 -> arrayOf(subId, REASON_USER, packageName)
                     else -> arrayOf(subId)
@@ -92,7 +92,7 @@ internal object NetworkModeBinder {
                 sig(INT),
                 sig(INT, STRING)
             ) ?: return@withPhone null
-            val result = if (method.parameterCount == 1) {
+            val result = if (method.parameterTypes.size == 1) {
                 method.invoke(phone, subId)
             } else {
                 method.invoke(phone, subId, packageName)
@@ -113,7 +113,7 @@ internal object NetworkModeBinder {
                 sig(INT, LONG)
             ) ?: return@withPhone false
 
-            val args: Array<Any> = when (method.parameterCount) {
+            val args: Array<Any> = when (method.parameterTypes.size) {
                 3 -> arrayOf(subId, REASON_USER, bitmask)
                 4 -> arrayOf(subId, REASON_USER, bitmask, packageName)
                 else -> arrayOf(subId, bitmask)
@@ -132,7 +132,7 @@ internal object NetworkModeBinder {
                 sig(INT, INT, STRING)
             ) ?: return@withPhone false
 
-            val args: Array<Any> = if (method.parameterCount == 2) {
+            val args: Array<Any> = if (method.parameterTypes.size == 2) {
                 arrayOf(subId, legacyMode)
             } else {
                 arrayOf(subId, legacyMode, packageName)
@@ -156,13 +156,23 @@ internal object NetworkModeBinder {
             val method = findMethod(api, "notifyCarrierNetworkChangeWithSubId", sig(INT, BOOL))
                 ?: findMethod(api, "notifyCarrierNetworkChange", sig(BOOL))
                 ?: return@runCatching
-            if (method.parameterCount == 2) {
+            if (method.parameterTypes.size == 2) {
                 method.invoke(registry, subId, true)
-                Thread.sleep(50)
+                try {
+                    Thread.sleep(50)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@runCatching
+                }
                 method.invoke(registry, subId, false)
             } else {
                 method.invoke(registry, true)
-                Thread.sleep(50)
+                try {
+                    Thread.sleep(50)
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@runCatching
+                }
                 method.invoke(registry, false)
             }
         }.onFailure { Diag.warn(TAG, "Could not nudge the telephony UI", it) }

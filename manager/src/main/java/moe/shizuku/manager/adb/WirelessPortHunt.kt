@@ -9,6 +9,7 @@ import android.database.ContentObserver
 import android.os.Build
 import android.provider.Settings
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +104,7 @@ class WirelessPortHunt(
     @Volatile
     private var closed = false
     private var mdns: AdbMdns? = null
+    @Volatile
     private var nudgeJob: Job? = null
     private var observer: ContentObserver? = null
     private var unlockReceiver: BroadcastReceiver? = null
@@ -325,8 +327,8 @@ class WirelessPortHunt(
         // notification again and leave another receiver behind.
         synchronized(lock) {
             if (unlockReceiver != null || closed) return
-            val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-            if (km.isKeyguardLocked) {
+            val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (km?.isKeyguardLocked == true) {
                 // The unlock is the answer this pause is waiting for, so it also lifts the clock.
                 awaitingAuth = true
                 onWaitingForUnlock()
@@ -343,7 +345,12 @@ class WirelessPortHunt(
                     }
                 }
                 unlockReceiver = receiver
-                appContext.registerReceiver(receiver, IntentFilter(Intent.ACTION_USER_PRESENT))
+                ContextCompat.registerReceiver(
+                    appContext,
+                    receiver,
+                    IntentFilter(Intent.ACTION_USER_PRESENT),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
             } else {
                 awaitingAuth = true
             }

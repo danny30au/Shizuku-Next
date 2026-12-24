@@ -15,6 +15,11 @@ public final class InstalledPackagesCompat {
     private static final int ANDROID_13 = 33;
     private static final String PARCELED_LIST_SLICE = "android.content.pm.ParceledListSlice";
 
+    private static volatile Class<?> sPackageManagerInterface;
+    private static volatile boolean sPackageManagerInterfaceResolved;
+    private static volatile Object sPackageManagerServiceHolder;
+    private static volatile Method sPackageManagerGetMethod;
+
     private InstalledPackagesCompat() {
     }
 
@@ -87,6 +92,9 @@ public final class InstalledPackagesCompat {
     @SuppressWarnings("unchecked")
     private static List<PackageInfo> viaHiddenService(long flags, int userId) throws ReflectiveOperationException {
         Object packageManager = getPackageManager();
+        if (packageManager == null) {
+            throw new IllegalStateException("IPackageManager service is unavailable");
+        }
         Class<?> owner = packageManagerInterface(packageManager);
         Method method;
         Object result;
@@ -118,22 +126,47 @@ public final class InstalledPackagesCompat {
      * cannot be invoked from here, where the interface's is a public one the proxy answers to.
      */
     private static Class<?> packageManagerInterface(Object packageManager) {
-        try {
-            Class<?> iface = Class.forName("android.content.pm.IPackageManager");
-            if (iface.isInstance(packageManager)) {
-                return iface;
+        if (!sPackageManagerInterfaceResolved) {
+            synchronized (InstalledPackagesCompat.class) {
+                if (!sPackageManagerInterfaceResolved) {
+                    try {
+                        sPackageManagerInterface = Class.forName("android.content.pm.IPackageManager");
+                    } catch (ClassNotFoundException ignored) {
+                    } finally {
+                        sPackageManagerInterfaceResolved = true;
+                    }
+                }
             }
-        } catch (ClassNotFoundException ignored) {
+        }
+        Class<?> iface = sPackageManagerInterface;
+        if (iface != null && iface.isInstance(packageManager)) {
+            return iface;
         }
         return packageManager.getClass();
     }
 
     private static Object getPackageManager() throws ReflectiveOperationException {
-        Class<?> servicesClass = Class.forName("rikka.hidden.compat.Services");
-        var field = servicesClass.getDeclaredField("packageManager");
-        field.setAccessible(true);
-        Object service = field.get(null);
-        return service.getClass().getMethod("get").invoke(service);
+        Object service = sPackageManagerServiceHolder;
+        Method getMethod = sPackageManagerGetMethod;
+        if (service == null || getMethod == null) {
+            synchronized (InstalledPackagesCompat.class) {
+                service = sPackageManagerServiceHolder;
+                getMethod = sPackageManagerGetMethod;
+                if (service == null || getMethod == null) {
+                    Class<?> servicesClass = Class.forName("rikka.hidden.compat.Services");
+                    var field = servicesClass.getDeclaredField("packageManager");
+                    field.setAccessible(true);
+                    service = field.get(null);
+                    if (service == null) {
+                        return null;
+                    }
+                    getMethod = service.getClass().getMethod("get");
+                    sPackageManagerServiceHolder = service;
+                    sPackageManagerGetMethod = getMethod;
+                }
+            }
+        }
+        return getMethod.invoke(service);
     }
 
     /** The package manager of the Application this process has, or null when it has none. */

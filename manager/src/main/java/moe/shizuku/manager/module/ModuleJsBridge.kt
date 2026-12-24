@@ -97,7 +97,7 @@ class ModuleJsBridge(
  * The check is a search rather than a parse on purpose: the answer to a missing option is the same
  * whatever else the object holds, and a malformed one is the page's to fix.
  */
-private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
 private val UNSUPPORTED_OPTION_PATTERNS = listOf("stdin", "cwd", "env", "envVars", "workingDirectory")
     .map { name -> name to Regex("\"\\s*$name\\s*\"") }

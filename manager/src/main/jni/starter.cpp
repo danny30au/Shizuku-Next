@@ -241,7 +241,7 @@ static void start_server(const char *path, const char *main_class, const char *p
             close(fds[0]);
             setsid();
             chdir("/");
-            int fd = open("/dev/null", O_RDWR);
+            int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
             if (fd != -1) {
                 dup2(fd, STDIN_FILENO);
                 dup2(fd, STDOUT_FILENO);

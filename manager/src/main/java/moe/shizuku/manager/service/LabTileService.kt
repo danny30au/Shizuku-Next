@@ -103,7 +103,15 @@ abstract class LabTileService(private val switch: LabSwitch) : TileService() {
 
     private fun refresh() {
         refreshJob?.cancel()
-        refreshJob = scope.launch { show(readState()) }
+        refreshJob = scope.launch {
+            try {
+                show(readState())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep the tile process alive if the server disconnects mid-refresh.
+            }
+        }
     }
 
     /** Whether the keyguard is up, which is when a secured tile may not change anything. */

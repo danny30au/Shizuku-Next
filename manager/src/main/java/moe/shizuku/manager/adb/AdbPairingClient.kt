@@ -240,10 +240,15 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         val pairCodeBytes = pairCode.toByteArray(Charsets.UTF_8)
         val keyMaterial = Conscrypt.exportKeyingMaterial(tlsSocket, kExportedKeyLabel, null, kExportedKeySize)
         val passwordBytes = ByteArray(pairCodeBytes.size + keyMaterial.size)
-        pairCodeBytes.copyInto(passwordBytes)
-        keyMaterial.copyInto(passwordBytes, pairCodeBytes.size)
-
-        val pairingContext = PairingContext.create(passwordBytes)
+        val pairingContext = try {
+            pairCodeBytes.copyInto(passwordBytes)
+            keyMaterial.copyInto(passwordBytes, pairCodeBytes.size)
+            PairingContext.create(passwordBytes)
+        } finally {
+            pairCodeBytes.fill(0)
+            keyMaterial.fill(0)
+            passwordBytes.fill(0)
+        }
         checkNotNull(pairingContext) { "Unable to create PairingContext." }
         this.pairingContext = pairingContext
     }

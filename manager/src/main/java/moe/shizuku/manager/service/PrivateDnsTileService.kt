@@ -9,6 +9,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,10 +79,16 @@ class PrivateDnsTileService : TileService() {
     private fun refresh() {
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            val state = PrivateDns.readState(applicationContext)
-            val profiles = PrivateDns.profiles()
-            withContext(Dispatchers.Main) {
-                draw(state, profiles)
+            try {
+                val state = PrivateDns.readState(applicationContext)
+                val profiles = PrivateDns.profiles()
+                withContext(Dispatchers.Main) {
+                    draw(state, profiles)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep the tile process alive if settings or Shizuku fail mid-refresh.
             }
         }
     }

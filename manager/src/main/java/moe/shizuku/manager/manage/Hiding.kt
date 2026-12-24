@@ -652,7 +652,7 @@ object Hiding {
         // still be named; releasing on that let the next pass see the launch activity in front
         // and put everything back while it was still waiting to reopen the app.
         val hold = openingHold()
-        if (hold != null && openingSeen(hold.first, hold.second, foregroundKey, foregroundResumedAt)) {
+        if (hold != null && openingSeen(hold.key, hold.wallAtMs, foregroundKey, foregroundResumedAt)) {
             releaseOpening(hold)
         }
         val opening = openingKey()
@@ -971,7 +971,7 @@ object Hiding {
             return hidden
         }
 
-        openingRef.set(key to System.currentTimeMillis())
+        openingRef.set(OpeningHold(key, System.currentTimeMillis(), System.nanoTime()))
         if (!launch(key)) {
             Diag.warn(TAG, "could not open $key with its settings hidden")
             forgetOpening()
@@ -1073,7 +1073,7 @@ object Hiding {
             if (carriesSession(signal)) return@forEach
             if (runCatching { hide(signal, userId) }.getOrDefault(false)) hidden = true
         }
-        openingRef.set(key to System.currentTimeMillis())
+        openingRef.set(OpeningHold(key, System.currentTimeMillis(), System.nanoTime()))
         return hidden
     }
 
@@ -1112,7 +1112,7 @@ object Hiding {
             return false
         }
 
-        openingRef.set(key to System.currentTimeMillis())
+        openingRef.set(OpeningHold(key, System.currentTimeMillis(), System.nanoTime()))
 
         // Remembered so the exit this stop leaves behind is not read as the user closing the app.
         // Before the call, so the time cannot be later than the exit record: a stop that took
@@ -1216,27 +1216,29 @@ object Hiding {
      * the watchdog and the starter read it: a hold is only ever let go of by comparing it with the
      * one that was read, so a newer hold written in between is never lost with it.
      */
-    private val openingRef = AtomicReference<Pair<String, Long>?>(null)
+    private class OpeningHold(val key: String, val wallAtMs: Long, val monoAtNs: Long)
+
+    private val openingRef = AtomicReference<OpeningHold?>(null)
 
     /** How long an app may take to appear before the hold lets go. */
-    private const val OPENING_GRACE_MS = 15_000L
+    private const val OPENING_GRACE_NS = 15_000_000_000L
 
     /** The live hold - the app and when it was taken - or null once it has run out. */
-    private fun openingHold(): Pair<String, Long>? {
+    private fun openingHold(): OpeningHold? {
         while (true) {
             val hold = openingRef.get() ?: return null
-            if (System.currentTimeMillis() - hold.second <= OPENING_GRACE_MS) return hold
+            if (System.nanoTime() - hold.monoAtNs <= OPENING_GRACE_NS) return hold
             // Only the hold that ran out; a newer one written meanwhile is read again.
             if (openingRef.compareAndSet(hold, null)) return null
         }
     }
 
     /** Lets go of [hold], and only of it. */
-    private fun releaseOpening(hold: Pair<String, Long>) {
+    private fun releaseOpening(hold: OpeningHold) {
         openingRef.compareAndSet(hold, null)
     }
 
-    private fun openingKey(): String? = openingHold()?.first
+    private fun openingKey(): String? = openingHold()?.key
 
     private fun openingPackage(): String? = openingKey()?.let { FirewallKey.packageOf(it) }
 

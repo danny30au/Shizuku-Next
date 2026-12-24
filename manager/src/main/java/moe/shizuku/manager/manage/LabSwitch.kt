@@ -365,7 +365,7 @@ enum class LabSwitch(
     }
 
     companion object {
-        private val mainHandler by lazy(LazyThreadSafetyMode.NONE) { Handler(Looper.getMainLooper()) }
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
         /** Sent when a switch changed, so the widget for it shows what the tile just did. */
         const val ACTION_CHANGED = "moe.shizuku.manager.action.LAB_SWITCH_CHANGED"

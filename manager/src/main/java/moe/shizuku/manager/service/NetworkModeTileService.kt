@@ -126,15 +126,21 @@ class NetworkModeTileService : TileService() {
     private fun refresh() {
         refreshJob?.cancel()
         refreshJob = scope.launch {
-            if (!awaitShizuku()) {
-                val target = NetworkModePrefs.target()
-                withContext(Dispatchers.Main) {
-                    draw(NetworkModeControl.Status(NetworkMode.UNKNOWN, emptyList(), target, false))
+            try {
+                if (!awaitShizuku()) {
+                    val target = NetworkModePrefs.target()
+                    withContext(Dispatchers.Main) {
+                        draw(NetworkModeControl.Status(NetworkMode.UNKNOWN, emptyList(), target, false))
+                    }
+                    return@launch
                 }
-                return@launch
+                val status = NetworkModeControl.readStatus(applicationContext)
+                withContext(Dispatchers.Main) { draw(status) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Diag.warn(TAG, "The network mode tile could not refresh", e)
             }
-            val status = NetworkModeControl.readStatus(applicationContext)
-            withContext(Dispatchers.Main) { draw(status) }
         }
     }
 

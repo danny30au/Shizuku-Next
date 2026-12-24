@@ -293,9 +293,10 @@ public class Android17Compat {
      */
     private static Invocation invokeFirst(Method method, Object target, Object[]... candidates) {
         Invocation outcome = new Invocation();
+        int paramCount = method.getParameterTypes().length;
 
         for (Object[] args : candidates) {
-            if (method.getParameterTypes().length != args.length) continue;
+            if (paramCount != args.length) continue;
 
             try {
                 outcome.result = method.invoke(target, args);

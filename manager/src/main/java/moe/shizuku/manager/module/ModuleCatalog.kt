@@ -224,39 +224,45 @@ object ModuleCatalog {
         val key = repo.fullName.lowercase()
         verified[key]?.let { return it }
 
-        val holds = holdsModule(repo)
+        val holds = holdsModule(repo) ?: return false
         verified[key] = holds
 
         return holds
     }
 
     /**
-     * Whether a `module.prop` at the repository's root reads as a module.
+     * Whether a `module.prop` at the repository's root reads as a module, or null when a transient
+     * network error prevented verifying it so the result is not cached as a permanent negative.
      *
      * The file the format names, read by the format's own parser: an id that could have been a
      * directory name and a name to show are the whole of what a repository has to prove to be
      * listed. The branch is the repository's own, with the two conventions tried after it, because
      * a search answer does not always carry one.
      */
-    private suspend fun holdsModule(repo: ModuleRepo): Boolean {
+    private suspend fun holdsModule(repo: ModuleRepo): Boolean? {
         val branches = (listOf(repo.defaultBranch) + listOf("main", "master"))
             .filter { it.isNotBlank() }
             .distinct()
 
+        var sawTransientFailure = false
         for (branch in branches) {
             currentCoroutineContext().ensureActive()
             val text = try {
                 get("https://raw.githubusercontent.com/${repo.fullName}/$branch/module.prop")
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: HttpStatusException) {
+                if (e.code != 404) sawTransientFailure = true
+                continue
             } catch (_: Exception) {
+                sawTransientFailure = true
                 continue
             }
 
             return ModuleProp.parse(text) != null
         }
 
-        return false
+        return if (sawTransientFailure) null else false
     }
 
     /** The newest release of [repoFullName], or null when it has never published one. */
@@ -438,6 +444,7 @@ object ModuleCatalog {
             val httpClient = if (release.fromGitHub) httpsClient else client
 
             for (candidate in appDownloadUrls(release)) {
+                currentCoroutineContext().ensureActive()
                 val response = try {
                     open(candidate, httpClient)
                 } catch (e: CancellationException) {
@@ -464,6 +471,7 @@ object ModuleCatalog {
             var failure: Exception? = null
 
             for (candidate in candidateUrls(url)) {
+                currentCoroutineContext().ensureActive()
                 try {
                     return@withContext open(candidate).use { response ->
                         response.body?.bytes()

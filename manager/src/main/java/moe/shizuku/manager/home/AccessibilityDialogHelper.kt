@@ -108,7 +108,7 @@ private fun Context.refreshAccessibilityServiceIfNeeded() {
     if (removed.isFailure) return
 
     val app = applicationContext
-    Handler(Looper.getMainLooper()).postDelayed({
+    accessibilityMainHandler.postDelayed({
         app.restoreAccessibilityService(serviceName)
     }, 400)
 }
@@ -126,7 +126,7 @@ private fun Context.restoreAccessibilityService(serviceName: String) {
     }
     Diag.warn(TAG, "Could not turn the pairing service back on", restored.exceptionOrNull())
 
-    Handler(Looper.getMainLooper()).postDelayed({
+    accessibilityMainHandler.postDelayed({
         val retried = app.writeAccessibilityService(serviceName)
         if (retried.isSuccess) {
             ShizukuSettings.setAccessibilityConfigVersion(ACCESSIBILITY_CONFIG_VERSION)
@@ -270,6 +270,8 @@ private fun Context.showNavigateDialog() {
 private const val ACCESSIBILITY_CONFIG_VERSION = 1
 
 private const val TAG = "AccessibilityPairing"
+
+private val accessibilityMainHandler by lazy { Handler(Looper.getMainLooper()) }
 
 /** The automated branch: make sure the reader is on, then open the screen it drives. */
 fun Context.startAutomaticPairing() {

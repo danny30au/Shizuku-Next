@@ -1,6 +1,7 @@
 package moe.shizuku.manager
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -15,6 +16,11 @@ import moe.shizuku.manager.receiver.WatchdogAlarmReceiver
 import moe.shizuku.manager.service.HidingWatchService
 import moe.shizuku.manager.service.RingerLockService
 import moe.shizuku.manager.service.WatchdogService
+import moe.shizuku.manager.ui.component.ContributorAvatars
+import moe.shizuku.manager.ui.component.clearAppIconCache
+import moe.shizuku.manager.ui.screen.clearCatalogAvatarCache
+import moe.shizuku.manager.ui.screen.clearModuleBannerCache
+import moe.shizuku.manager.ui.screen.clearRepoBannerCache
 import moe.shizuku.manager.utils.AppLocale
 import moe.shizuku.manager.utils.BootTimeline
 import moe.shizuku.manager.utils.Diag
@@ -155,6 +161,28 @@ class ShizukuApplication : Application() {
         appContext = applicationContext
         recordCrashes()
         init(this)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            evictUiBitmapCaches()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        evictUiBitmapCaches()
+    }
+
+    private fun evictUiBitmapCaches() {
+        clearAppIconCache()
+        ContributorAvatars.clearCache()
+        clearModuleBannerCache()
+        clearRepoBannerCache()
+        clearCatalogAvatarCache()
     }
 
 }

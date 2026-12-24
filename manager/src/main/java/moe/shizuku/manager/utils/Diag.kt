@@ -110,7 +110,12 @@ object Diag {
             f.delete()
             return
         }
-        f.writeText(entries.joinToString("\n") { it.serialise() } + "\n")
+        f.bufferedWriter().use { writer ->
+            for (entry in entries) {
+                writer.write(entry.serialise())
+                writer.newLine()
+            }
+        }
     }
 
     private fun Entry.serialise(): String = "$at$SEP$level$SEP$tag$SEP$message"
@@ -133,7 +138,7 @@ object Diag {
             "$message | ${throwable.javaClass.simpleName}: ${throwable.message}"
         }
         // One line each, because the file is one line each.
-        val clean = said.replace(SEP, ' ').replace('\n', ' ').trim()
+        val clean = said.replace(SEP, ' ').replace('\n', ' ').replace('\r', ' ').trim()
 
         Log.println(
             when (level) {
@@ -162,7 +167,7 @@ object Diag {
      * makes what has been pulled a question the cursor can answer.
      */
     fun store(at: Long, level: Char, tag: String, message: String) =
-        append(at, level, tag, message.replace(SEP, ' ').replace('\n', ' ').trim())
+        append(at, level, tag, message.replace(SEP, ' ').replace('\n', ' ').replace('\r', ' ').trim())
 
     private fun append(at: Long, level: Char, tag: String, clean: String) {
         synchronized(lock) {
@@ -251,7 +256,13 @@ object Diag {
      * reachable through the same provider if that path were exposed to it.
      */
     fun write(file: File): Boolean = runCatching {
-        file.writeText(entries().joinToString("\n", transform = ::line) + "\n")
+        val snapshot = entries()
+        file.bufferedWriter().use { writer ->
+            for (entry in snapshot) {
+                writer.write(line(entry))
+                writer.newLine()
+            }
+        }
         true
     }.getOrDefault(false)
 

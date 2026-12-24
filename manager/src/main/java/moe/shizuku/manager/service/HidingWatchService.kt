@@ -124,7 +124,7 @@ class HidingWatchService : Service() {
          * until the app was opened. The unlock and BOOT_COMPLETED call this again for that reason.
          */
         fun startIfArmed(context: Context, reason: String) {
-            if (!context.isUserUnlockedCompat() || !isArmed()) return
+            if (!context.isUserUnlockedCompat() || !isArmed() || isRunning()) return
             val app = context.applicationContext
             thread(name = "hiding-watch-start") {
                 Diag.info(TAG, "starting the hiding watch: $reason")
@@ -455,7 +455,14 @@ class HidingWatchService : Service() {
         when (change) {
             Change.FOREGROUND -> {
                 ServiceCompat.startForeground(
-                    this, channel.notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    this,
+                    channel.notificationId,
+                    notification,
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    } else {
+                        0
+                    }
                 )
                 foregroundChannel = channel
                 lastShown = state

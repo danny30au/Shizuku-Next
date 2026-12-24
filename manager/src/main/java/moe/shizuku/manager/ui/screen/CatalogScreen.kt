@@ -636,12 +636,17 @@ private val catalogAvatarCache = object : LruCache<String, ImageBitmap>(4 * 1024
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+internal fun clearCatalogAvatarCache() {
+    catalogAvatarCache.evictAll()
+}
+
 private fun decodeSampledAvatar(bytes: ByteArray, targetPx: Int): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val safeTarget = targetPx.coerceAtLeast(1)
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+    while (bounds.outWidth / (sample * 2) >= safeTarget && bounds.outHeight / (sample * 2) >= safeTarget) {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -657,10 +662,14 @@ private fun Avatar(url: String?) {
         if (url == null || bitmap != null) return@LaunchedEffect
 
         val decoded = withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val bytes = ModuleCatalog.download(url)
                 decodeSampledAvatar(bytes, 128)
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
         }
         if (decoded != null) {
             catalogAvatarCache.put(url, decoded)

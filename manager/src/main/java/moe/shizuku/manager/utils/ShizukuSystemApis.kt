@@ -56,7 +56,7 @@ object ShizukuSystemApis {
             val method = runCatching { iface.getMethod("getUsers", *oneBoolean) }.getOrNull()
                 ?: runCatching { iface.getMethod("getUsers", *threeBooleans) }.getOrNull()
                 ?: return@runCatching null
-            val args: Array<Any> = if (method.parameterCount == 1) arrayOf<Any>(true)
+            val args: Array<Any> = if (method.parameterTypes.size == 1) arrayOf<Any>(true)
                 else arrayOf<Any>(true, true, true)
             val userInfoClass = runCatching { Class.forName("android.content.pm.UserInfo") }.getOrNull()
             UserManagerReflection(

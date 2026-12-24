@@ -10,8 +10,10 @@ import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.Observer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -63,6 +65,7 @@ class AdbPairingService : Service() {
     }
 
     private var adbMdns: AdbMdns? = null
+    private var pairJob: Job? = null
 
     private val observer = Observer<Pair<String, Int>> { (host, port) ->
         Log.i(tag, "Pairing service host: $host, port: $port")
@@ -72,7 +75,7 @@ class AdbPairingService : Service() {
         // we need to put the host and port into Intent
         val notification = createInputNotification(host, port)
 
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
     }
 
     private var started = false
@@ -173,9 +176,14 @@ class AdbPairingService : Service() {
     }
 
     private fun onInput(code: String, host: String, port: Int): Notification {
-        pairScope.launch(Dispatchers.IO) {
+        if (pairJob?.isActive == true) {
+            return workingNotification
+        }
+        pairJob = pairScope.launch(Dispatchers.IO) {
             val key = try {
                 AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 Log.w(tag, "Failed to load adb key", e)
                 withContext(Dispatchers.Main) {
@@ -186,6 +194,8 @@ class AdbPairingService : Service() {
 
             val result = runCatching {
                 AdbPairingClient(host, port, code, key).use { it.start() }
+            }.onFailure {
+                if (it is CancellationException) throw it
             }
             withContext(Dispatchers.Main) {
                 result.onFailure {

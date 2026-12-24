@@ -13,6 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import rikka.shizuku.server.ServerLog;
 
@@ -50,6 +51,9 @@ public final class UsersCompat {
 
     private static volatile Object sUserManager;
     private static volatile boolean sUserManagerFailed;
+    private static volatile Method sIsUserUnlockedMethod;
+    private static volatile boolean sIsUserUnlockedResolved;
+    private static final ConcurrentHashMap<String, List<Method>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
 
     private UsersCompat() {
     }
@@ -130,21 +134,10 @@ public final class UsersCompat {
             return null;
         }
         try {
-            // The object `IUserManager$Stub.asInterface` returns is a package-private proxy, and
-            // a public method declared on one is not callable from here: reflection refuses it
-            // with an access error, which the catch below would report as "cannot tell". The
-            // interface the proxy implements is public, so the method is looked up there when
-            // the platform has it, and the proxy class remains the fallback.
-            Class<?> owner = um.getClass();
-            try {
-                Class<?> iface = Class.forName("android.os.IUserManager");
-                if (iface.isInstance(um)) {
-                    owner = iface;
-                }
-            } catch (Throwable ignored) {
-                // No such interface on this platform: nothing to prefer over the proxy class.
+            Method method = isUserUnlockedMethod(um);
+            if (method == null) {
+                return null;
             }
-            Method method = owner.getMethod("isUserUnlocked", int.class);
             Object result = method.invoke(um, userId);
             return result instanceof Boolean ? (Boolean) result : null;
         } catch (Throwable tr) {
@@ -153,15 +146,50 @@ public final class UsersCompat {
         }
     }
 
-    /** Every overload of [name], whatever its parameters: the shapes are tried, not guessed. */
-    private static List<Method> overloads(Object target, String name) {
-        List<Method> found = new ArrayList<>();
-        for (Method method : target.getClass().getMethods()) {
-            if (name.equals(method.getName())) {
-                found.add(method);
+    private static Method isUserUnlockedMethod(Object um) {
+        if (!sIsUserUnlockedResolved) {
+            synchronized (UsersCompat.class) {
+                if (!sIsUserUnlockedResolved) {
+                    try {
+                        // The object `IUserManager$Stub.asInterface` returns is a package-private proxy, and
+                        // a public method declared on one is not callable from here: reflection refuses it
+                        // with an access error, which the catch below would report as "cannot tell". The
+                        // interface the proxy implements is public, so the method is looked up there when
+                        // the platform has it, and the proxy class remains the fallback.
+                        Class<?> owner = um.getClass();
+                        try {
+                            Class<?> iface = Class.forName("android.os.IUserManager");
+                            if (iface.isInstance(um)) {
+                                owner = iface;
+                            }
+                        } catch (Throwable ignored) {
+                            // No such interface on this platform: nothing to prefer over the proxy class.
+                        }
+                        sIsUserUnlockedMethod = owner.getMethod("isUserUnlocked", int.class);
+                    } catch (Throwable tr) {
+                        Log.w(TAG, "could not resolve isUserUnlocked", tr);
+                    } finally {
+                        sIsUserUnlockedResolved = true;
+                    }
+                }
             }
         }
-        return found;
+        return sIsUserUnlockedMethod;
+    }
+
+    /** Every overload of [name], whatever its parameters: the shapes are tried, not guessed. */
+    private static List<Method> overloads(Object target, String name) {
+        Class<?> cls = target.getClass();
+        String key = cls.getName() + "#" + name;
+        return OVERLOAD_CACHE.computeIfAbsent(key, k -> {
+            List<Method> found = new ArrayList<>();
+            for (Method method : cls.getMethods()) {
+                if (name.equals(method.getName())) {
+                    found.add(method);
+                }
+            }
+            return Collections.unmodifiableList(found);
+        });
     }
 
     /**
@@ -185,9 +213,10 @@ public final class UsersCompat {
      */
     private static Invocation invokeFirst(Method method, Object target, Object[]... candidates) {
         Invocation outcome = new Invocation();
+        int paramCount = method.getParameterTypes().length;
 
         for (Object[] args : candidates) {
-            if (method.getParameterTypes().length != args.length) {
+            if (paramCount != args.length) {
                 continue;
             }
 

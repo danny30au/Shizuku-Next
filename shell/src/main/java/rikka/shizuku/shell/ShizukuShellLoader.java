@@ -26,7 +26,7 @@ public class ShizukuShellLoader {
 
     private static String[] args;
     private static String callingPackage;
-    private static Handler handler;
+    private static volatile Handler handler;
 
     /**
      * Whether a binder has been handed over already. Only ever read and written on the main
@@ -44,7 +44,12 @@ public class ShizukuShellLoader {
 
                 String sourceDir = data.readString();
                 if (binder != null) {
-                    handler.post(() -> onBinderReceived(binder, sourceDir));
+                    Handler h = handler;
+                    if (h != null) {
+                        h.post(() -> onBinderReceived(binder, sourceDir));
+                    } else {
+                        abort("Shell loader handler is not initialized");
+                    }
                 } else {
                     System.err.println("Server is not running");
                     System.err.flush();
@@ -69,10 +74,16 @@ public class ShizukuShellLoader {
 
         IBinder amBinder = ServiceManager.getService("activity");
         IActivityManager am;
+        if (amBinder == null) {
+            throw new IllegalStateException("activity service is unavailable");
+        }
         if (Build.VERSION.SDK_INT >= 26) {
             am = IActivityManager.Stub.asInterface(amBinder);
         } else {
             am = ActivityManagerNative.asInterface(amBinder);
+        }
+        if (am == null) {
+            throw new IllegalStateException("activity service interface is unavailable");
         }
 
         // broadcastIntent will fail on Android 8.x

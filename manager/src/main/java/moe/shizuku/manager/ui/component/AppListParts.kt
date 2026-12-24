@@ -526,6 +526,10 @@ private val appIconCache = object : LruCache<String, ImageBitmap>(8 * 1024 * 102
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+internal fun clearAppIconCache() {
+    appIconCache.evictAll()
+}
+
 @Composable
 fun AppIcon(pi: PackageInfo) {
     val pm = LocalContext.current.applicationContext.packageManager

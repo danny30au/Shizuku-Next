@@ -1,10 +1,10 @@
 package moe.shizuku.manager.starter
 
 import android.util.Log
-import androidx.lifecycle.asFlow
 import java.io.File
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,37 +55,43 @@ object Starter {
         // this screen closes itself three seconds after the message above, which is before
         // anyone could have looked, and a check tied to it would be cancelled with it.
         val nextJob = verifyScope.launch {
-            delay(10_000)
-            ShizukuStateMachine.update()
+            try {
+                delay(10_000)
+                ShizukuStateMachine.update()
 
-            when {
-                ShizukuStateMachine.isRunning() ->
-                    log?.invoke("\nThe service is still running.\n")
+                when {
+                    ShizukuStateMachine.isRunning() ->
+                        log?.invoke("\nThe service is still running.\n")
 
-                // A new start has begun since: the service is being replaced, not gone, and
-                // saying it went away would blame this start for what the next one is doing.
-                ShizukuStateMachine.get() == ShizukuStateMachine.State.STARTING -> Unit
+                    // A new start has begun since: the service is being replaced, not gone, and
+                    // saying it went away would blame this start for what the next one is doing.
+                    ShizukuStateMachine.get() == ShizukuStateMachine.State.STARTING -> Unit
 
-                // Stopped on purpose is not a service that went away, and the card already
-                // says so: this is the state every deliberate Stop leaves behind.
-                ShizukuSettings.getManuallyStopped() ->
-                    log?.invoke("\nThe service was stopped again.\n")
+                    // Stopped on purpose is not a service that went away, and the card already
+                    // says so: this is the state every deliberate Stop leaves behind.
+                    ShizukuSettings.getManuallyStopped() ->
+                        log?.invoke("\nThe service was stopped again.\n")
 
-                // A background start (boot, the watchdog, an app asking for the binder) has
-                // no screen to report on, and the watchdog is what acts on a service that
-                // stops by itself: saying it on the home card there would be an alarm about
-                // something nobody asked about.
-                log == null -> Log.i(
-                    AppConstants.TAG,
-                    "The service started and then went away again"
-                )
-
-                else -> {
-                    log.invoke("\nThe service started and then went away again.\n")
-                    StartStatusReporter.failed(
-                        app.getString(R.string.start_failed_binder_went_away)
+                    // A background start (boot, the watchdog, an app asking for the binder) has
+                    // no screen to report on, and the watchdog is what acts on a service that
+                    // stops by itself: saying it on the home card there would be an alarm about
+                    // something nobody asked about.
+                    log == null -> Log.i(
+                        AppConstants.TAG,
+                        "The service started and then went away again"
                     )
+
+                    else -> {
+                        log.invoke("\nThe service started and then went away again.\n")
+                        StartStatusReporter.failed(
+                            app.getString(R.string.start_failed_binder_went_away)
+                        )
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.w(AppConstants.TAG, "Post-start verification failed", e)
             }
         }
         verifyJob.getAndSet(nextJob)?.cancel()

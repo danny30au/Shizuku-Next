@@ -48,12 +48,22 @@ public class ServiceStarter {
     @SuppressWarnings("FieldCanBeLocal")
     private static IBinder shizukuBinder;
 
+    private static String shellEscapeSingleQuoted(String value) {
+        return value == null ? "" : value.replace("'", "'\\''");
+    }
+
     public static String commandForUserService(String appProcess, String managerApkPath, String managerPackageName, String token, String packageName, String classname, String processNameSuffix, int callingUid, boolean debug) {
         String processName = String.format("%s:%s", packageName, processNameSuffix);
+        String escapedProcessName = shellEscapeSingleQuoted(processName);
         return String.format(Locale.ENGLISH, USER_SERVICE_CMD_FORMAT,
-                managerApkPath, appProcess, debug ? (" " + DEBUG_ARGS) : "",
-                processName,
-                managerPackageName, token, packageName, classname, callingUid, debug ? (" " + "--debug-name=" + processName) : "");
+                shellEscapeSingleQuoted(managerApkPath), appProcess, debug ? (" " + DEBUG_ARGS) : "",
+                escapedProcessName,
+                shellEscapeSingleQuoted(managerPackageName),
+                shellEscapeSingleQuoted(token),
+                shellEscapeSingleQuoted(packageName),
+                shellEscapeSingleQuoted(classname),
+                callingUid,
+                debug ? (" --debug-name='" + escapedProcessName + "'") : "");
     }
 
     private static String managerPackageName = BuildConfig.MANAGER_APPLICATION_ID;

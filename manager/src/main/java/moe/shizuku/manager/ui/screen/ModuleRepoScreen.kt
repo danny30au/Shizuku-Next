@@ -72,6 +72,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,13 +116,18 @@ fun ModuleRepoScreen(
     var sortDialog by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var releases by remember { mutableStateOf<Map<String, Release?>>(emptyMap()) }
+    val loadingReleases = remember { mutableSetOf<String>() }
     var installing by remember { mutableStateOf<String?>(null) }
 
     suspend fun load() {
         error = null
-        runCatching { ModuleCatalog.modules() }
-            .onSuccess { repos = it }
-            .onFailure { error = it.message }
+        try {
+            repos = ModuleCatalog.modules()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            error = t.message
+        }
     }
 
     LaunchedEffect(Unit) { load() }
@@ -298,12 +304,20 @@ fun ModuleRepoScreen(
                                 installed = ModuleSettings.installedMatch(installedKeys, repo),
                                 installing = installing == repo.fullName,
                                 onLoadRelease = {
-                                    if (!releases.containsKey(repo.fullName)) {
+                                    if (!releases.containsKey(repo.fullName) && loadingReleases.add(repo.fullName)) {
                                         scope.launch {
-                                            val release = runCatching {
-                                                ModuleCatalog.latestRelease(repo.fullName)
-                                            }.getOrNull()
-                                            releases = releases + (repo.fullName to release)
+                                            try {
+                                                val release = try {
+                                                    ModuleCatalog.latestRelease(repo.fullName)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Throwable) {
+                                                    null
+                                                }
+                                                releases = releases + (repo.fullName to release)
+                                            } finally {
+                                                loadingReleases.remove(repo.fullName)
+                                            }
                                         }
                                     }
                                 },
@@ -311,19 +325,21 @@ fun ModuleRepoScreen(
                                 onInstall = { zipUrl ->
                                     installing = repo.fullName
                                     scope.launch {
-                                        runCatching {
+                                        try {
                                             AdbModuleManager.install(
                                                 context,
                                                 ModuleCatalog.download(zipUrl),
                                                 source = repo.fullName
                                             )
+                                            onInstalled()
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            Toast.makeText(context, t.message, Toast.LENGTH_LONG)
+                                                .show()
+                                        } finally {
+                                            installing = null
                                         }
-                                            .onSuccess { onInstalled() }
-                                            .onFailure {
-                                                Toast.makeText(context, it.message, Toast.LENGTH_LONG)
-                                                    .show()
-                                            }
-                                        installing = null
                                     }
                                 }
                             )
@@ -499,12 +515,17 @@ private val repoBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 
         (value.width * value.height * 4).coerceAtLeast(1)
 }
 
+internal fun clearRepoBannerCache() {
+    repoBannerCache.evictAll()
+}
+
 private fun decodeSampledBanner(bytes: ByteArray, targetPx: Int): ImageBitmap? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val safeTarget = targetPx.coerceAtLeast(1)
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+    while (bounds.outWidth / (sample * 2) >= safeTarget && bounds.outHeight / (sample * 2) >= safeTarget) {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -525,10 +546,14 @@ private fun BoxScope.RepoBanner(url: String?) {
         if (url == null || bitmap != null) return@LaunchedEffect
 
         val decoded = withContext(Dispatchers.IO) {
-            runCatching {
+            try {
                 val bytes = ModuleCatalog.download(url)
                 decodeSampledBanner(bytes, 512)
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
         }
         if (decoded != null) {
             repoBannerCache.put(url, decoded)

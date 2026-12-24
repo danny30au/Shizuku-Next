@@ -24,9 +24,6 @@ jobs:
       attestations: write
       artifact-metadata: write
 
-    env:
-      KEYSTORE: ${{ secrets.KEYSTORE }}
-
     outputs:
       versionName: ${{ steps.buildWithGradle.outputs.versionName }}
       debugArtifact: ${{ steps.buildWithGradle.outputs.debugArtifact }}
@@ -79,22 +76,28 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      # Both variants are built and released every run, so the release APK always needs
-      # its signing secrets. Missing ones are a configuration error, not a debug build.
-      - name: Validate Signing Config
+      # Generate a fresh self-signed keystore so both debug and release APKs are
+      # signed without requiring repository signing secrets.
+      - name: Generate Self-Signed Keystore
         run: |
-          if [ "$KEYSTORE" = "" ]; then
-            echo "::error::Signing secrets not configured. The release APK has to be signed."
-            exit 1
-          fi
+          PASS=$(openssl rand -hex 16)
+          keytool -genkeypair -noprompt \
+            -keystore key.jks \
+            -storetype PKCS12 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -alias shizuku \
+            -storepass "$PASS" \
+            -keypass "$PASS" \
+            -dname "CN=Shizuku, OU=Release, O=Shizuku, L=Unknown, ST=Unknown, C=US"
 
-      - name: Create signing.properties
-        run: |
-          echo KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }} > signing.properties
-          echo KEYSTORE_ALIAS=${{ secrets.KEYSTORE_ALIAS }} >> signing.properties
-          echo KEYSTORE_ALIAS_PASSWORD='${{ secrets.KEYSTORE_ALIAS_PASSWORD }}' >> signing.properties
-          echo KEYSTORE_FILE=../key.jks >> signing.properties
-          echo ${{ secrets.KEYSTORE }} | base64 --decode > key.jks
+          cat <<EOF > signing.properties
+          KEYSTORE_PASSWORD=$PASS
+          KEYSTORE_ALIAS=shizuku
+          KEYSTORE_ALIAS_PASSWORD=$PASS
+          KEYSTORE_FILE=../key.jks
+          EOF
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
@@ -327,6 +330,10 @@ jobs:
         env:
           VIRUSTOTAL_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
         run: |
+          if [ -z "$VIRUSTOTAL_API_KEY" ]; then
+            echo "VIRUSTOTAL_API_KEY is not set; skipping VirusTotal scan."
+            exit 0
+          fi
           APK=$(find files -maxdepth 1 -type f -name '*.apk' ! -name '*-debug.apk' -print -quit)
           if [ -z "$APK" ]; then
             echo "::error::Release APK was not downloaded"

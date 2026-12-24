@@ -143,7 +143,7 @@ object UpdateHelper {
     @Volatile
     private var fetchedAt = 0L
     @Volatile
-    private var fetchedMode: ShizukuSettings.UpdateMode? = null
+    private var fetchedMode: Int = -1
 
     /**
      * The outcome of one check. Keeping the failure separate from "nothing newer" is what
@@ -392,7 +392,7 @@ object UpdateHelper {
             }
         }
 
-    private fun requestLatestRelease(mode: ShizukuSettings.UpdateMode): Release {
+    private fun requestLatestRelease(mode: Int): Release {
         val request =
             Request.Builder()
                 .url(RELEASES_API_URL)

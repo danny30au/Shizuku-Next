@@ -437,9 +437,7 @@ object AppDataArchive {
         return scale
     }
 
-    private companion object {
-        private const val MAX_TREE_DEPTH = 64
-    }
+    private const val MAX_TREE_DEPTH = 64
 
     private fun entryOf(path: String): PrivilegedFiles.Entry? = runCatching {
         PrivilegedFiles.list(File(path).parent ?: "/")

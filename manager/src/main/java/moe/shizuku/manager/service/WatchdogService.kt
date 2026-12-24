@@ -17,6 +17,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.WorkManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -401,6 +402,8 @@ class WatchdogService : Service() {
                         reason = "watchdog-restart"
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Diag.warn(TAG, "Direct restart failed, falling back", e)
                 pendingRestart = true
@@ -497,8 +500,18 @@ class WatchdogService : Service() {
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
             .cancel(NOTIFICATION_ID_NOT_RUNNING)
         ShizukuStateMachine.addListener(stateListener)
-        registerReceiver(screenOnReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
-        registerReceiver(shutdownReceiver, IntentFilter(Intent.ACTION_SHUTDOWN))
+        ContextCompat.registerReceiver(
+            this,
+            screenOnReceiver,
+            IntentFilter(Intent.ACTION_USER_PRESENT),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        ContextCompat.registerReceiver(
+            this,
+            shutdownReceiver,
+            IntentFilter(Intent.ACTION_SHUTDOWN),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         startRecoveryLoop()
     }
 

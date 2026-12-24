@@ -43,6 +43,9 @@ object ModulePackage {
     /** The most a script inside a module may weigh. */
     const val MAX_SCRIPT_BYTES = 256L * 1024
 
+    /** The most `module.prop` may weigh before being read into memory. */
+    private const val MAX_PROP_BYTES = 64L * 1024
+
     /**
      * Whether [name] may be unpacked to.
      *
@@ -110,6 +113,8 @@ object ModulePackage {
         var total = 0L
         var propText: String? = null
 
+        val destRoot = dest.canonicalFile
+        val destPrefix = destRoot.path + File.separator
         val buffer = ByteArray(64 * 1024)
         ZipInputStream(zip.buffered()).use { stream ->
             while (true) {
@@ -123,17 +128,28 @@ object ModulePackage {
                     throw ModuleInstallException(ModuleInstallProblem.TOO_MANY_ENTRIES)
                 }
 
+                val target = File(destRoot, entry.name)
+                val canonicalTarget = target.canonicalPath
+                if (canonicalTarget != destRoot.path && !canonicalTarget.startsWith(destPrefix)) {
+                    throw ModuleInstallException(ModuleInstallProblem.UNSAFE_PATH)
+                }
+
                 if (entry.isDirectory) {
-                    File(dest, entry.name).mkdirs()
+                    target.mkdirs()
                     continue
                 }
 
-                val target = File(dest, entry.name)
                 target.parentFile?.mkdirs()
 
                 // Read it in, counting as we go: the declared size in the entry header is the
                 // archive's claim about itself, and this is the one that cannot be lied about.
-                val limit = if (isScript(entry.name)) MAX_SCRIPT_BYTES else Long.MAX_VALUE
+                val isScriptEntry = isScript(entry.name)
+                val isPropEntry = entry.name == ModuleProp.FILE_NAME
+                val limit = when {
+                    isScriptEntry -> MAX_SCRIPT_BYTES
+                    isPropEntry -> MAX_PROP_BYTES
+                    else -> Long.MAX_VALUE
+                }
                 var written = 0L
                 target.outputStream().use { output ->
                     while (true) {
@@ -144,7 +160,12 @@ object ModulePackage {
                         total += read
 
                         if (written > limit) {
-                            throw ModuleInstallException(ModuleInstallProblem.SCRIPT_TOO_LARGE)
+                            val problem = if (isScriptEntry) {
+                                ModuleInstallProblem.SCRIPT_TOO_LARGE
+                            } else {
+                                ModuleInstallProblem.TOO_LARGE
+                            }
+                            throw ModuleInstallException(problem)
                         }
                         if (total > MAX_TOTAL_BYTES) {
                             throw ModuleInstallException(ModuleInstallProblem.TOO_LARGE)
@@ -154,7 +175,7 @@ object ModulePackage {
                     }
                 }
 
-                if (entry.name == ModuleProp.FILE_NAME) {
+                if (isPropEntry) {
                     propText = target.readText()
                 }
             }

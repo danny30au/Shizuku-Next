@@ -4,8 +4,11 @@ import android.util.Log
 import androidx.lifecycle.asFlow
 import java.io.File
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -30,6 +33,9 @@ object Starter {
 
     val serviceStartedMessage = "Service started, this window will be automatically closed in 3 seconds"
 
+    private val verifyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val verifyJob = AtomicReference<Job?>(null)
+
     suspend fun waitForBinder(log: ((String) -> Unit)? = null) {
         try {
             log?.invoke("\nWaiting for service. This may take up to 1 minute...")
@@ -48,7 +54,7 @@ object Starter {
         // successful, and nothing works a moment later. Checked from its own scope because
         // this screen closes itself three seconds after the message above, which is before
         // anyone could have looked, and a check tied to it would be cancelled with it.
-        CoroutineScope(Dispatchers.IO).launch {
+        val nextJob = verifyScope.launch {
             delay(10_000)
             ShizukuStateMachine.update()
 
@@ -82,6 +88,7 @@ object Starter {
                 }
             }
         }
+        verifyJob.getAndSet(nextJob)?.cancel()
     }
 
 }

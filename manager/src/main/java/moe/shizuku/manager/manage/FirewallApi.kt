@@ -2,6 +2,8 @@ package moe.shizuku.manager.manage
 
 import android.os.Build
 import android.os.IBinder
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
 import moe.shizuku.manager.utils.Diag
 import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
@@ -76,6 +78,18 @@ object FirewallApi {
     internal fun writeApplied(wrote: Boolean, requested: Boolean, observed: Boolean?): Boolean =
         wrote && (observed == null || observed == requested)
 
+    private val asInterfaceMethod: Method by lazy {
+        Class.forName("android.net.IConnectivityManager\$Stub")
+            .getMethod("asInterface", IBinder::class.java)
+    }
+
+    private val methodCache = ConcurrentHashMap<String, Method>()
+
+    private fun cachedMethod(service: Any, name: String, vararg paramTypes: Class<*>?): Method =
+        methodCache[name] ?: service.javaClass.getMethod(name, *paramTypes).also {
+            methodCache[name] = it
+        }
+
     /**
      * Whether the chain is on, or null when the platform cannot be asked.
      *
@@ -83,8 +97,7 @@ object FirewallApi {
      * interface that answers leaves the app unable to say, and saying so is better than guessing.
      */
     fun chainEnabled(): Boolean? = withService { service ->
-        service.javaClass
-            .getMethod("getFirewallChainEnabled", Int::class.javaPrimitiveType)
+        cachedMethod(service, "getFirewallChainEnabled", Int::class.javaPrimitiveType)
             .invoke(service, CHAIN) as Boolean
     }
 
@@ -98,25 +111,23 @@ object FirewallApi {
      * and the switch sprang back. Reaching the end of the block is the answer.
      */
     fun setChainEnabled(enabled: Boolean): Boolean = withService { service ->
-        service.javaClass
-            .getMethod(
-                "setFirewallChainEnabled",
-                Int::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType
-            )
-            .invoke(service, CHAIN, enabled)
+        cachedMethod(
+            service,
+            "setFirewallChainEnabled",
+            Int::class.javaPrimitiveType,
+            Boolean::class.javaPrimitiveType
+        ).invoke(service, CHAIN, enabled)
         true
     } == true
 
     /** The rule set for [uid] on [chain], or null when the platform cannot be asked. */
     fun blockedRule(uid: Int, chain: Int = CHAIN): Int? = withService { service ->
-        service.javaClass
-            .getMethod(
-                "getUidFirewallRule",
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType
-            )
-            .invoke(service, chain, uid) as Int
+        cachedMethod(
+            service,
+            "getUidFirewallRule",
+            Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType
+        ).invoke(service, chain, uid) as Int
     }
 
     /**
@@ -128,22 +139,20 @@ object FirewallApi {
      */
     fun setBlocked(uid: Int, blocked: Boolean, chain: Int = CHAIN): Boolean = withService { service ->
         if (chain == CHAIN_METERED && Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            service.javaClass
-                .getMethod(
-                    "updateMeteredNetworkDenyList",
-                    Int::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType
-                )
-                .invoke(service, uid, blocked)
+            cachedMethod(
+                service,
+                "updateMeteredNetworkDenyList",
+                Int::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType
+            ).invoke(service, uid, blocked)
         } else {
-            service.javaClass
-                .getMethod(
-                    "setUidFirewallRule",
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType
-                )
-                .invoke(service, chain, uid, ruleFor(blocked))
+            cachedMethod(
+                service,
+                "setUidFirewallRule",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType
+            ).invoke(service, chain, uid, ruleFor(blocked))
         }
         true
     } == true
@@ -160,9 +169,7 @@ object FirewallApi {
             val binder: IBinder = SystemServiceHelper.getSystemService("connectivity")
                 ?: return null
 
-            Class.forName("android.net.IConnectivityManager\$Stub")
-                .getMethod("asInterface", IBinder::class.java)
-                .invoke(null, ShizukuBinderWrapper(binder))
+            asInterfaceMethod.invoke(null, ShizukuBinderWrapper(binder))
         }
             .onFailure { Diag.warn(TAG, "the connectivity interface could not be reached", it) }
             .getOrNull() ?: return null

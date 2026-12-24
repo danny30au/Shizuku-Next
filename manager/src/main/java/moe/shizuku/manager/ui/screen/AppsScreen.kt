@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -249,6 +248,7 @@ fun AppsScreen(
         }
         permanentGrantedKeys = granted
         launcherless = withoutLauncher
+        derivedFor = running to version
     }
 
     // A temporary grant lives in the server's attached process, not in the saved flags. Its app
@@ -359,10 +359,20 @@ fun AppsScreen(
      * being created. Revoking needs no proof: it only takes access away.
      */
     fun updateGrant(pi: PackageInfo, grant: Boolean) {
+        val uid = pi.applicationInfo?.uid ?: return
+        val key = pi.rowKey()
         if (!grant) {
-            val result = runCatching { AuthorizationManager.revoke(pi.packageName, pi.applicationInfo!!.uid) }
-            if (result.exceptionOrNull() is SecurityException) permissionLimited = true
-            version++
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { AuthorizationManager.revoke(pi.packageName, uid) }
+                }
+                if (result.exceptionOrNull() is SecurityException) {
+                    permissionLimited = true
+                } else if (result.isSuccess) {
+                    permanentGrantedKeys = permanentGrantedKeys - key
+                }
+                version++
+            }
             return
         }
 
@@ -370,9 +380,13 @@ fun AppsScreen(
         scope.launch {
             if (!GrantAuthenticator.authenticate(host)) return@launch
             val result = withContext(Dispatchers.IO) {
-                runCatching { AuthorizationManager.grant(pi.packageName, pi.applicationInfo!!.uid) }
+                runCatching { AuthorizationManager.grant(pi.packageName, uid) }
             }
-            if (result.exceptionOrNull() is SecurityException) permissionLimited = true
+            if (result.exceptionOrNull() is SecurityException) {
+                permissionLimited = true
+            } else if (result.isSuccess) {
+                permanentGrantedKeys = permanentGrantedKeys + key
+            }
             version++
         }
     }
@@ -392,9 +406,10 @@ fun AppsScreen(
             val limited = withContext(Dispatchers.IO) {
                 var limited = false
                 for (pi in apps) {
+                    val uid = pi.applicationInfo?.uid ?: continue
                     val result = runCatching {
-                        if (grant) AuthorizationManager.grant(pi.packageName, pi.applicationInfo!!.uid)
-                        else AuthorizationManager.revoke(pi.packageName, pi.applicationInfo!!.uid)
+                        if (grant) AuthorizationManager.grant(pi.packageName, uid)
+                        else AuthorizationManager.revoke(pi.packageName, uid)
                     }
                     if (result.exceptionOrNull() is SecurityException) limited = true
                 }
@@ -420,9 +435,10 @@ fun AppsScreen(
                 // Back the other way, over the same apps.
                 withContext(Dispatchers.IO) {
                     for (pi in apps) {
+                        val uid = pi.applicationInfo?.uid ?: continue
                         runCatching {
-                            if (grant) AuthorizationManager.revoke(pi.packageName, pi.applicationInfo!!.uid)
-                            else AuthorizationManager.grant(pi.packageName, pi.applicationInfo!!.uid)
+                            if (grant) AuthorizationManager.revoke(pi.packageName, uid)
+                            else AuthorizationManager.grant(pi.packageName, uid)
                         }
                     }
                 }
@@ -837,17 +853,19 @@ fun AppsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(shown, key = { it.rowKey() }) { pi ->
-                val uid = pi.applicationInfo!!.uid
+                val uid = pi.applicationInfo?.uid ?: -1
                 val rowKey = pi.rowKey()
-                val permanentGranted = remember(rowKey, version, refreshKey) {
-                    runCatching { AuthorizationManager.granted(pi.packageName, uid) }.getOrDefault(false)
-                }
+                val permanentGranted = rowKey in permanentGrantedKeys
                 val oneTime = rowKey in oneTimeKeys
                 // The switch is on while either kind of access is held, so turning it off
                 // revokes the temporary grant as well as the permanent one.
                 val granted = permanentGranted || oneTime
                 val isSelected = rowKey in selected
-                val processes = clientProcessesByUid[uid].orEmpty().filter { it.allowed }
+                val processes = if (uid >= 0) {
+                    clientProcessesByUid[uid].orEmpty().filter { it.allowed }
+                } else {
+                    emptyList()
+                }
 
                 SegmentedCard(
                     // A selected row tints its card, so a multi-select pass reads at a
@@ -875,8 +893,10 @@ fun AppsScreen(
                             leadingContent = { AppIcon(pi) },
                             headlineContent = {
                                 Text(
-                                    runCatching { pi.applicationInfo!!.loadLabel(pm).toString() }
-                                        .getOrDefault(pi.packageName)
+                                    runCatching { pi.applicationInfo?.loadLabel(pm)?.toString() }
+                                        .getOrNull()
+                                        ?.takeIf { it.isNotEmpty() }
+                                        ?: pi.packageName
                                 )
                             },
                             // The name has the whole first line now, so a long one no longer wraps to

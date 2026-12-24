@@ -66,23 +66,34 @@ public class ShizukuUserServiceManager extends UserServiceManager {
                     LOGGER.v("remove record %s because package %s has been removed", record.token, packageName);
                     record.removeSelf();
                 } else {
-                    LOGGER.v("update apk listener for record %s since package %s is upgrading", record.token, packageName);
-                    ApkChangedObservers.stop(this);
-                    ApkChangedObservers.start(newSourceDir, this);
+                    synchronized (apkChangedListeners) {
+                        if (apkChangedListeners.get(record) != this) {
+                            ApkChangedObservers.stop(this);
+                            return;
+                        }
+                        LOGGER.v("update apk listener for record %s since package %s is upgrading", record.token, packageName);
+                        ApkChangedObservers.stop(this);
+                        ApkChangedObservers.start(newSourceDir, this);
+                    }
                 }
             }
         };
 
-        ApkChangedObservers.start(packageInfo.applicationInfo.sourceDir, listener);
-        apkChangedListeners.put(record, listener);
+        synchronized (apkChangedListeners) {
+            apkChangedListeners.put(record, listener);
+            ApkChangedObservers.start(packageInfo.applicationInfo.sourceDir, listener);
+        }
     }
 
     @Override
     public void onUserServiceRecordRemoved(UserServiceRecord record) {
         super.onUserServiceRecordRemoved(record);
-        ApkChangedListener listener = apkChangedListeners.remove(record);
-        if (listener != null) {
-            ApkChangedObservers.stop(listener);
+        ApkChangedListener listener;
+        synchronized (apkChangedListeners) {
+            listener = apkChangedListeners.remove(record);
+            if (listener != null) {
+                ApkChangedObservers.stop(listener);
+            }
         }
     }
 }

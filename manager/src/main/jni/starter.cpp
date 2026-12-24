@@ -115,14 +115,27 @@ static void run_server(const char *dex_path, const char *main_class, const char 
     char buf_##v[PATH_MAX]; \
     size_t v_size = 0; \
     uintptr_t v_current = 0;
-#define ARG_PUSH(v, arg) v_size += sizeof(char *); \
-if (v == nullptr) { \
-    v = (char **) malloc(v_size); \
-} else { \
-    v = (char **) realloc(v, v_size);\
-} \
-v_current = (uintptr_t) v + v_size - sizeof(char *); \
-*((char **) v_current) = arg ? strdup(arg) : nullptr;
+#define ARG_PUSH(v, arg) do { \
+    size_t next_size = v_size + sizeof(char *); \
+    char **next_v = (char **) realloc(v, next_size); \
+    if (next_v == nullptr) { \
+        perrorf("fatal: out of memory\n"); \
+        exit(EXIT_FATAL_APP_PROCESS); \
+    } \
+    v = next_v; \
+    v_size = next_size; \
+    v_current = (uintptr_t) v + v_size - sizeof(char *); \
+    if (arg) { \
+        char *dup = strdup(arg); \
+        if (dup == nullptr) { \
+            perrorf("fatal: out of memory\n"); \
+            exit(EXIT_FATAL_APP_PROCESS); \
+        } \
+        *((char **) v_current) = dup; \
+    } else { \
+        *((char **) v_current) = nullptr; \
+    } \
+} while (0);
 
 #define ARG_END(v) ARG_PUSH(v, nullptr)
 
@@ -165,7 +178,14 @@ v_current = (uintptr_t) v + v_size - sizeof(char *); \
 #endif
 
     char lib_path[PATH_MAX]{0};
-    snprintf(lib_path, PATH_MAX, "%s/lib/%s", dirname(dex_path), ABI);
+    const char *last_slash = strrchr(dex_path, '/');
+    if (last_slash == nullptr) {
+        snprintf(lib_path, PATH_MAX, "./lib/%s", ABI);
+    } else if (last_slash == dex_path) {
+        snprintf(lib_path, PATH_MAX, "/lib/%s", ABI);
+    } else {
+        snprintf(lib_path, PATH_MAX, "%.*s/lib/%s", (int) (last_slash - dex_path), dex_path, ABI);
+    }
     clear_preload();
 
     ARG(argv)
@@ -211,6 +231,8 @@ static void start_server(const char *path, const char *main_class, const char *p
     pid_t pid = fork();
     switch (pid) {
         case -1: {
+            close(fds[0]);
+            close(fds[1]);
             perrorf("fatal: can't fork\n");
             exit(EXIT_FATAL_FORK);
         }
@@ -228,7 +250,10 @@ static void start_server(const char *path, const char *main_class, const char *p
             }
             
             char ready = 1;
-            write(fds[1], &ready, 1);
+            ssize_t wr;
+            do {
+                wr = write(fds[1], &ready, 1);
+            } while (wr < 0 && errno == EINTR);
             close(fds[1]);
 
             // Run to completion on success, because the server replaces this process image;
@@ -243,7 +268,10 @@ static void start_server(const char *path, const char *main_class, const char *p
         default: {
             close(fds[1]);
             char ready;
-            read(fds[0], &ready, 1);
+            ssize_t rd;
+            do {
+                rd = read(fds[0], &ready, 1);
+            } while (rd < 0 && errno == EINTR);
             close(fds[0]);
 
             info("info: shizuku_server pid is %d\n", pid);
@@ -259,7 +287,9 @@ static void start_server(const char *path, const char *main_class, const char *p
             pid_t ended = 0;
             int watched = 0;
             for (; watched < SERVER_WATCH_ATTEMPTS; watched++) {
-                ended = waitpid(pid, &status, WNOHANG);
+                do {
+                    ended = waitpid(pid, &status, WNOHANG);
+                } while (ended < 0 && errno == EINTR);
                 if (ended == pid) break;
                 usleep(SERVER_WATCH_INTERVAL_US);
             }

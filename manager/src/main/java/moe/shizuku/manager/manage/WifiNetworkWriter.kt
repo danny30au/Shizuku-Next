@@ -5,6 +5,7 @@ import android.net.wifi.WifiConfiguration
 import android.os.Build
 import android.os.Bundle
 import androidx.annotation.RequiresApi
+import java.lang.reflect.Field
 import moe.shizuku.manager.utils.Diag
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
@@ -168,6 +169,16 @@ internal object WifiNetworkWriter {
         }
     }
 
+    private val allowAutojoinField: Field? by lazy {
+        runCatching {
+            WifiConfiguration::class.java.getDeclaredField("allowAutojoin").apply {
+                isAccessible = true
+            }
+        }.onFailure {
+            Diag.warn(TAG, "could not locate allowAutojoin field on WifiConfiguration", it)
+        }.getOrNull()
+    }
+
     /**
      * The export's no-auto-join flag, on the release where the field is not public yet.
      *
@@ -177,9 +188,8 @@ internal object WifiNetworkWriter {
     private fun autojoinOff(config: WifiConfiguration) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
 
+        val field = allowAutojoinField ?: return
         runCatching {
-            val field = WifiConfiguration::class.java.getDeclaredField("allowAutojoin")
-            field.isAccessible = true
             field.setBoolean(config, false)
         }.onFailure {
             Diag.warn(TAG, "could not turn autojoin off for ${config.SSID}", it)
@@ -188,7 +198,10 @@ internal object WifiNetworkWriter {
 
     @RequiresApi(Build.VERSION_CODES.P)
     private fun service(): Any {
-        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("wifi"))
+        val rawBinder = requireNotNull(SystemServiceHelper.getSystemService("wifi")) {
+            "the wifi service has no binder"
+        }
+        val binder = ShizukuBinderWrapper(rawBinder)
         val stub = Class.forName(IWIFI_MANAGER_STUB)
         return requireNotNull(HiddenApiBypass.invoke(stub, null, "asInterface", binder)) {
             "the wifi service has no binder"

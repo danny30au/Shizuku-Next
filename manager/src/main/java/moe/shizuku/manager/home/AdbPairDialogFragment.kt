@@ -60,8 +60,10 @@ class AdbPairDialogFragment : DialogFragment() {
         return dialog
     }
 
+    private var observingPort = false
+
     private fun onDialogShow(dialog: AlertDialog) {
-        binding.pairingCode.editText!!.doAfterTextChanged {
+        binding.pairingCode.editText?.doAfterTextChanged {
             binding.pairingCode.error = null
         }
 
@@ -73,27 +75,26 @@ class AdbPairDialogFragment : DialogFragment() {
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val context = it.context
-            val port = try {
-                binding.port.editText!!.text.toString().toInt()
-            } catch (e: Exception) {
-                -1
-            }
+            val port = binding.port.editText?.text?.toString()?.trim()?.toIntOrNull() ?: -1
             if (port > 65535 || port < 1) {
                 binding.port.error = context.getString(R.string.dialog_adb_invalid_port)
                 return@setOnClickListener
             }
 
-            val password = binding.pairingCode.editText!!.text.toString()
+            val password = binding.pairingCode.editText?.text?.toString().orEmpty()
 
             viewModel.run(port, password)
         }
 
         // Discovery normally fills this in. When it finds nothing, the port shown in the
         // system pairing dialog can be typed instead, so the field stays usable either way.
-        viewModel.port.observe(this) { port ->
-            val field = binding.port.editText!!
-            if (port > 0 && field.text.isNullOrEmpty()) {
-                field.setText(port.toString())
+        if (!observingPort) {
+            observingPort = true
+            viewModel.port.observe(this) { port ->
+                val field = binding.port.editText ?: return@observe
+                if (port > 0 && field.text.isNullOrEmpty()) {
+                    field.setText(port.toString())
+                }
             }
         }
     }

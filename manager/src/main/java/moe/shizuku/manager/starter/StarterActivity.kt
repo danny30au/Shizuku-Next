@@ -21,6 +21,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeoutException
@@ -93,11 +94,14 @@ class StarterActivity : AppBarActivity() {
         val binding = StarterActivityBinding.inflate(layoutInflater, rootView, true)
 
         viewModel.output.observe(this) {
-            val output = it.data!!.trim()
+            val output = it.data?.toString()?.trim().orEmpty()
             if (output.endsWith(Starter.serviceStartedMessage)) {
-                window?.decorView?.postDelayed({
-                    if (!isFinishing) finish()
-                }, 3000)
+                val runnable = Runnable {
+                    if (!isFinishing && !isDestroyed) finish()
+                }
+                finishRunnable?.let { prev -> window?.decorView?.removeCallbacks(prev) }
+                finishRunnable = runnable
+                window?.decorView?.postDelayed(runnable, 3000)
             } else if (it.status == Status.ERROR) {
                 var message = 0
                 when (it.error) {
@@ -168,8 +172,11 @@ class StarterActivity : AppBarActivity() {
 
     /** The payload's report arrives only while a system start is waiting. */
     private var payloadStageReceiver: BroadcastReceiver? = null
+    private var finishRunnable: Runnable? = null
 
     override fun onDestroy() {
+        finishRunnable?.let { window?.decorView?.removeCallbacks(it) }
+        finishRunnable = null
         viewModel.agentStopped = null
         payloadStageReceiver?.let { runCatching { unregisterReceiver(it) } }
         payloadStageReceiver = null
@@ -242,9 +249,22 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
      * there is none the caller says where it looked rather than nothing happening.
      */
     private fun starterLog(): Pair<File, String>? {
+        val maxTailBytes = 64 * 1024L
         for (file in starterLogFiles()) {
             val text = runCatching {
-                if (file.exists()) file.readText().trim() else null
+                if (!file.isFile) return@runCatching null
+                val len = file.length()
+                if (len <= 0L) return@runCatching null
+                if (len <= maxTailBytes) {
+                    file.readText().trim()
+                } else {
+                    RandomAccessFile(file, "r").use { raf ->
+                        raf.seek(len - maxTailBytes)
+                        val bytes = ByteArray(maxTailBytes.toInt())
+                        raf.readFully(bytes)
+                        String(bytes, Charsets.UTF_8).trim()
+                    }
+                }
             }.getOrNull()
             if (text.isNullOrEmpty()) continue
 
@@ -558,6 +578,7 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
                         override fun onAddElement(s: String?) { s?.let { log(it) } }
                     })
                     .submit {
+                        if (!cont.isActive) return@submit
                         if (it.isSuccess) {
                             cont.resume(Unit)
                         } else {

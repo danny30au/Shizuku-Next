@@ -23,7 +23,8 @@ namespace se {
         int errno_hold;
         ssize_t ret;
 
-        size = sysconf(_SC_PAGE_SIZE);
+        long page_size = sysconf(_SC_PAGE_SIZE);
+        size = page_size > 0 ? (size_t) page_size : 4096;
         buf = (char *) malloc(size);
         if (!buf) {
             ret = -1;
@@ -59,23 +60,32 @@ namespace se {
     }
 
     static int __setcon(const char *ctx) {
+        if (!ctx) {
+            errno = EINVAL;
+            return -1;
+        }
         int fd = open("/proc/self/attr/current", O_WRONLY | O_CLOEXEC);
         if (fd < 0)
-            return fd;
+            return -1;
         size_t len = strlen(ctx) + 1;
-        ssize_t rc = write(fd, ctx, len);
+        ssize_t rc;
+        do {
+            rc = write(fd, ctx, len);
+        } while (rc < 0 && errno == EINTR);
+        int errno_hold = errno;
         close(fd);
-        return rc != len;
+        errno = errno_hold;
+        return rc == (ssize_t) len ? 0 : -1;
     }
 
     static int __setfilecon(const char *path, const char *ctx) {
-        int rc = syscall(__NR_setxattr, path, "security.selinux"/*XATTR_NAME_SELINUX*/, ctx,
-                         strlen(ctx) + 1, 0);
-        if (rc) {
-            errno = -rc;
+        if (!path || !ctx) {
+            errno = EINVAL;
             return -1;
         }
-        return 0;
+        long rc = syscall(__NR_setxattr, path, "security.selinux"/*XATTR_NAME_SELINUX*/, ctx,
+                          strlen(ctx) + 1, 0);
+        return rc == 0 ? 0 : -1;
     }
 
     static int __selinux_check_access(const char *scon, const char *tcon,

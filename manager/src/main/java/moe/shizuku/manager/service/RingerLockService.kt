@@ -88,6 +88,7 @@ class RingerLockService : Service() {
     private var watching: Job? = null
 
     /** The mode the notification currently describes, so it is not posted on every pass. */
+    @Volatile
     private var shownMode = RingerLock.NO_MODE
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -100,7 +101,7 @@ class RingerLockService : Service() {
         // Posted before the first pass: a foreground service without its notification is one the
         // platform is free to kill.
         val notification = notification(RingerLock.NO_MODE)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
                 notification,

@@ -1,5 +1,6 @@
 package moe.shizuku.manager.utils
 
+import android.os.SystemClock
 import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -104,9 +105,9 @@ object UpdateHelper {
                 val match = VERSION_REGEX.find(tag) ?: return null
                 val (major, minor, patch, commit) = match.destructured
                 return Version(
-                    major.toInt(),
-                    minor.toInt(),
-                    patch.toInt(),
+                    major.toIntOrNull() ?: return null,
+                    minor.toIntOrNull() ?: return null,
+                    patch.toIntOrNull() ?: return null,
                     commit.toIntOrNull() ?: 0
                 )
             }
@@ -218,6 +219,8 @@ object UpdateHelper {
             val latest = fetchLatestRelease()
             if (current == null || latest.version <= current) CheckResult.UpToDate
             else CheckResult.Available(latest)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: UpdateCheckException) {
             CheckResult.Failed(e.message ?: appContext.getString(R.string.update_check_failed))
         } catch (e: Exception) {
@@ -372,8 +375,9 @@ object UpdateHelper {
         withContext(Dispatchers.IO) {
             val mode = ShizukuSettings.getUpdateMode()
             val cached = latestRelease
+            val now = SystemClock.elapsedRealtime()
             if (useCache && cached != null && fetchedMode == mode &&
-                System.currentTimeMillis() - fetchedAt < CACHE_TTL_MS
+                now - fetchedAt < CACHE_TTL_MS
             ) {
                 return@withContext cached
             }
@@ -382,7 +386,7 @@ object UpdateHelper {
                 requestLatestRelease(mode).also {
                     latestRelease = it
                     fetchedMode = mode
-                    fetchedAt = System.currentTimeMillis()
+                    fetchedAt = SystemClock.elapsedRealtime()
                 }
             } catch (e: UpdateCheckException) {
                 throw e

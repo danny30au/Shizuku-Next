@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
@@ -44,7 +45,7 @@ class WatchdogAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         // Doze batches alarms and a restart can redeliver one, so two firings close together are
         // one event; acting twice would start the service twice for no reason and re-arm twice.
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         synchronized(FIRED_LOCK) {
             if (now - lastFiredAt < DEBOUNCE_MS) {
                 Diag.debug(TAG, "Re-arm fired again within ${DEBOUNCE_MS / 1000}s, ignored")
@@ -143,7 +144,7 @@ class WatchdogAlarmReceiver : BroadcastReceiver() {
         private val FIRED_LOCK = Any()
 
         @Volatile
-        private var lastFiredAt = 0L
+        private var lastFiredAt = -DEBOUNCE_MS
 
         private fun pendingIntent(context: Context): PendingIntent =
             PendingIntent.getBroadcast(

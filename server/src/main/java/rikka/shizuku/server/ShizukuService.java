@@ -270,7 +270,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
      * old APK goes before the package manager has finished recording the new one.
      */
     private void watchManagerApk(String sourceDir) {
-        if (!startManagerApkWatch(sourceDir)) {
+        if (sourceDir == null || !startManagerApkWatch(sourceDir)) {
             retryManagerApkWatch();
             return;
         }
@@ -643,7 +643,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     @Override
     public int getFlagsForUid(int uid, int mask) {
         if (!isManagerAppId(Binder.getCallingUid())) {
-            LOGGER.w("updateFlagsForUid is allowed to be called only from the manager");
+            LOGGER.w("getFlagsForUid is allowed to be called only from the manager");
             return 0;
         }
         return getFlagsForUidInternal(uid, mask, true);

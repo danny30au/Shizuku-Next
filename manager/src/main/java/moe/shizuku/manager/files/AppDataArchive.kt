@@ -220,7 +220,9 @@ object AppDataArchive {
         var targets: MutableList<Target>? = null
 
         try {
-            stage(context, uri, staging)
+            if (!stage(context, uri, staging, cancelled)) {
+                return@withContext Outcome.Cancelled
+            }
             if (cancelled()) return@withContext Outcome.Cancelled
 
             val manifest = readManifest(staging)
@@ -314,13 +316,18 @@ object AppDataArchive {
         }
     }
 
-    private fun stage(context: Context, uri: Uri, target: String) {
+    private fun stage(
+        context: Context,
+        uri: Uri,
+        target: String,
+        cancelled: () -> Boolean
+    ): Boolean {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("could not open the chosen file")
-        input.use { source ->
+        return input.use { source ->
             PrivilegedFiles.openWrite(target).use { descriptor ->
                 ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { sink ->
-                    source.copyTo(sink, CHUNK)
+                    pump(source, sink, cancelled) != null
                 }
             }
         }
@@ -334,6 +341,9 @@ object AppDataArchive {
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         val name = entry.name
+                        if (name.contains('\u0000') || name.split('/', '\\').any { it == ".." }) {
+                            return null
+                        }
                         if (name == MANIFEST) {
                             if (manifest != null) return null
                             val text = readLimited(zip) ?: return null

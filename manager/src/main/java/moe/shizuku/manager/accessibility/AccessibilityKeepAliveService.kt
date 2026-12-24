@@ -91,15 +91,16 @@ class AccessibilityKeepAliveService : Service() {
         channel()
         startAsForeground()
 
-        observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val contentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 schedule(500L)
             }
         }
+        observer = contentObserver
         contentResolver.registerContentObserver(
             Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
             false,
-            observer!!
+            contentObserver
         )
 
         registerNotExportedReceiver(
@@ -132,7 +133,7 @@ class AccessibilityKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
-        observer?.let { contentResolver.unregisterContentObserver(it) }
+        observer?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         observer = null
         runCatching { unregisterReceiver(screenOn) }
         heartbeat?.cancel()

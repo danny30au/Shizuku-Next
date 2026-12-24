@@ -10,6 +10,8 @@ import android.content.IntentSender
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.reandroid.apk.ApkModule
 import com.reandroid.archive.FileInputSource
@@ -24,6 +26,7 @@ import moe.shizuku.manager.utils.stubApkModule
 import moe.shizuku.manager.utils.ApkSigner
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val TAG = "ApkUtils"
 
@@ -285,6 +288,9 @@ fun Context.uninstallPackage(
     submitPackageRequest(cb) { installer.uninstall(pkgName, it) }
 }
 
+private const val INSTALLER_RECEIVER_TIMEOUT_MS = 10 * 60 * 1000L
+private val installerMainHandler by lazy { Handler(Looper.getMainLooper()) }
+
 private fun submitPackageRequest(
     callback: ((Boolean, String?) -> Unit)?,
     submit: (IntentSender) -> Unit
@@ -292,7 +298,17 @@ private fun submitPackageRequest(
     // Updates can overlap a manual install or removal. A request code separates PendingIntents
     // but the broadcast filter only sees the action, so each request needs its own action too.
     val action = "${app.packageName}.INSTALLER_RESULT.${UUID.randomUUID()}"
-    val receiver = object : BroadcastReceiver() {
+    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+    val result = PendingIntent.getBroadcast(appContext, 0, Intent(action).setPackage(app.packageName), flags)
+    val finished = AtomicBoolean(false)
+    lateinit var receiver: BroadcastReceiver
+    val cleanupTimeout = Runnable {
+        if (finished.compareAndSet(false, true)) {
+            runCatching { appContext.unregisterReceiver(receiver) }
+            runCatching { result.cancel() }
+        }
+    }
+    receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
             val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
@@ -307,20 +323,24 @@ private fun submitPackageRequest(
                     }
                 }
             }
+            if (!finished.compareAndSet(false, true)) return
+            installerMainHandler.removeCallbacks(cleanupTimeout)
             runCatching { appContext.unregisterReceiver(this) }
+            runCatching { result.cancel() }
             callback?.invoke(status == PackageInstaller.STATUS_SUCCESS, msg)
         }
     }
-    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-    val result = PendingIntent.getBroadcast(appContext, 0, Intent(action).setPackage(app.packageName), flags)
     try {
         appContext.registerNotExportedReceiver(
             receiver,
             IntentFilter(action),
             broadcastPermission = "moe.shizuku.manager.permission.MANAGER",
         )
+        installerMainHandler.postDelayed(cleanupTimeout, INSTALLER_RECEIVER_TIMEOUT_MS)
         submit(result.intentSender)
     } catch (e: Exception) {
+        finished.set(true)
+        installerMainHandler.removeCallbacks(cleanupTimeout)
         result.cancel()
         runCatching { appContext.unregisterReceiver(receiver) }
         throw e

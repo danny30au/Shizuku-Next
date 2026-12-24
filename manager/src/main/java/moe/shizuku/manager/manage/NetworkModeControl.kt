@@ -3,6 +3,7 @@ package moe.shizuku.manager.manage
 import android.content.ComponentName
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.telephony.SubscriptionManager
@@ -84,7 +85,7 @@ object NetworkModeControl {
         sims: List<SimInfo>
     ): NetworkMode {
         val pending = optimistic ?: return actual
-        if (pending.expiresAt <= System.currentTimeMillis()) {
+        if (pending.expiresAt <= SystemClock.elapsedRealtime()) {
             optimistic = null
             return actual
         }
@@ -157,7 +158,7 @@ object NetworkModeControl {
                 mode = mode,
                 target = target,
                 subIds = sims.map { it.subId },
-                expiresAt = System.currentTimeMillis() + OPTIMISTIC_TTL_MS
+                expiresAt = SystemClock.elapsedRealtime() + OPTIMISTIC_TTL_MS
             )
             updateTile(context)
         }
@@ -192,7 +193,10 @@ object NetworkModeControl {
 
     /** Resolves the target SIMs: the active data SIM for Auto, a slot, or both slots. */
     fun resolveSims(target: TargetSim): List<SimInfo> = when (target) {
-        TargetSim.BOTH -> listOfNotNull(resolveSlot(0), resolveSlot(1))
+        TargetSim.BOTH -> {
+            val dump = readSimDump()
+            listOfNotNull(resolveSlot(0, dump), resolveSlot(1, dump))
+        }
         TargetSim.SIM_1 -> listOfNotNull(resolveSlot(0))
         TargetSim.SIM_2 -> listOfNotNull(resolveSlot(1))
         TargetSim.AUTO -> listOfNotNull(resolveAuto())
@@ -231,8 +235,8 @@ object NetworkModeControl {
         return SimInfo(subId, if (isValidSlot(slot)) slot else INVALID_SLOT)
     }
 
-    private fun resolveSlot(slot: Int): SimInfo? {
-        val entry = readSimDump().firstOrNull { it.slotIndex == slot } ?: return null
+    private fun resolveSlot(slot: Int, dump: List<SimEntry> = readSimDump()): SimInfo? {
+        val entry = dump.firstOrNull { it.slotIndex == slot } ?: return null
         return SimInfo(entry.subId, slot)
     }
 
@@ -243,6 +247,7 @@ object NetworkModeControl {
     private fun runShellForSuccess(command: String): Boolean {
         val process = newShellProcess(command) ?: return false
         return try {
+            runCatching { process.outputStream.close() }
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val exit = process.waitFor()
             val ok = shellApplySucceeded(exit, output)
@@ -252,6 +257,7 @@ object NetworkModeControl {
             Diag.warn(TAG, "Shell command could not run: $command", e)
             false
         } finally {
+            runCatching { process.errorStream.close() }
             runCatching { process.destroy() }
         }
     }

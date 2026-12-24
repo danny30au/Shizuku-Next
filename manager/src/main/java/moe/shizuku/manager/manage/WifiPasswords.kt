@@ -122,7 +122,10 @@ object WifiPasswords {
      */
     @RequiresApi(Build.VERSION_CODES.P)
     private fun service(): Any {
-        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("wifi"))
+        val rawBinder = requireNotNull(SystemServiceHelper.getSystemService("wifi")) {
+            "the wifi service has no binder"
+        }
+        val binder = ShizukuBinderWrapper(rawBinder)
         val stub = Class.forName(IWIFI_MANAGER_STUB)
         return requireNotNull(HiddenApiBypass.invoke(stub, null, "asInterface", binder)) {
             "the wifi service has no binder"

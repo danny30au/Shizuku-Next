@@ -3,6 +3,9 @@ package moe.shizuku.manager.utils
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.RemoteException
+import android.os.SystemClock
+import java.lang.reflect.Field
+import java.lang.reflect.Method
 import rikka.hidden.compat.PackageManagerApis
 import rikka.hidden.compat.PermissionManagerApis
 import rikka.hidden.compat.UserManagerApis
@@ -32,6 +35,41 @@ object ShizukuSystemApis {
         return readUsersFromShell()
     }
 
+    private data class UserManagerReflection(
+        val userManagerBinderField: Field,
+        val binderGetMethod: Method,
+        val getUsersMethod: Method,
+        val getUsersArgs: Array<Any>,
+        val userIdField: Field?,
+        val userNameField: Field?
+    )
+
+    private val userManagerReflection: UserManagerReflection? by lazy {
+        runCatching {
+            val services = Class.forName("rikka.hidden.compat.Services")
+            val binderField = services.getDeclaredField("userManager").apply { isAccessible = true }
+            val binder = binderField.get(null) ?: return@runCatching null
+            val binderGetMethod = binder.javaClass.getMethod("get")
+            val iface = Class.forName("android.os.IUserManager")
+            val oneBoolean = arrayOf(Boolean::class.java)
+            val threeBooleans = Array(3) { Boolean::class.java }
+            val method = runCatching { iface.getMethod("getUsers", *oneBoolean) }.getOrNull()
+                ?: runCatching { iface.getMethod("getUsers", *threeBooleans) }.getOrNull()
+                ?: return@runCatching null
+            val args: Array<Any> = if (method.parameterCount == 1) arrayOf<Any>(true)
+                else arrayOf<Any>(true, true, true)
+            val userInfoClass = runCatching { Class.forName("android.content.pm.UserInfo") }.getOrNull()
+            UserManagerReflection(
+                userManagerBinderField = binderField,
+                binderGetMethod = binderGetMethod,
+                getUsersMethod = method,
+                getUsersArgs = args,
+                userIdField = runCatching { userInfoClass?.getField("id") }.getOrNull(),
+                userNameField = runCatching { userInfoClass?.getField("name") }.getOrNull()
+            )
+        }.getOrNull()
+    }
+
     /**
      * Every Android user, read as the shell.
      *
@@ -42,24 +80,17 @@ object ShizukuSystemApis {
      */
     private fun readUsersFromShell(): List<UserInfoCompat>? {
         if (!ShizukuStateMachine.isRunning()) return null
+        val ref = userManagerReflection ?: return null
         return runCatching {
-            val services = Class.forName("rikka.hidden.compat.Services")
-            val binder = services.getDeclaredField("userManager").apply { isAccessible = true }
-                .get(null) ?: return null
-            val manager = binder.javaClass.getMethod("get").invoke(binder) ?: return null
-            val iface = Class.forName("android.os.IUserManager")
-            val oneBoolean = arrayOf(Boolean::class.java)
-            val threeBooleans = Array(3) { Boolean::class.java }
-            val method = runCatching { iface.getMethod("getUsers", *oneBoolean) }.getOrNull()
-                ?: runCatching { iface.getMethod("getUsers", *threeBooleans) }.getOrNull()
-                ?: return null
-            val args: Array<Any> = if (method.parameterCount == 1) arrayOf<Any>(true)
-                else arrayOf<Any>(true, true, true)
-            val list = method.invoke(manager, *args) as? List<*> ?: return null
+            val binder = ref.userManagerBinderField.get(null) ?: return null
+            val manager = ref.binderGetMethod.invoke(binder) ?: return null
+            val list = ref.getUsersMethod.invoke(manager, *ref.getUsersArgs) as? List<*> ?: return null
             list.filterNotNull().map { user ->
+                val idField = ref.userIdField ?: user.javaClass.getField("id")
+                val nameField = ref.userNameField ?: user.javaClass.getField("name")
                 UserInfoCompat(
-                    user.javaClass.getField("id").getInt(user),
-                    user.javaClass.getField("name").get(user) as? String ?: ""
+                    idField.getInt(user),
+                    nameField.get(user) as? String ?: ""
                 )
             }
         }.getOrNull()
@@ -67,19 +98,20 @@ object ShizukuSystemApis {
 
     fun getUsers(useCache: Boolean = true): List<UserInfoCompat> {
         synchronized(users) {
-            val stale = System.currentTimeMillis() - usersAt > USERS_TTL_MS
+            val now = SystemClock.elapsedRealtime()
+            val stale = now - usersAt > USERS_TTL_MS
             if (!useCache || users.isEmpty() || stale) {
                 val fresh = readUsers()
                 if (fresh != null) {
                     users.clear()
                     users.addAll(fresh)
-                    usersAt = System.currentTimeMillis()
+                    usersAt = SystemClock.elapsedRealtime()
                 } else if (users.isEmpty()) {
                     // Nothing cached and no shell: the current user is the only safe answer.
                     // A failed refresh with a cache is not allowed to replace it, or a work
                     // profile that was just created would vanish from every list.
                     users.add(UserInfoCompat(UserHandleCompat.myUserId(), "Owner"))
-                    usersAt = System.currentTimeMillis()
+                    usersAt = SystemClock.elapsedRealtime()
                 }
             }
             return users.toList()

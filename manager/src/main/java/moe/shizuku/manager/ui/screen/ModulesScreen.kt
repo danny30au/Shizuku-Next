@@ -211,6 +211,7 @@ fun ModulesScreen(
         if (ModuleSettings.isTrusted(request.module.id)) {
             true
         } else {
+            approval?.complete(false)
             val answer = CompletableDeferred<Boolean>()
             approval = answer
             pendingCommand = request
@@ -223,9 +224,11 @@ fun ModulesScreen(
     // Their update check, asked once per module that points at a manifest: nothing polls, and a
     // module that has no update to offer costs one file read.
     LaunchedEffect(modules) {
-        updates = modules.mapNotNull { module ->
-            AdbModuleManager.checkUpdate(module)?.let { module.id to it }
-        }.toMap()
+        updates = withContext(Dispatchers.IO) {
+            modules.mapNotNull { module ->
+                AdbModuleManager.checkUpdate(module)?.let { module.id to it }
+            }.toMap()
+        }
     }
 
     /** What the list shows, which is all of them until something is typed. */

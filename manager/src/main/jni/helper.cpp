@@ -39,7 +39,9 @@ static int registerNativeMethods(JNIEnv *env, const char *className,
     if (clazz == nullptr)
         return JNI_FALSE;
 
-    if (env->RegisterNatives(clazz, gMethods, numMethods) < 0)
+    jint res = env->RegisterNatives(clazz, gMethods, numMethods);
+    env->DeleteLocalRef(clazz);
+    if (res < 0)
         return JNI_FALSE;
 
     return JNI_TRUE;

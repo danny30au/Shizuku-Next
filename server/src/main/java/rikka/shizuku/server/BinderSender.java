@@ -33,7 +33,7 @@ public class BinderSender {
     private static final String PERMISSION_MANAGER = "moe.shizuku.manager.permission.MANAGER";
     private static final String PERMISSION = "moe.shizuku.manager.permission.API_V23";
 
-    private static ShizukuService sShizukuService;
+    private static volatile ShizukuService sShizukuService;
 
     private static class ProcessObserver extends ProcessObserverAdapter {
 
@@ -82,7 +82,7 @@ public class BinderSender {
 
         @Override
         public void onUidActive(int uid) throws RemoteException {
-            LOGGER.d("onUidCachedChanged: uid=%d", uid);
+            LOGGER.d("onUidActive: uid=%d", uid);
 
             uidStarts(uid);
         }
@@ -132,6 +132,10 @@ public class BinderSender {
     }
 
     private static void sendBinder(int uid, int pid) throws RemoteException {
+        ShizukuService service = sShizukuService;
+        if (service == null)
+            return;
+
         List<String> packages = PackageManagerApis.getPackagesForUidNoThrow(uid);
         if (packages.isEmpty())
             return;
@@ -152,11 +156,11 @@ public class BinderSender {
                     granted = ActivityManagerApis.checkPermission(PERMISSION_MANAGER, pid, uid) == PackageManager.PERMISSION_GRANTED;
 
                 if (granted) {
-                    ShizukuService.sendBinderToManager(sShizukuService, userId);
+                    ShizukuService.sendBinderToManager(service, userId);
                     return;
                 }
             } else if (ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
-                ShizukuService.sendBinderToUserApp(sShizukuService, packageName, userId);
+                ShizukuService.sendBinderToUserApp(service, packageName, userId);
                 return;
             }
         }

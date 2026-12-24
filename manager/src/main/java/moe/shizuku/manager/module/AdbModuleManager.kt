@@ -35,6 +35,9 @@ object AdbModuleManager {
     /** The file in a module whose contents are the URL of its update manifest. */
     private const val UPDATE_MANIFEST = "update.json"
 
+    /** Maximum size of a module's update.json URL file before refusing to read it into memory. */
+    private const val MAX_UPDATE_MANIFEST_BYTES = 4 * 1024L
+
     /** How much of a script's stream is read at a time, in bytes. */
     private const val READ_BUFFER_BYTES = 8 * 1024
 
@@ -101,7 +104,7 @@ object AdbModuleManager {
      */
     fun updateUrl(module: AdbModule): String? =
         File(module.directory, UPDATE_MANIFEST)
-            .takeIf { it.isFile }
+            .takeIf { it.isFile && it.length() <= MAX_UPDATE_MANIFEST_BYTES }
             .let { file -> file?.let { runCatching { it.readText().trim() }.getOrNull() } }
             ?.takeIf { it.startsWith("http") }
 
@@ -129,7 +132,11 @@ object AdbModuleManager {
         }
     }.getOrDefault(false)
 
-    fun delete(module: AdbModule): Boolean = module.directory.deleteRecursively()
+    fun delete(module: AdbModule): Boolean {
+        stopService(module)
+        stopAction(module)
+        return module.directory.deleteRecursively()
+    }
 
     fun isServiceRunning(module: AdbModule): Boolean =
         services[module.id]?.let { process ->
@@ -194,7 +201,15 @@ object AdbModuleManager {
         val process = newShellProcess(command)
             ?: return ModuleActionResult(-1, "", "Shizuku is not running.")
 
-        services[module.id] = process
+        while (true) {
+            val existing = services.putIfAbsent(module.id, process) ?: break
+            val existingAlive = runCatching { existing.exitValue() }.isFailure
+            if (existingAlive) {
+                runCatching { process.destroy() }
+                return ModuleActionResult(0, "Already running.", "")
+            }
+            if (services.replace(module.id, existing, process)) break
+        }
         Diag.info(TAG, "service started for ${module.id}")
 
         scope.launch {

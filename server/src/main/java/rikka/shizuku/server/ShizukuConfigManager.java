@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -117,6 +118,7 @@ public class ShizukuConfigManager extends ConfigManager {
     };
 
     private final ShizukuConfig config;
+    private final Map<Integer, ShizukuConfig.PackageEntry> packageIndex = new HashMap<>();
 
     /**
      * What this device had installed when the config was read, handed on once to whoever lists the
@@ -163,6 +165,21 @@ public class ShizukuConfigManager extends ConfigManager {
         }
         installedSnapshot = installed;
 
+        Map<Integer, List<String>> installedByUid = new HashMap<>();
+        for (List<PackageInfo> forUser : installed.values()) {
+            if (forUser == null) continue;
+            for (PackageInfo pi : forUser) {
+                if (pi != null && pi.applicationInfo != null && pi.packageName != null) {
+                    List<String> list = installedByUid.get(pi.applicationInfo.uid);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        installedByUid.put(pi.applicationInfo.uid, list);
+                    }
+                    list.add(pi.packageName);
+                }
+            }
+        }
+
         // Which users can be believed about what they have installed. Before a user's first unlock
         // the package manager lists only the apps that are direct-boot aware, and every other app
         // reads as not installed - which is exactly what the loop below acts on by removing the
@@ -195,7 +212,7 @@ public class ShizukuConfigManager extends ConfigManager {
                 continue;
             }
 
-            Set<String> packages = packagesStillThere(entry.uid, installed);
+            Set<String> packages = packagesStillThere(entry.uid, installed, installedByUid);
             if (packages == null) {
                 // Nothing could be read for this UID, which is not the same as reading that it is
                 // gone: dropping the record here would revoke its apps over a question that was
@@ -227,6 +244,7 @@ public class ShizukuConfigManager extends ConfigManager {
             final int shrunkSize = entry.packages.size();
             if (shrunkSize < rawSize) {
                 LOGGER.w("entry.packages has duplicate! Shrunk. (%d -> %d)", rawSize, shrunkSize);
+                changed = true;
             }
 
             if (packagesChanged) {
@@ -234,6 +252,10 @@ public class ShizukuConfigManager extends ConfigManager {
                 config.packages.remove(entry);
                 changed = true;
             }
+        }
+
+        for (ShizukuConfig.PackageEntry entry : config.packages) {
+            packageIndex.put(entry.uid, entry);
         }
 
         for (List<PackageInfo> forUser : installed.values()) {
@@ -317,7 +339,10 @@ public class ShizukuConfigManager extends ConfigManager {
      * [UidPackages] is handed to decide, and it hands back null when neither of them spoke.
      */
     @Nullable
-    private static Set<String> packagesStillThere(int uid, Map<Integer, List<PackageInfo>> installed) {
+    private static Set<String> packagesStillThere(
+            int uid,
+            Map<Integer, List<PackageInfo>> installed,
+            Map<Integer, List<String>> installedByUid) {
         String[] lookup = null;
         try {
             lookup = PackageManagerApis.getPackagesForUid(uid);
@@ -332,13 +357,8 @@ public class ShizukuConfigManager extends ConfigManager {
         // decides whether a record may be removed.
         List<String> named = null;
         if (forUser != null && !forUser.isEmpty()) {
-            named = new ArrayList<>();
-            for (PackageInfo pi : forUser) {
-                if (pi != null && pi.applicationInfo != null && pi.packageName != null
-                        && pi.applicationInfo.uid == uid) {
-                    named.add(pi.packageName);
-                }
-            }
+            List<String> found = installedByUid.get(uid);
+            named = found != null ? found : new ArrayList<>();
         }
 
         return UidPackages.of(lookup, named);
@@ -356,12 +376,7 @@ public class ShizukuConfigManager extends ConfigManager {
     }
 
     private ShizukuConfig.PackageEntry findLocked(int uid) {
-        for (ShizukuConfig.PackageEntry entry : config.packages) {
-            if (uid == entry.uid) {
-                return entry;
-            }
-        }
-        return null;
+        return packageIndex.get(uid);
     }
 
     @Nullable
@@ -377,6 +392,7 @@ public class ShizukuConfigManager extends ConfigManager {
         if (entry == null) {
             entry = new ShizukuConfig.PackageEntry(uid, mask & values);
             config.packages.add(entry);
+            packageIndex.put(uid, entry);
             changed = true;
         } else {
             int newValue = (entry.flags & ~mask) | (mask & values);
@@ -411,6 +427,7 @@ public class ShizukuConfigManager extends ConfigManager {
             return;
         }
         config.packages.remove(entry);
+        packageIndex.remove(uid);
         scheduleWriteLocked();
     }
 

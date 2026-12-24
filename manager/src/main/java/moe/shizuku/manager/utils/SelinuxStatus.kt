@@ -23,25 +23,26 @@ fun readSelinuxMode(): SelinuxMode? {
         "0" -> return SelinuxMode.PERMISSIVE
     }
 
-    val (stdout, stderr) = runCatching {
-        val process = ProcessBuilder("/system/bin/sh", "-c", "getenforce").start()
+    val output = runCatching {
+        val process = ProcessBuilder("/system/bin/sh", "-c", "getenforce")
+            .redirectErrorStream(true)
+            .start()
         try {
             runCatching { process.outputStream.close() }
             val out = process.inputStream.bufferedReader().use { it.readText() }.trim()
-            val err = process.errorStream.bufferedReader().use { it.readText() }.trim()
             process.waitFor()
-            out to err
+            out
         } finally {
             runCatching { process.destroy() }
         }
     }.getOrNull() ?: return null
 
     return when {
-        stdout.equals("Enforcing", true) -> SelinuxMode.ENFORCING
-        stdout.equals("Permissive", true) -> SelinuxMode.PERMISSIVE
-        stdout.equals("Disabled", true) -> SelinuxMode.DISABLED
+        output.equals("Enforcing", true) -> SelinuxMode.ENFORCING
+        output.equals("Permissive", true) -> SelinuxMode.PERMISSIVE
+        output.equals("Disabled", true) -> SelinuxMode.DISABLED
         // Refused: only an enforcing policy says no here.
-        stderr.contains("Permission denied") -> SelinuxMode.ENFORCING
+        output.contains("Permission denied") -> SelinuxMode.ENFORCING
         else -> null
     }
 }

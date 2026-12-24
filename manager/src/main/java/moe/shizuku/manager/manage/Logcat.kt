@@ -45,7 +45,7 @@ object Logcat {
     private const val MAX_LINES = 3000
 
     /** How often the screen is handed the ring, rather than once per line. */
-    private const val PUBLISH_MILLIS = 250L
+    private const val PUBLISH_NANOS = 250L * 1_000_000L
 
     /** What a capture will not grow past, whichever comes first. */
     private const val MAX_MILLIS = 60 * 60 * 1000L
@@ -145,7 +145,7 @@ object Logcat {
     private var startedNanos = 0L
     private var written = 0L
     private var crashes = 0
-    private var lastPublish = 0L
+    private var lastPublishNanos = 0L
     @Volatile
     private var outFile: File? = null
 
@@ -184,7 +184,7 @@ object Logcat {
             startedNanos = System.nanoTime()
             written = 0
             crashes = 0
-            lastPublish = 0
+            lastPublishNanos = startedNanos - PUBLISH_NANOS
             ring.clear()
             _state.value = State(running = true, scopeLabel = scope.label, file = file)
 
@@ -387,8 +387,7 @@ object Logcat {
         val text = (line.raw.ifEmpty { line.text }) + "\n"
         runCatching { writer?.write(text) }
 
-        val now = System.currentTimeMillis()
-        var shouldPublish = false
+        val nowNanos = System.nanoTime()
         val currentWritten: Long
         val snapshotLines: List<Line>?
         val snapshotCrashes: Int
@@ -398,9 +397,8 @@ object Logcat {
             if (line.crash) crashes++
             written += text.length
             currentWritten = written
-            if (now - lastPublish >= PUBLISH_MILLIS) {
-                lastPublish = now
-                shouldPublish = true
+            if (nowNanos - lastPublishNanos >= PUBLISH_NANOS) {
+                lastPublishNanos = nowNanos
                 snapshotLines = ring.toList()
                 snapshotCrashes = crashes
             } else {
@@ -409,10 +407,10 @@ object Logcat {
             }
         }
 
-        if (shouldPublish) {
+        if (snapshotLines != null) {
             runCatching { writer?.flush() }
             _state.value = _state.value.copy(
-                lines = snapshotLines!!,
+                lines = snapshotLines,
                 crashes = snapshotCrashes,
                 bytes = currentWritten
             )

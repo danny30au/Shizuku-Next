@@ -59,11 +59,9 @@ object ShizukuStateMachine {
      */
     const val STARTING_GRACE_MS = 60_000L
 
-    private var state = AtomicReference<State>(State.STOPPED)
+    private data class StateRecord(val state: State, val startingSince: Long)
 
-    /** When the state last became STARTING, on the elapsed-realtime clock. */
-    @Volatile
-    private var startingSince = 0L
+    private val stateRecord = AtomicReference(StateRecord(State.STOPPED, 0L))
     private val listeners = CopyOnWriteArrayList<(State) -> Unit>()
 
     init {
@@ -75,20 +73,26 @@ object ShizukuStateMachine {
         )
     }
 
-    fun get(): State = state.get()
+    fun get(): State = stateRecord.get().state
 
     private fun transition(transform: (State) -> State) {
         // The new state has to come from the state that was actually replaced. Computing it
         // from a stale read logged and announced a transition that was not the one stored, and
         // two fast transitions could leave the listeners on the wrong one.
-        var oldState: State
+        var oldRecord: StateRecord
         var newState: State
         while (true) {
-            oldState = state.get()
-            newState = transform(oldState)
-            if (oldState == newState) return
-            if (state.compareAndSet(oldState, newState)) break
+            oldRecord = stateRecord.get()
+            newState = transform(oldRecord.state)
+            if (oldRecord.state == newState) return
+            val nextStartingSince = if (newState == State.STARTING) {
+                SystemClock.elapsedRealtime()
+            } else {
+                oldRecord.startingSince
+            }
+            if (stateRecord.compareAndSet(oldRecord, StateRecord(newState, nextStartingSince))) break
         }
+        val oldState = oldRecord.state
         run {
             // Every transition, into the log the phone can read: "why did Shizuku stop" is
             // usually answered by the sequence of these rather than by any one line.
@@ -96,7 +100,6 @@ object ShizukuStateMachine {
             Diag.info("ShizukuStateMachine", "${oldState.name} -> ${newState.name}$stamp")
             // After the line, so the RUNNING that ends the first start is itself stamped.
             if (newState == State.RUNNING) BootTimeline.markRunning()
-            if (newState == State.STARTING) startingSince = SystemClock.elapsedRealtime()
             // A confirmed running server lifts manual-stop suppression, so a
             // later crash is auto-restarted by the watchdog.
             if (newState == State.RUNNING) {
@@ -295,8 +298,14 @@ object ShizukuStateMachine {
      * What lets a caller tell a start that is under way from one that was abandoned, which the
      * state alone cannot: see [STARTING_GRACE_MS].
      */
-    fun startingAgeMs(): Long? =
-        if (state.get() == State.STARTING) SystemClock.elapsedRealtime() - startingSince else null
+    fun startingAgeMs(): Long? {
+        val current = stateRecord.get()
+        return if (current.state == State.STARTING) {
+            (SystemClock.elapsedRealtime() - current.startingSince).coerceAtLeast(0L)
+        } else {
+            null
+        }
+    }
 
     /**
      * Brings the state in line with the binder.
@@ -345,7 +354,7 @@ object ShizukuStateMachine {
 
     fun addListener(listener: (State) -> Unit) {
         listeners.add(listener)
-        listener(state.get())
+        listener(stateRecord.get().state)
     }
 
     fun removeListener(listener: (State) -> Unit) {

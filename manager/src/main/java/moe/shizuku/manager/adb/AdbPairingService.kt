@@ -158,6 +158,7 @@ class AdbPairingService : Service() {
         if (!started) return
         started = false
         adbMdns?.stop()
+        adbMdns = null
     }
 
     override fun onDestroy() {

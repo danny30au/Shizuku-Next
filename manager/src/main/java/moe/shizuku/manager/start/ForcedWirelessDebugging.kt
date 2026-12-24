@@ -127,6 +127,8 @@ object ForcedWirelessDebugging {
     @Volatile
     private var clientWifiWasOn = false
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     /**
      * Asks for wireless debugging until cancelled, standing in for the toggle that a
      * device without a network is not allowed to use.
@@ -464,7 +466,7 @@ object ForcedWirelessDebugging {
                                     if (cont.isActive) cont.resume(null)
                                 }
                             },
-                            Handler(Looper.getMainLooper())
+                            mainHandler
                         )
                     } catch (e: Throwable) {
                         // SecurityException when the Wi-Fi permission is not granted, and
@@ -481,11 +483,12 @@ object ForcedWirelessDebugging {
             }
         }
 
+        val failedReason = reason
         when {
-            reason != null -> Diag.warn(
+            failedReason != null -> Diag.warn(
                 AppConstants.TAG,
                 "Local-only hotspot refused (attempt ${attempt + 1} of $attempts): " +
-                    reasonName(reason!!).also { lastRefusal = it }
+                    reasonName(failedReason).also { lastRefusal = it }
             )
             // Silence would look the same as a refusal in the log, and the difference
             // matters: a call that never answers means the Wi-Fi stack was not ready yet.

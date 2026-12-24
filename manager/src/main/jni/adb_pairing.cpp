@@ -23,6 +23,14 @@ static const uint8_t kServerName[] = "adb pair server";
 
 static constexpr size_t kHkdfKeyLength = 16;
 
+static void secure_zero(void *ptr, size_t len) {
+    if (ptr == nullptr || len == 0) return;
+    volatile uint8_t *p = reinterpret_cast<volatile uint8_t *>(ptr);
+    while (len--) {
+        *p++ = 0;
+    }
+}
+
 struct PairingContextNative {
     SPAKE2_CTX *spake2_ctx;
     uint8_t key[SPAKE2_MAX_MSG_SIZE];
@@ -65,6 +73,10 @@ static jlong PairingContext_Constructor(JNIEnv *env, jclass clazz, jboolean isCl
     }
 
     auto pswd_size = env->GetArrayLength(jPassword);
+    if (pswd_size < 0) {
+        SPAKE2_CTX_free(spake2_ctx);
+        return 0;
+    }
     auto pswd = env->GetByteArrayElements(jPassword, nullptr);
     if (pswd == nullptr) {
         SPAKE2_CTX_free(spake2_ctx);
@@ -75,15 +87,16 @@ static jlong PairingContext_Constructor(JNIEnv *env, jclass clazz, jboolean isCl
     uint8_t key[SPAKE2_MAX_MSG_SIZE];
     int status = SPAKE2_generate_msg(spake2_ctx, key, &key_size, SPAKE2_MAX_MSG_SIZE, (uint8_t *) pswd, (size_t) pswd_size);
     env->ReleaseByteArrayElements(jPassword, pswd, JNI_ABORT);
-    if (status != 1 || key_size == 0) {
+    if (status != 1 || key_size == 0 || key_size > SPAKE2_MAX_MSG_SIZE) {
         LOGE("Unable to generate the SPAKE2 public key.");
-
+        secure_zero(key, sizeof(key));
         SPAKE2_CTX_free(spake2_ctx);
         return 0;
     }
 
     auto ctx = (PairingContextNative *) malloc(sizeof(PairingContextNative));
     if (ctx == nullptr) {
+        secure_zero(key, sizeof(key));
         SPAKE2_CTX_free(spake2_ctx);
         return 0;
     }
@@ -91,6 +104,7 @@ static jlong PairingContext_Constructor(JNIEnv *env, jclass clazz, jboolean isCl
     ctx->spake2_ctx = spake2_ctx;
     memcpy(ctx->key, key, key_size);
     ctx->key_size = key_size;
+    secure_zero(key, sizeof(key));
     return (jlong) ctx;
 }
 
@@ -135,6 +149,7 @@ static jboolean PairingContext_InitCipher(JNIEnv *env, jobject obj, jlong ptr, j
 
     if (status != 1) {
         LOGE("Unable to process their public key");
+        secure_zero(key_material, sizeof(key_material));
         return JNI_FALSE;
     }
 
@@ -144,8 +159,10 @@ static jboolean PairingContext_InitCipher(JNIEnv *env, jobject obj, jlong ptr, j
 
     status = HKDF(key, sizeof(key), EVP_sha256(), key_material, key_material_len, nullptr, 0, info,
                   sizeof(info) - 1);
+    secure_zero(key_material, sizeof(key_material));
     if (status != 1) {
         LOGE("HKDF");
+        secure_zero(key, sizeof(key));
         return JNI_FALSE;
     }
 
@@ -155,12 +172,15 @@ static jboolean PairingContext_InitCipher(JNIEnv *env, jobject obj, jlong ptr, j
     }
 
     ctx->aes_ctx = EVP_AEAD_CTX_new(EVP_aead_aes_128_gcm(), key, sizeof(key), EVP_AEAD_DEFAULT_TAG_LENGTH);
+    secure_zero(key, sizeof(key));
 
     if (!ctx->aes_ctx) {
         LOGE("EVP_AEAD_CTX_new");
         return JNI_FALSE;
     }
 
+    ctx->dec_sequence = 0;
+    ctx->enc_sequence = 0;
     return JNI_TRUE;
 }
 
@@ -275,6 +295,7 @@ static void PairingContext_Destroy(JNIEnv *env, jobject obj, jlong ptr) {
     }
     if (ctx->spake2_ctx) SPAKE2_CTX_free(ctx->spake2_ctx);
     if (ctx->aes_ctx) EVP_AEAD_CTX_free(ctx->aes_ctx);
+    secure_zero(ctx, sizeof(PairingContextNative));
     free(ctx);
 }
 
@@ -299,8 +320,10 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     if (clazz == nullptr) {
         return -1;
     }
-    if (env->RegisterNatives(clazz, methods_PairingContext,
-                             sizeof(methods_PairingContext) / sizeof(JNINativeMethod)) < 0) {
+    jint reg_result = env->RegisterNatives(clazz, methods_PairingContext,
+                                           sizeof(methods_PairingContext) / sizeof(JNINativeMethod));
+    env->DeleteLocalRef(clazz);
+    if (reg_result < 0) {
         return -1;
     }
 

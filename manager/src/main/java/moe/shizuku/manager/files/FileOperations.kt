@@ -8,6 +8,7 @@ import java.io.OutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 
 /**
  * The things done *to* files, as opposed to with them.
@@ -192,6 +193,9 @@ object FileOperations {
                         if (cancelled()) return@run Outcome.Cancelled
                         val entry = zip.nextEntry ?: break
                         val entryName = entry.name
+                        if (entryName.isEmpty() || entryName.contains('\u0000')) {
+                            return@run Outcome.Failed("archive contains an invalid entry name")
+                        }
 
                         // Zip-slip: an archive may name `../../etc/passwd`, and following that
                         // name is how extracting a harmless-looking zip writes outside the folder
@@ -355,6 +359,8 @@ object FileOperations {
 
     private inline fun run(what: String, block: () -> Outcome): Outcome = try {
         block()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: IOException) {
         Outcome.Failed(e.message ?: "could not $what")
     } catch (t: Throwable) {
@@ -385,7 +391,11 @@ object FileOperations {
     private fun isInside(into: String, target: String): Boolean {
         val parent = File(into).canonicalPathOrNull() ?: return false
         val child = File(target).canonicalPathOrNull() ?: return false
-        return child == parent || child.startsWith("$parent/")
+        return if (parent == "/") {
+            child.startsWith("/")
+        } else {
+            child == parent || child.startsWith("$parent/")
+        }
     }
 
     private fun File.canonicalPathOrNull(): String? = runCatching { canonicalPath }.getOrNull()

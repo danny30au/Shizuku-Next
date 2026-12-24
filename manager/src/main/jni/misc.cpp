@@ -13,6 +13,8 @@
 #include "misc.h"
 
 ssize_t fdgets(char *buf, const size_t size, int fd) {
+    if (buf == nullptr || size == 0)
+        return -1;
     buf[0] = '\0';
     ssize_t ret;
     do {
@@ -28,7 +30,7 @@ int get_proc_name(int pid, char *name, size_t size) {
     int fd;
     char buf[PATH_MAX];
     snprintf(buf, sizeof(buf), "/proc/%d/cmdline", pid);
-    if ((fd = open(buf, O_RDONLY)) == -1)
+    if ((fd = open(buf, O_RDONLY | O_CLOEXEC)) == -1)
         return 1;
     fdgets(name, size, fd);
     close(fd);
@@ -44,7 +46,7 @@ int is_shizuku_server(int pid, const char *target_name) {
 
     // 1. /proc/<pid>/comm (kernel thread name, truncated to 15 chars)
     snprintf(buf, sizeof(buf), "/proc/%d/comm", pid);
-    int fd = open(buf, O_RDONLY);
+    int fd = open(buf, O_RDONLY | O_CLOEXEC);
     if (fd != -1) {
         ssize_t n = fdgets(buf, sizeof(buf), fd);
         close(fd);
@@ -60,9 +62,12 @@ int is_shizuku_server(int pid, const char *target_name) {
 
     // 2. /proc/<pid>/cmdline across all NUL-separated arguments
     snprintf(buf, sizeof(buf), "/proc/%d/cmdline", pid);
-    fd = open(buf, O_RDONLY);
+    fd = open(buf, O_RDONLY | O_CLOEXEC);
     if (fd != -1) {
-        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        ssize_t n;
+        do {
+            n = read(fd, buf, sizeof(buf) - 1);
+        } while (n < 0 && errno == EINTR);
         close(fd);
         if (n > 0) {
             buf[n] = '\0';
@@ -80,7 +85,7 @@ int is_shizuku_server(int pid, const char *target_name) {
 
     // 3. /proc/<pid>/stat (comm inside parentheses)
     snprintf(buf, sizeof(buf), "/proc/%d/stat", pid);
-    fd = open(buf, O_RDONLY);
+    fd = open(buf, O_RDONLY | O_CLOEXEC);
     if (fd != -1) {
         ssize_t n = fdgets(buf, sizeof(buf), fd);
         close(fd);
@@ -120,7 +125,7 @@ int copyfileat(int src_path_fd, const char *src_path, int dst_path_fd, const cha
     size_t count;
     ssize_t result;
 
-    if ((src_fd = openat(src_path_fd, src_path, O_RDONLY)) == -1)
+    if ((src_fd = openat(src_path_fd, src_path, O_RDONLY | O_CLOEXEC)) == -1)
         return -1;
 
     if (fstat(src_fd, &stat_buf) == -1) {
@@ -128,7 +133,7 @@ int copyfileat(int src_path_fd, const char *src_path, int dst_path_fd, const cha
         return -1;
     }
 
-    dst_fd = openat(dst_path_fd, dst_path, O_WRONLY | O_CREAT | O_TRUNC, stat_buf.st_mode);
+    dst_fd = openat(dst_path_fd, dst_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, stat_buf.st_mode);
     if (dst_fd == -1) {
         close(src_fd);
         return -1;
@@ -187,7 +192,7 @@ int switch_mnt_ns(int pid) {
     snprintf(mnt, sizeof(mnt), "/proc/%d/ns/mnt", pid);
     if (access(mnt, R_OK) == -1) return -1;
 
-    int fd = open(mnt, O_RDONLY);
+    int fd = open(mnt, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
 
     int res = setns(fd, 0);

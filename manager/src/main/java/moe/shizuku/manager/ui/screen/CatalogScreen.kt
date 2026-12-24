@@ -145,7 +145,7 @@ private fun isoMillis(timestamp: String): Long? {
     val whole = timestamp.substringBefore('.').substringBefore('Z') + "Z"
 
     return runCatching {
-        isoDateFormat.get()!!.parse(whole)?.time
+        isoDateFormat.get()?.parse(whole)?.time
     }.getOrNull()
 }
 

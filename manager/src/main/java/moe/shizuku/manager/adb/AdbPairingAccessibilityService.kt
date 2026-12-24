@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -370,7 +372,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
      * where a gesture cannot be dispatched.
      */
     private fun clickRow(node: AccessibilityNodeInfo, target: String): Boolean {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (target == lastDriveTarget && now - lastDriveAt < CLICK_DEBOUNCE_MS) return false
 
         if (!tapNode(node)) {
@@ -561,9 +563,11 @@ class AdbPairingAccessibilityService : AccessibilityService() {
                 return@launch
             }
 
-            runCatching {
+            val pairResult = runCatching {
                 AdbPairingClient(host, port, dialog.code, key).use { it.start() }
             }
+            if (!isActive) return@launch
+            pairResult
                 .onFailure { e ->
                     Diag.warn(TAG, "Pair failed", e)
                     finish(
@@ -724,11 +728,13 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         fun drive() {
             val service = instance ?: return
             // A fresh run, even if an earlier one had given up or finished its taps.
-            service.driveDone = false
-            service.wirelessOpened = false
-            service.driveAttempts = 0
-            service.handler.removeCallbacks(service.driveAgain)
-            service.handler.postDelayed(service.driveAgain, DRIVE_INITIAL_DELAY_MS)
+            service.handler.post {
+                service.driveDone = false
+                service.wirelessOpened = false
+                service.driveAttempts = 0
+                service.handler.removeCallbacks(service.driveAgain)
+                service.handler.postDelayed(service.driveAgain, DRIVE_INITIAL_DELAY_MS)
+            }
         }
 
         /** Long enough for discovery to answer, short enough to report a failure. */

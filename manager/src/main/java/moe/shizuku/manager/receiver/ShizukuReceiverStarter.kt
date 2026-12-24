@@ -13,6 +13,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.work.WorkManager
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -587,8 +588,8 @@ object ShizukuReceiverStarter {
                 WorkManager.getInstance(context).cancelUniqueWork(AdbStartWorker.UNIQUE_WORK_NAME)
             }.onFailure { Diag.warn(AppConstants.TAG, "Could not drop the queued start", it) }
         }
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(NOTIFICATION_ID)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.cancel(NOTIFICATION_ID)
     }
 
     fun buildNotification(
@@ -597,8 +598,8 @@ object ShizukuReceiverStarter {
         @ShizukuSettings.StartMethod startMethod: Int,
         forceNormal: Boolean = false
     ): Notification {
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createChannelCompat(
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        nm?.createChannelCompat(
             CHANNEL_ID,
             context.getString(R.string.wadb_notification_title),
             NotificationManager.IMPORTANCE_LOW
@@ -666,7 +667,7 @@ object ShizukuReceiverStarter {
             else -> null
         }
         val msg = if (msgId != null) context.getString(msgId) else null
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.notify(NOTIFICATION_ID, buildNotification(context, msg, startMethod, forceNormal))
     }
 
@@ -748,6 +749,8 @@ object ShizukuReceiverStarter {
                     ) {
                         error("Root service ended in $state")
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     if (probeGeneration.get() != generation) return@launch
                     if (ShizukuStateMachine.get() == ShizukuStateMachine.State.STARTING) ShizukuStateMachine.markStartFailed()
@@ -823,7 +826,7 @@ object ShizukuReceiverStarter {
         @ShizukuSettings.StartMethod startMethod: Int
     ) {
 
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.createChannelCompat(
             CHANNEL_ID,
             context.getString(R.string.wadb_notification_title),

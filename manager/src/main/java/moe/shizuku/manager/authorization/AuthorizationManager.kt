@@ -43,7 +43,7 @@ object AuthorizationManager {
             }
             reply.readException()
             @Suppress("UNCHECKED_CAST")
-            (ParcelableListSlice.CREATOR.createFromParcel(reply) as ParcelableListSlice<PackageInfo>).list!!
+            (ParcelableListSlice.CREATOR.createFromParcel(reply) as ParcelableListSlice<PackageInfo>).list.orEmpty()
         } finally {
             reply.recycle()
             data.recycle()
@@ -69,7 +69,15 @@ object AuthorizationManager {
                 packages.add(pi)
             }
         } else {
-            packages.addAll(getApplications(-1))
+            val apps = getApplications(-1)
+            if (exclude.isEmpty()) {
+                packages.addAll(apps)
+            } else {
+                val excluded = exclude.toHashSet()
+                for (pi in apps) {
+                    if (pi.packageName !in excluded) packages.add(pi)
+                }
+            }
         }
         return packages
     }

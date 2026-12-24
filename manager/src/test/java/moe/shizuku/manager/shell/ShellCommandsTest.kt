@@ -94,4 +94,19 @@ class ShellCommandsTest {
             assertFalse(entry.command == filled)
         }
     }
+
+    @Test
+    fun `filling multiple occurrences of the same placeholder replaces all of them`() {
+        val template = "echo <tag> is <tag>"
+        val filled = ShellCommands.filled(template, mapOf("tag" to "ready"))
+        assertEquals("echo ready is ready", filled)
+    }
+
+    @Test
+    fun `search trims query and performs case-insensitive filtering across tags and description`() {
+        val query = "   BATTERY   "
+        val results = ShellCommands.search(query)
+        assertTrue(results.isNotEmpty())
+        assertTrue(results.any { it.tags.contains("battery") || it.description.contains("battery", ignoreCase = true) })
+    }
 }

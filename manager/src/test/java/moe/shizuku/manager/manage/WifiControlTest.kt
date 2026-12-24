@@ -178,4 +178,27 @@ class WifiControlTest {
 
         assertEquals(7, ids["home_5g"])
     }
+
+    @Test
+    fun `malformed entries lines with non-numeric ID or missing columns are safely ignored`() {
+        val corrupted = """
+            Network Id      SSID                         Security type
+            not_an_id       InvalidNet                   wpa2-psk
+            1               OnlyTwoCols
+            2                                            open
+            3               ValidNet                     wpa2-psk
+        """.trimIndent()
+
+        val parsed = WifiControl.entries(corrupted)
+        assertEquals(1, parsed.size)
+        assertEquals(3, parsed[0].id)
+        assertEquals("ValidNet", parsed[0].ssid)
+    }
+
+    @Test
+    fun `quoting handles empty strings and multiple single quotes`() {
+        assertEquals("''", WifiControl.quote(""))
+        assertEquals("''''", WifiControl.quote("'"))
+        assertEquals("'a'\\''b'\\''c'", WifiControl.quote("a'b'c"))
+    }
 }

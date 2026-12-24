@@ -294,7 +294,9 @@ fun grantLocalHotspotPermissionIfNeeded() {
 
     scope.launch {
         try {
-            val output = runShellCommand("pm grant ${context.packageName} $permission")
+            val quotedPkg = "'" + context.packageName.replace("'", "'\\''") + "'"
+            val quotedPerm = "'" + permission.replace("'", "'\\''") + "'"
+            val output = runShellCommand("pm grant $quotedPkg $quotedPerm")
             if (context.hasPermission(permission)) {
                 Diag.info(AppConstants.TAG, "Granted $permission through the running server")
             } else {

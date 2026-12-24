@@ -127,6 +127,8 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 Thread.sleep(1000);
             } catch (InterruptedException e) {
                 LOGGER.w(e.getMessage(), e);
+                Thread.currentThread().interrupt();
+                break;
             }
         }
     }
@@ -954,7 +956,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 ActivityManagerApis.forceStopPackageNoThrow(MANAGER_APPLICATION_ID, userId);
                 try {
                     Thread.sleep(1000);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
                 success = sendBinderToUserApp(binder, MANAGER_APPLICATION_ID, userId);
                 if (success) {
                     LOGGER.e("retry succeeded");

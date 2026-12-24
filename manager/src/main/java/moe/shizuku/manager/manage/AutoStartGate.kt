@@ -226,6 +226,7 @@ object AutoStartGate {
         val pkg = FirewallKey.packageOf(key)
         if (user < 0 || !packageName.matches(pkg)) return
         val mode = if (block) "deny" else "allow"
-        runShellCommand("cmd appops set --user $user $pkg $OP $mode")
+        val quotedPkg = "'" + pkg.replace("'", "'\\''") + "'"
+        runShellCommand("cmd appops set --user $user $quotedPkg $OP $mode")
     }
 }

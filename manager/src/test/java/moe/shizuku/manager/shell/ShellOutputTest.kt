@@ -57,4 +57,29 @@ class ShellOutputTest {
         assertNull(ShellOutput.clipboardText(listOf("abc", "de"), maxChars = 5))
         assertNull(ShellOutput.clipboardText(listOf("a".repeat(6)), maxChars = 5))
     }
+
+    @Test
+    fun `query longer than text produces no match`() {
+        assertTrue(ShellOutput.matchRangesOf("short", "longer text query").isEmpty())
+    }
+
+    @Test
+    fun `matches at boundary positions start and end`() {
+        assertEquals(listOf(0..2), ShellOutput.matchRangesOf("abc", "abc"))
+        assertEquals(listOf(0..0, 2..2), ShellOutput.matchRangesOf("aba", "a"))
+        assertEquals(listOf(0..2, 6..8), ShellOutput.matchRangesOf("foo...foo", "foo"))
+    }
+
+    @Test
+    fun `matching handles special characters and symbols`() {
+        val line = "chmod 755 /data/local/tmp/shizuku_server"
+        assertEquals(listOf(10..24), ShellOutput.matchRangesOf(line, "/data/local/tmp"))
+        assertEquals(listOf(0), ShellOutput.matchingLines(listOf(line), "CHMOD 755"))
+    }
+
+    @Test
+    fun `matching lines handles empty input list or no matches`() {
+        assertTrue(ShellOutput.matchingLines(emptyList(), "query").isEmpty())
+        assertTrue(ShellOutput.matchingLines(listOf("apple", "banana"), "cherry").isEmpty())
+    }
 }

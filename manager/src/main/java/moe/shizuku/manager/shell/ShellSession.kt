@@ -197,6 +197,9 @@ class ShellSession {
             err.join()
             if (stoppedByUser) -1 else code
         } catch (e: Throwable) {
+            if (e is InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
             Log.w(AppConstants.TAG, "Shell command failed", e)
             safeSink(ShellLine(e.message ?: e.javaClass.simpleName, ShellLine.Kind.ERROR))
             -1

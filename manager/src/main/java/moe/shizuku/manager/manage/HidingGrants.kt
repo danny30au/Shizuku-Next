@@ -74,15 +74,16 @@ object HidingGrants {
         if (!canGrant()) return false
 
         val packageName = ShizukuApplication.application.packageName
+        val quotedPkg = "'" + packageName.replace("'", "'\\''") + "'"
 
         if (!usageAccess()) {
-            runShellCommand("cmd appops set --user current $packageName GET_USAGE_STATS allow")
+            runShellCommand("cmd appops set --user current $quotedPkg GET_USAGE_STATS allow")
         }
         if (!dump()) {
-            runShellCommand("pm grant $packageName android.permission.DUMP")
+            runShellCommand("pm grant $quotedPkg android.permission.DUMP")
         }
         if (!writeSecureSettings()) {
-            runShellCommand("pm grant $packageName android.permission.WRITE_SECURE_SETTINGS")
+            runShellCommand("pm grant $quotedPkg android.permission.WRITE_SECURE_SETTINGS")
         }
 
         val done = all()

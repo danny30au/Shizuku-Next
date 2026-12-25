@@ -3,9 +3,13 @@ package rikka.shizuku.server;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Process;
+import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemClock;
 import android.util.Log;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import rikka.shizuku.server.util.Logger;
 
@@ -26,7 +30,8 @@ import rikka.shizuku.server.util.Logger;
  *
  * A system service this process is built on goes away. The compat layer holds proxies obtained
  * once, and a proxy whose binder has died cannot be replaced from inside here, so the process
- * cannot recover by itself either.
+ * cannot recover by itself either. Death recipients report binder death immediately without
+ * polling, backed by a low-frequency fallback ping in case a link could not be established.
  *
  * In both cases the only recovery is a new process. This one says why in the manager's log and
  * then exits, which is the binder death the manager's watchdog is already listening for.
@@ -36,7 +41,7 @@ public final class ServerWatchdog {
     private static final Logger LOGGER = new Logger("ServerWatchdog");
 
     /** How often the main thread says it is still there. */
-    private static final long BEAT_INTERVAL_MS = 5_000;
+    private static final long BEAT_INTERVAL_MS = 15_000;
 
     /**
      * How long the main thread may stay silent before this process is considered stuck.
@@ -47,8 +52,14 @@ public final class ServerWatchdog {
      */
     private static final long HANG_TIMEOUT_MS = 60_000;
 
-    /** How often both questions are asked. */
-    private static final long CHECK_INTERVAL_MS = 5_000;
+    /** How often the watchdog thread checks the main-looper heartbeat. */
+    private static final long CHECK_INTERVAL_MS = 15_000;
+
+    /**
+     * Fallback system-service ping cadence (in check cycles) when all [IBinder.DeathRecipient]
+     * links are registered: 4 * 15s = 60s instead of polling every 5 seconds.
+     */
+    private static final int SERVICE_PING_EVERY_N_CHECKS = 4;
 
     /**
      * The system services this process cannot work without.
@@ -66,10 +77,24 @@ public final class ServerWatchdog {
      */
     private static final long STARTUP_GRACE_MS = 30_000;
 
+    private static final Object LINK_LOCK = new Object();
+    private static final List<LinkedService> LINKED_SERVICES = new ArrayList<>();
+
     private static volatile long lastBeat;
     private static volatile boolean stopped;
+    private static volatile boolean allServicesLinked;
     private static volatile Handler handler;
     private static Thread thread;
+
+    private static final class LinkedService {
+        final IBinder binder;
+        final IBinder.DeathRecipient recipient;
+
+        LinkedService(IBinder binder, IBinder.DeathRecipient recipient) {
+            this.binder = binder;
+            this.recipient = recipient;
+        }
+    }
 
     private static final Runnable BEAT = new Runnable() {
         @Override
@@ -98,6 +123,7 @@ public final class ServerWatchdog {
 
         handler = mainHandler;
         stopped = false;
+        allServicesLinked = false;
         lastBeat = SystemClock.uptimeMillis();
         mainHandler.post(BEAT);
 
@@ -105,6 +131,9 @@ public final class ServerWatchdog {
         thread = new Thread(new Runnable() {
             @Override
             public void run() {
+                linkRequiredServices();
+                int checksSinceServicePing = 0;
+
                 while (!stopped) {
                     try {
                         Thread.sleep(CHECK_INTERVAL_MS);
@@ -123,12 +152,19 @@ public final class ServerWatchdog {
                         return;
                     }
 
-                    String dead = deadSystemService();
-                    if (dead != null) {
-                        ServerLog.mark("system service " + dead + " is gone; this process cannot go on");
-                        LOGGER.e("system service %s is gone, exiting", dead);
-                        die();
-                        return;
+                    checksSinceServicePing++;
+                    if (!allServicesLinked || checksSinceServicePing >= SERVICE_PING_EVERY_N_CHECKS) {
+                        checksSinceServicePing = 0;
+                        String dead = deadSystemService();
+                        if (dead != null) {
+                            ServerLog.mark("system service " + dead + " is gone; this process cannot go on");
+                            LOGGER.e("system service %s is gone, exiting", dead);
+                            die();
+                            return;
+                        }
+                        if (!allServicesLinked) {
+                            linkRequiredServices();
+                        }
                     }
                 }
             }
@@ -145,11 +181,82 @@ public final class ServerWatchdog {
         if (h != null) {
             h.removeCallbacks(BEAT);
         }
+        unlinkRequiredServices();
         Thread running = thread;
         thread = null;
         if (running != null) {
             running.interrupt();
         }
+    }
+
+    private static void linkRequiredServices() {
+        unlinkRequiredServices();
+        boolean allLinked = true;
+
+        for (final String name : REQUIRED_SERVICES) {
+            if (stopped) {
+                return;
+            }
+            try {
+                IBinder binder = ServiceManager.getService(name);
+                if (binder == null) {
+                    allLinked = false;
+                    continue;
+                }
+                IBinder.DeathRecipient recipient = new IBinder.DeathRecipient() {
+                    @Override
+                    public void binderDied() {
+                        onSystemServiceDied(name);
+                    }
+                };
+                binder.linkToDeath(recipient, 0);
+                synchronized (LINK_LOCK) {
+                    if (stopped) {
+                        unlinkQuietly(binder, recipient);
+                        return;
+                    }
+                    LINKED_SERVICES.add(new LinkedService(binder, recipient));
+                }
+            } catch (RemoteException e) {
+                onSystemServiceDied(name);
+                return;
+            } catch (Throwable tr) {
+                allLinked = false;
+                LOGGER.w(tr, "could not link death recipient for %s service", name);
+            }
+        }
+        allServicesLinked = allLinked;
+    }
+
+    private static void unlinkRequiredServices() {
+        List<LinkedService> toUnlink;
+        synchronized (LINK_LOCK) {
+            allServicesLinked = false;
+            if (LINKED_SERVICES.isEmpty()) {
+                return;
+            }
+            toUnlink = new ArrayList<>(LINKED_SERVICES);
+            LINKED_SERVICES.clear();
+        }
+        for (LinkedService linked : toUnlink) {
+            unlinkQuietly(linked.binder, linked.recipient);
+        }
+    }
+
+    private static void unlinkQuietly(IBinder binder, IBinder.DeathRecipient recipient) {
+        try {
+            binder.unlinkToDeath(recipient, 0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void onSystemServiceDied(String name) {
+        if (stopped) {
+            return;
+        }
+        ServerLog.mark("system service " + name + " died; this process cannot go on");
+        LOGGER.e("system service %s died, exiting", name);
+        die();
     }
 
     /**

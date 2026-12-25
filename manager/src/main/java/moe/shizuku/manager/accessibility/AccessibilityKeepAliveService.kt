@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -23,14 +24,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ktx.registerNotExportedReceiver
+import moe.shizuku.manager.service.BackgroundPollPolicy
 import moe.shizuku.manager.utils.createChannelCompat
 
 /**
@@ -40,10 +44,11 @@ import moe.shizuku.manager.utils.createChannelCompat
  * asking. A service that was locked is put back the next time this looks, which is why the
  * notification is ongoing: while it is up, the user can see that something is being held on.
  *
- * Three triggers rather than a poll alone. The content observer catches a change as it happens,
- * the screen-on broadcast catches the moment a service is most likely to have been killed in the
- * background, and the minute heartbeat catches changes that produce neither. The check itself is
- * one preference read and one secure-settings read, and writes only when something is missing.
+ * Three triggers rather than a poll alone. The content observer catches a change as it happens
+ * (even while the screen is off), the screen-on broadcast catches the moment a service is most
+ * likely to have been killed in the background, and the interactive minute heartbeat catches
+ * changes that produce neither while parking completely when the screen is off. The check itself
+ * is one preference read and one secure-settings read, and writes only when something is missing.
  */
 class AccessibilityKeepAliveService : Service() {
 
@@ -51,7 +56,6 @@ class AccessibilityKeepAliveService : Service() {
         private const val TAG = "AccessibilityKeepAlive"
         private const val CHANNEL_ID = "accessibility"
         private const val NOTIFICATION_ID = 1453
-        private const val CHECK_MS = 60_000L
         private const val MIN_GAP_MS = 3_000L
 
         /** Starts the daemon when there is something to keep on, and stops it when there is not. */
@@ -73,17 +77,23 @@ class AccessibilityKeepAliveService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val heartbeatWake = Channel<Unit>(Channel.CONFLATED)
     private var heartbeat: Job? = null
     private val pendingCheck = AtomicReference<Job?>(null)
     private var observer: ContentObserver? = null
     private val lastCheck = AtomicLong(0L)
 
-    private val screenOn = object : BroadcastReceiver() {
+    private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_ON ||
-                intent.action == Intent.ACTION_USER_PRESENT
-            ) {
-                schedule(1_500L)
+            when (intent.action) {
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    heartbeatWake.trySend(Unit)
+                    schedule(1_500L)
+                }
+                Intent.ACTION_SCREEN_OFF -> {
+                    heartbeatWake.trySend(Unit)
+                }
             }
         }
     }
@@ -106,44 +116,51 @@ class AccessibilityKeepAliveService : Service() {
         )
 
         registerNotExportedReceiver(
-            screenOn,
+            screenReceiver,
             IntentFilter().apply {
                 addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
         )
 
         schedule(0L)
-        heartbeat = scope.launch {
-            while (isActive) {
-                delay(CHECK_MS)
-                check()
-            }
-        }
+        ensureHeartbeat()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (heartbeat?.isActive != true) {
-            heartbeat = scope.launch {
-                while (isActive) {
-                    delay(CHECK_MS)
-                    check()
-                }
-            }
-        }
+        ensureHeartbeat()
+        heartbeatWake.trySend(Unit)
         return START_STICKY
     }
 
     override fun onDestroy() {
         observer?.let { runCatching { contentResolver.unregisterContentObserver(it) } }
         observer = null
-        runCatching { unregisterReceiver(screenOn) }
+        runCatching { unregisterReceiver(screenReceiver) }
         heartbeat?.cancel()
         scope.cancel()
+        heartbeatWake.close()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun ensureHeartbeat() {
+        if (heartbeat?.isActive == true) return
+        heartbeat = scope.launch {
+            while (isActive) {
+                val interactive = getSystemService(PowerManager::class.java)?.isInteractive != false
+                val waitMs = BackgroundPollPolicy.accessibilityHeartbeatWaitMs(interactive)
+                if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
+                    heartbeatWake.receive()
+                    continue
+                }
+                val woken = withTimeoutOrNull(waitMs) { heartbeatWake.receive() } != null
+                if (!woken) check()
+            }
+        }
+    }
 
     private fun schedule(delayMs: Long) {
         val job = scope.launch {

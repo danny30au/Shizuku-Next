@@ -4,11 +4,14 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -20,10 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -70,11 +74,6 @@ class HidingWatchService : Service() {
 
     companion object {
         private const val TAG = AppConstants.TAG
-
-        private const val POLL_MS = 1200L
-
-        /** How often the state is looked at while hiding is paused and there is nothing to do. */
-        private const val IDLE_MS = 1500L
 
         /**
          * How often a dead server is asked for, at most.
@@ -177,10 +176,17 @@ class HidingWatchService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     @Volatile
     private var watching: Job? = null
     private var foregroundChannel: HidingChannel? = null
     private var lastShown: HidingNotification? = null
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            wake.trySend(Unit)
+        }
+    }
 
     /** When a start was last asked for, so a server that cannot come back is not nagged. */
     private var lastStartAttempt = 0L
@@ -229,6 +235,17 @@ class HidingWatchService : Service() {
         )
         show(initial)
 
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         watching = scope.launch { watch() }
     }
 
@@ -239,10 +256,14 @@ class HidingWatchService : Service() {
      * that did not come back would leave it that way until somebody opened this app. Sticky is
      * the platform asking for it to be started again, which is exactly what is wanted here.
      */
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        wake.trySend(Unit)
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         running.set(false)
+        runCatching { unregisterReceiver(screenReceiver) }
         watching?.cancel()
         runCatching { Hiding.finishWatch() }
         holding.set(null)
@@ -251,6 +272,7 @@ class HidingWatchService : Service() {
         runCatching { RotationOverride.restore() }
         runCatching { ForceDark.restore() }
         scope.cancel()
+        wake.close()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && foregroundChannel != null) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
@@ -331,7 +353,15 @@ class HidingWatchService : Service() {
                     notify(notification(hidingFor = null, paused = true))
                     paused = true
                 }
-                delay(IDLE_MS)
+                awaitNextPass(
+                    BackgroundPollPolicy.hidingWatchWaitMs(
+                        interactive = isInteractive(),
+                        paused = true,
+                        holdingSomething = ForceDark.isApplied() || RotationOverride.applied() != null,
+                        waitingToRestore = Hiding.waitingToRestore(),
+                        hasOtherForegroundRules = ForceDark.hasWorkToDo() || RotationOverride.hasForceWork()
+                    )
+                )
                 continue
             }
 
@@ -372,7 +402,7 @@ class HidingWatchService : Service() {
                 }.getOrNull().also { holding.set(it) }
             }
             if (attempted) {
-                delay(POLL_MS)
+                awaitNextPass(BackgroundPollPolicy.HIDING_POLL_MS)
                 continue
             }
 
@@ -386,10 +416,30 @@ class HidingWatchService : Service() {
                 if (restartedFor == closed.first) restartedFor = null
             }
 
-            notify(notification(hidingFor, paused = false, forcingDark = ForceDark.isApplied()))
-            logState(hidingFor)
+            val forcingDark = ForceDark.isApplied()
+            notify(notification(hidingFor, paused = false, forcingDark = forcingDark))
+            logState(hidingFor, foregroundUser)
             askForTheServerBack(hidingFor)
-            delay(POLL_MS)
+            awaitNextPass(
+                BackgroundPollPolicy.hidingWatchWaitMs(
+                    interactive = isInteractive(),
+                    paused = false,
+                    holdingSomething = hidingFor != null || forcingDark || RotationOverride.applied() != null,
+                    waitingToRestore = Hiding.waitingToRestore(),
+                    hasOtherForegroundRules = ForceDark.hasWorkToDo() || RotationOverride.hasForceWork()
+                )
+            )
+        }
+    }
+
+    private fun isInteractive(): Boolean =
+        getSystemService(PowerManager::class.java)?.isInteractive != false
+
+    private suspend fun awaitNextPass(waitMs: Long) {
+        if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
+            wake.receive()
+        } else {
+            withTimeoutOrNull(waitMs) { wake.receive() }
         }
     }
 
@@ -400,12 +450,12 @@ class HidingWatchService : Service() {
      * that has to be read through a window of a few minutes is worth nothing if it is a hundred
      * lines of the same thing.
      */
-    private fun logState(hidingFor: String?) {
+    private fun logState(hidingFor: String?, foregroundUser: Int) {
         val state = Signal.entries.joinToString(" ") { signal ->
             when {
                 !Hiding.isSignalEnabled(signal) -> "${signal.name}=off"
                 Hiding.appsFor(signal).isEmpty() -> "${signal.name}=off-list"
-                Hiding.isHidden(signal, Hiding.foregroundUser()) -> "${signal.name}=HIDDEN"
+                Hiding.isHidden(signal, foregroundUser) -> "${signal.name}=HIDDEN"
                 else -> "${signal.name}=visible"
             }
         }

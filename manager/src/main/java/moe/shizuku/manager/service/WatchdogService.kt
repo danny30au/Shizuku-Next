@@ -31,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -63,6 +64,7 @@ import moe.shizuku.manager.utils.Diag
 class WatchdogService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val recoveryWake = Channel<Unit>(Channel.CONFLATED)
     @Volatile
     private var pendingRestart = false
     private var probeJob: Job? = null
@@ -147,6 +149,7 @@ class WatchdogService : Service() {
 
             else -> Unit
         }
+        recoveryWake.trySend(Unit)
     }
 
     /**
@@ -161,6 +164,7 @@ class WatchdogService : Service() {
     private val screenOnReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_USER_PRESENT) return
+            recoveryWake.trySend(Unit)
             if (pendingRestart) {
                 Diag.debug(TAG, "Screen unlocked with pending restart retrying now")
                 attemptRestart()
@@ -256,13 +260,36 @@ class WatchdogService : Service() {
     private fun startRecoveryLoop() {
         serviceScope.launch {
             while (isActive) {
-                delay(RECOVERY_POLL_MS)
+                val skipWithoutWifi = WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
+                    startMethod = ShizukuSettings.getStartMethod(),
+                    hasWifi = EnvironmentUtils.isWifiConnected(),
+                    isAdbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled(),
+                    hasClassicTcpPort = EnvironmentUtils.getAdbTcpPort() > 0,
+                    isTelevision = EnvironmentUtils.isTelevision()
+                )
+                val serverRunning = ShizukuStateMachine.isRunning()
+                val manuallyStopped = ShizukuSettings.getManuallyStopped()
+                val startAllowed = ShizukuSettings.isWatchdogStartAllowed()
+                val waitMs = BackgroundPollPolicy.watchdogRecoveryWaitMs(
+                    serverRunning = serverRunning,
+                    manuallyStopped = manuallyStopped,
+                    watchdogStartAllowed = startAllowed,
+                    breakerOpen = breaker.open,
+                    skipBlindPollWithoutWifi = skipWithoutWifi
+                )
+                if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
+                    if (skipWithoutWifi && !serverRunning && !manuallyStopped && startAllowed) {
+                        pendingRestart = true
+                    }
+                    recoveryWake.receive()
+                    continue
+                }
+                val woken = withTimeoutOrNull(waitMs) { recoveryWake.receive() } != null
+                if (woken) continue
                 if (ShizukuSettings.getManuallyStopped()) continue
-                // Nothing to recover until the server has run in this boot, when start on boot
-                // is off; the state listener wakes this loop up once it does.
                 if (!ShizukuSettings.isWatchdogStartAllowed()) continue
-                // The local answer first because it is free; the probe below asks the binder.
                 if (ShizukuStateMachine.isRunning()) continue
+                if (breaker.open) continue
                 if (WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
                         startMethod = ShizukuSettings.getStartMethod(),
                         hasWifi = EnvironmentUtils.isWifiConnected(),
@@ -332,6 +359,7 @@ class WatchdogService : Service() {
                         val handle = network.networkHandle
                         val changed = lastWifiNetworkHandle != handle
                         lastWifiNetworkHandle = handle
+                        recoveryWake.trySend(Unit)
                         scheduleTrustedNetworkRestart(
                             wifiNetworkChanged = changed,
                             wirelessDebuggingJustEnabled = false,
@@ -358,6 +386,7 @@ class WatchdogService : Service() {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean) {
                     if (EnvironmentUtils.wirelessDebuggingState() == DebugSwitchState.ON) {
+                        recoveryWake.trySend(Unit)
                         scheduleTrustedNetworkRestart(
                             wifiNetworkChanged = false,
                             wirelessDebuggingJustEnabled = true,
@@ -576,6 +605,7 @@ class WatchdogService : Service() {
             } else if (!ShizukuSettings.getManuallyStopped()) {
                 Diag.warn(TAG, "Restart did not bring the server back, leaving the retry armed")
                 pendingRestart = true
+                recoveryWake.trySend(Unit)
             }
         }
     }
@@ -658,6 +688,7 @@ class WatchdogService : Service() {
             // the RUNNING transition clears the breaker and posts nothing further.
             Diag.info(TAG, "Start asked for from the notification, resetting the breaker")
             resetBreaker()
+            recoveryWake.trySend(Unit)
             ShizukuReceiverStarter.start(
                 applicationContext,
                 forceStart = true,
@@ -704,6 +735,7 @@ class WatchdogService : Service() {
                 buildNotification()
             )
         }
+        recoveryWake.trySend(Unit)
         checkServerAndRestartIfDead()
         return START_STICKY
     }
@@ -711,6 +743,7 @@ class WatchdogService : Service() {
     override fun onDestroy() {
         unregisterTrustedNetworkObservers()
         serviceScope.cancel()
+        recoveryWake.close()
         pendingRestart = false
         ShizukuStateMachine.removeListener(stateListener)
         runCatching { unregisterReceiver(screenOnReceiver) }
@@ -918,15 +951,6 @@ class WatchdogService : Service() {
          * on top. Anything past this is not a start, it is a claim nobody released.
          */
         private const val STALE_RESTART_MS = 10 * 60_000L
-
-        /**
-         * How often a server that is down and not coming back is tried again.
-         *
-         * Half a minute: long enough that a start which needs something the device does not
-         * have yet is not asked for constantly, short enough that it lands while the user is
-         * still the one who noticed.
-         */
-        private const val RECOVERY_POLL_MS = 30_000L
 
         /** Short settle window for Android 17/18 AdbWifiNetworkMonitor to bring adbd back up. */
         private const val TRUSTED_NETWORK_SETTLE_MS = 1_500L

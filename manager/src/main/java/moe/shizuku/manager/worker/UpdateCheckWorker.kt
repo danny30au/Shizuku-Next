@@ -71,6 +71,7 @@ class UpdateCheckWorker(context: Context, params: WorkerParameters) :
                 .setConstraints(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .setRequiresBatteryNotLow(true)
                         .build()
                 )
                 .build()

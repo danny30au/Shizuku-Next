@@ -26,7 +26,9 @@ object SwitchIcon {
 
     private data class CacheKey(val name: String, val sizePx: Int)
 
-    private val cache = LruCache<CacheKey, Bitmap>(MAX_CACHE_ENTRIES)
+    private val cacheDelegate = lazy { LruCache<CacheKey, Bitmap>(MAX_CACHE_ENTRIES) }
+    private val cache: LruCache<CacheKey, Bitmap>
+        get() = cacheDelegate.value
 
     /** [image] drawn [sizePx] square in white, or a cached copy of it. */
     fun bitmap(image: ImageVector, sizePx: Int): Bitmap {
@@ -35,7 +37,9 @@ object SwitchIcon {
     }
 
     fun clearCache() {
-        cache.evictAll()
+        if (cacheDelegate.isInitialized()) {
+            cacheDelegate.value.evictAll()
+        }
     }
 
     private fun render(image: ImageVector, sizePx: Int): Bitmap {

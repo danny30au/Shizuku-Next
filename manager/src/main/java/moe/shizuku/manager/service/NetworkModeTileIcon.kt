@@ -18,8 +18,10 @@ import android.util.LruCache
  */
 object NetworkModeTileIcon {
 
-    private const val MAX_CACHE_ENTRIES = 16
-    private val cache = LruCache<String, Icon>(MAX_CACHE_ENTRIES)
+    private const val MAX_CACHE_ENTRIES = 8
+    private val cacheDelegate = lazy { LruCache<String, Icon>(MAX_CACHE_ENTRIES) }
+    private val cache: LruCache<String, Icon>
+        get() = cacheDelegate.value
     private const val CANVAS_SIZE = 192
     private const val MAX_TEXT_WIDTH = 156f
     private const val START_TEXT_SIZE = 104f
@@ -27,7 +29,9 @@ object NetworkModeTileIcon {
     fun get(text: String): Icon = cache.get(text) ?: create(text).also { cache.put(text, it) }
 
     fun clearCache() {
-        cache.evictAll()
+        if (cacheDelegate.isInitialized()) {
+            cacheDelegate.value.evictAll()
+        }
     }
 
     private fun create(text: String): Icon {

@@ -4,11 +4,15 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
@@ -17,9 +21,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.MainActivity
@@ -33,9 +39,13 @@ import moe.shizuku.manager.utils.createChannelCompat
 /**
  * Holds the ringer mode while the keyguard is up.
  *
- * A foreground service, because the thing it watches has no broadcast that says "still locked"
- * and because the watch has to outlive the screen going off. The notification is the price of
+ * A foreground service, because the watch has to outlive the screen going off and react
+ * immediately whenever the ringer mode changes while locked. The notification is the price of
  * that, and the way to the switch that stops it.
+ *
+ * Event-driven via [AudioManager.RINGER_MODE_CHANGED_ACTION] and screen/keyguard broadcasts:
+ * while unlocked or locked with the screen off and the mode already matching, the loop parks on
+ * a conflated channel with zero periodic wakeups.
  *
  * The mode to hold is the last one seen before the keyguard came up. It is written down, so a
  * process the platform kills while locked comes back holding the same one rather than whatever
@@ -48,11 +58,8 @@ class RingerLockService : Service() {
         private const val CHANNEL_ID = "ringer_lock"
         private const val NOTIFICATION_ID = 1457
 
-        /** Slow while there is nothing to hold: only the last unlocked mode is being kept. */
-        private const val UNLOCKED_POLL_MS = 1200L
-
-        /** Fast while locked, so a change is put back before the shade is even closed. */
-        private const val LOCKED_POLL_MS = 300L
+        /** Backoff after an unexpected error before checking state again. */
+        private const val ERROR_BACKOFF_MS = 1_500L
 
         private val running = AtomicBoolean(false)
 
@@ -86,11 +93,18 @@ class RingerLockService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     private var watching: Job? = null
 
     /** The mode the notification currently describes, so it is not posted on every pass. */
     @Volatile
     private var shownMode = RingerLock.NO_MODE
+
+    private val eventReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            wake.trySend(Unit)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -112,6 +126,18 @@ class RingerLockService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        ContextCompat.registerReceiver(
+            this,
+            eventReceiver,
+            IntentFilter().apply {
+                addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+
         watching = scope.launch { watch() }
     }
 
@@ -119,11 +145,16 @@ class RingerLockService : Service() {
      * Sticky, because a process the platform reclaims must come back to a lock that is still up.
      * The mode to hold is in preferences, so the restarted watch enforces the same one.
      */
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        wake.trySend(Unit)
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         running.set(false)
+        runCatching { unregisterReceiver(eventReceiver) }
         scope.cancel()
+        wake.close()
         super.onDestroy()
     }
 
@@ -141,6 +172,7 @@ class RingerLockService : Service() {
 
                 val locked = RingerLock.locked(this)
                 val current = RingerLock.currentMode(this)
+                val interactive = isInteractive()
 
                 if (!locked) {
                     lastUnlocked = current
@@ -149,7 +181,13 @@ class RingerLockService : Service() {
                         held = RingerLock.NO_MODE
                     }
                     notify(RingerLock.NO_MODE)
-                    delay(UNLOCKED_POLL_MS)
+                    awaitNextPass(
+                        BackgroundPollPolicy.ringerLockWaitMs(
+                            locked = false,
+                            interactive = interactive,
+                            restoreFailed = false
+                        )
+                    )
                     continue
                 }
 
@@ -162,6 +200,7 @@ class RingerLockService : Service() {
                     ShizukuSettings.setRingerLockMode(held)
                 }
 
+                var restoreFailed = false
                 if (current != RingerLock.NO_MODE && current != held) {
                     Diag.info(
                         TAG,
@@ -169,18 +208,36 @@ class RingerLockService : Service() {
                             "putting it back to ${RingerLock.modeName(held)}"
                     )
                     if (!RingerLock.setMode(held)) {
+                        restoreFailed = true
                         Diag.warn(TAG, "could not put the ringer mode back; trying again")
                     }
                 }
 
                 notify(held)
-                delay(LOCKED_POLL_MS)
+                awaitNextPass(
+                    BackgroundPollPolicy.ringerLockWaitMs(
+                        locked = true,
+                        interactive = interactive,
+                        restoreFailed = restoreFailed
+                    )
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 Diag.warn(TAG, "sound lock pass failed", e)
-                delay(UNLOCKED_POLL_MS)
+                delay(ERROR_BACKOFF_MS)
             }
+        }
+    }
+
+    private fun isInteractive(): Boolean =
+        getSystemService(PowerManager::class.java)?.isInteractive != false
+
+    private suspend fun awaitNextPass(waitMs: Long) {
+        if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
+            wake.receive()
+        } else {
+            withTimeoutOrNull(waitMs) { wake.receive() }
         }
     }
 

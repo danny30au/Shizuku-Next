@@ -450,7 +450,7 @@ internal class PackageGovernorPlusService(
         enforceCaller("PackageGovernorPlus.getGrantedPermissions")
         if (!PlusShellUtil.isValidPackageName(packageName)) return emptyList()
         val pi = runCatching {
-            Android17Compat.getPackageInfo(packageName!!, PackageManager.GET_PERMISSIONS, callingUserId())
+            Android17Compat.getPackageInfo(packageName!!, PackageManager.GET_PERMISSIONS.toLong(), callingUserId())
         }.getOrNull() ?: return emptyList()
         val perms = pi.requestedPermissions ?: return emptyList()
         val flags = pi.requestedPermissionsFlags ?: return emptyList()

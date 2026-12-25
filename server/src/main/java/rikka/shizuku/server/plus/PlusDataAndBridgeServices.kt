@@ -174,7 +174,7 @@ internal class AppInspectorService(
         if (!PlusShellUtil.isValidPackageName(packageName)) return emptyList()
         val userId = UserHandleCompat.getUserId(Binder.getCallingUid())
         val pi = runCatching {
-            Android17Compat.getPackageInfo(packageName!!, PackageManager.GET_PROVIDERS, userId)
+            Android17Compat.getPackageInfo(packageName!!, PackageManager.GET_PROVIDERS.toLong(), userId)
         }.getOrNull() ?: return emptyList()
         return pi.providers.orEmpty()
             .filter { it.exported && !it.authority.isNullOrEmpty() }
@@ -404,7 +404,7 @@ internal class BackupRestorePlusService(
         enforceCaller("BackupRestorePlus.getPermissionState")
         if (!PlusShellUtil.isValidPackageName(packageName)) return emptyList()
         val pi = runCatching {
-            Android17Compat.getPackageInfo(packageName!!, PackageManager.GET_PERMISSIONS, callingUserId())
+            Android17Compat.getPackageInfo(packageName!!, PackageManager.GET_PERMISSIONS.toLong(), callingUserId())
         }.getOrNull() ?: return emptyList()
         val perms = pi.requestedPermissions ?: return emptyList()
         val flags = pi.requestedPermissionsFlags ?: return emptyList()

@@ -26,8 +26,14 @@ internal object SharedHttpClient {
     fun newBuilder(): OkHttpClient.Builder = base.newBuilder()
 
     fun evictIdleConnections() {
-        if (clientLazy.isInitialized()) {
-            clientLazy.value.connectionPool.evictAll()
+        if (!clientLazy.isInitialized()) return
+        val client = clientLazy.value
+        // Closing idle TLS sockets sends a TLS close_notify alert on the wire, which throws
+        // NetworkOnMainThreadException if called synchronously from onTrimMemory / onActivityStopped.
+        runCatching {
+            client.dispatcher.executorService.execute {
+                runCatching { client.connectionPool.evictAll() }
+            }
         }
     }
 

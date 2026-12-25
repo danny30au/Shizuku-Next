@@ -45,12 +45,14 @@ int is_shizuku_server(int pid, const char *target_name) {
     char buf[4096];
 
     // 1. /proc/<pid>/comm (kernel thread name, truncated to 15 chars)
+    bool comm_read = false;
     snprintf(buf, sizeof(buf), "/proc/%d/comm", pid);
     int fd = open(buf, O_RDONLY | O_CLOEXEC);
     if (fd != -1) {
         ssize_t n = fdgets(buf, sizeof(buf), fd);
         close(fd);
         if (n > 0) {
+            comm_read = true;
             trim(buf);
             if (strcmp(buf, "shizuku_server") == 0 ||
                 strcmp(buf, "shizuku_serve") == 0 ||
@@ -83,22 +85,25 @@ int is_shizuku_server(int pid, const char *target_name) {
         }
     }
 
-    // 3. /proc/<pid>/stat (comm inside parentheses)
-    snprintf(buf, sizeof(buf), "/proc/%d/stat", pid);
-    fd = open(buf, O_RDONLY | O_CLOEXEC);
-    if (fd != -1) {
-        ssize_t n = fdgets(buf, sizeof(buf), fd);
-        close(fd);
-        if (n > 0) {
-            char *open_p = strchr(buf, '(');
-            char *close_p = strrchr(buf, ')');
-            if (open_p && close_p && close_p > open_p) {
-                *close_p = '\0';
-                char *comm = open_p + 1;
-                if (strcmp(comm, "shizuku_server") == 0 ||
-                    strcmp(comm, "shizuku_serve") == 0 ||
-                    (target_name && strcmp(comm, target_name) == 0)) {
-                    return 1;
+    // 3. /proc/<pid>/stat (comm inside parentheses) — only needed if /proc/<pid>/comm failed,
+    // since both expose the same kernel task->comm string.
+    if (!comm_read) {
+        snprintf(buf, sizeof(buf), "/proc/%d/stat", pid);
+        fd = open(buf, O_RDONLY | O_CLOEXEC);
+        if (fd != -1) {
+            ssize_t n = fdgets(buf, sizeof(buf), fd);
+            close(fd);
+            if (n > 0) {
+                char *open_p = strchr(buf, '(');
+                char *close_p = strrchr(buf, ')');
+                if (open_p && close_p && close_p > open_p) {
+                    *close_p = '\0';
+                    char *comm = open_p + 1;
+                    if (strcmp(comm, "shizuku_server") == 0 ||
+                        strcmp(comm, "shizuku_serve") == 0 ||
+                        (target_name && strcmp(comm, target_name) == 0)) {
+                        return 1;
+                    }
                 }
             }
         }

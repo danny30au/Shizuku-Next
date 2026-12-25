@@ -616,7 +616,11 @@ class AdbStartRun(
 
                 val opened = try {
                     AdbStarter.openTcpPort(
-                        applicationContext, wanted, knownWirelessPort = port, hunt = searchHunt
+                        applicationContext,
+                        wanted,
+                        knownWirelessPort = port,
+                        hunt = searchHunt,
+                        knownWirelessPortVerified = portVerified
                     )
                 } catch (e: AdbPairingRequiredException) {
                     throw e

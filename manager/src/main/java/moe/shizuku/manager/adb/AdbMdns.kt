@@ -7,6 +7,8 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.Observer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
@@ -25,6 +27,9 @@ class AdbMdns(
     @Volatile
     private var serviceName: String? = null
 
+    @Volatile
+    private var lastNotified: Pair<String, Int>? = null
+
     // A fresh one for every search: NsdManager refuses a listener it has not finished with, and a
     // search that is stopped and started again straight away has not finished with the last one.
     @Volatile
@@ -38,16 +43,21 @@ class AdbMdns(
      * for while the first is out is refused, and the service is simply never looked at. A
      * device that advertises more than one adb port - the phone's own, a stale announcement, a
      * second adb instance - therefore lost every port after the first to a race that looked like
-     * discovery finding nothing. Queued and resolved one after another instead.
+     * discovery finding nothing. Queued and resolved one after another on API 30-33, and resolved
+     * concurrently via [NsdManager.registerServiceInfoCallback] on API 34+.
      */
     @Volatile
     private var pendingResolve: NsdServiceInfo? = null
     private val resolveQueue = ArrayDeque<NsdServiceInfo>()
+    // Typed as Any so class verification on API 30-33 never references API 34 ServiceInfoCallback.
+    private val serviceInfoCallbacks = LinkedHashMap<String, Any>()
     private val resolveLock = Any()
+    private val notifyLock = Any()
 
     fun start() {
         if (running) return
         running = true
+        lastNotified = null
         listener = DiscoveryListener(this)
         try {
             nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
@@ -63,11 +73,23 @@ class AdbMdns(
     fun stop() {
         if (!running) return
         running = false
+        lastNotified = null
         // Anything still queued belongs to a search that is over, and resolving it would hand
         // a closed flow a port it can no longer use.
+        val callbacksToUnregister: List<Any>
         synchronized(resolveLock) {
             resolveQueue.clear()
             pendingResolve = null
+            callbacksToUnregister = if (serviceInfoCallbacks.isEmpty()) {
+                emptyList()
+            } else {
+                serviceInfoCallbacks.values.toList().also { serviceInfoCallbacks.clear() }
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            for (cb in callbacksToUnregister) {
+                unregisterServiceInfoCallbackApi34(cb)
+            }
         }
         // Asked for whether or not the started callback has arrived yet: discovery can be
         // starting when this is called, and the request to stop it is what ends it either way.
@@ -81,6 +103,10 @@ class AdbMdns(
     }
 
     private fun onServiceFound(info: NsdServiceInfo) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            registerServiceInfoCallbackApi34(info)
+            return
+        }
         synchronized(resolveLock) {
             if (!running) return
             if (pendingResolve == null) {
@@ -91,10 +117,46 @@ class AdbMdns(
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun registerServiceInfoCallbackApi34(info: NsdServiceInfo) {
+        val name = info.serviceName ?: return
+        val callback = Api34ServiceInfoCallback(this, name)
+        val registered = synchronized(resolveLock) {
+            if (!running) return
+            if (serviceInfoCallbacks.containsKey(name) || serviceInfoCallbacks.size >= MAX_RESOLVE_QUEUE) {
+                false
+            } else {
+                serviceInfoCallbacks[name] = callback
+                true
+            }
+        }
+        if (!registered) return
+        try {
+            nsdManager.registerServiceInfoCallback(info, Dispatchers.IO.asExecutor(), callback)
+        } catch (e: Exception) {
+            Log.w(TAG, "registerServiceInfoCallback failed: $name", e)
+            synchronized(resolveLock) {
+                if (serviceInfoCallbacks[name] === callback) {
+                    serviceInfoCallbacks.remove(name)
+                }
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun unregisterServiceInfoCallbackApi34(callback: Any) {
+        runCatching {
+            nsdManager.unregisterServiceInfoCallback(callback as NsdManager.ServiceInfoCallback)
+        }.onFailure {
+            Log.w(TAG, "unregisterServiceInfoCallback failed", it)
+        }
+    }
+
     /**
      * Resolves [info], and forgets it if the platform refuses so the queue is not stuck behind
      * a service that will never answer.
      */
+    @Suppress("DEPRECATION")
     private fun resolve(info: NsdServiceInfo) {
         pendingResolve = info
         try {
@@ -122,7 +184,19 @@ class AdbMdns(
     }
 
     private fun onServiceLost(info: NsdServiceInfo) {
-        if (info.serviceName == serviceName) observer.onChanged("" to -1)
+        val name = info.serviceName
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && name != null) {
+            val removed = synchronized(resolveLock) { serviceInfoCallbacks.remove(name) }
+            if (removed != null) {
+                unregisterServiceInfoCallbackApi34(removed)
+            }
+        }
+        synchronized(notifyLock) {
+            if (running && name == serviceName) {
+                lastNotified = null
+                observer.onChanged("" to -1)
+            }
+        }
     }
 
     private fun onStartDiscoveryFailed() {
@@ -132,22 +206,50 @@ class AdbMdns(
     private fun onServiceResolved(resolvedService: NsdServiceInfo) {
         try {
             if (!running) return
+            @Suppress("DEPRECATION")
             val host = resolvedService.host?.hostAddress ?: return
-            if (running && NetworkInterface.getNetworkInterfaces()
-                    ?.asSequence()
-                    ?.any { networkInterface ->
-                        networkInterface.inetAddresses
-                            .asSequence()
-                            .any { host == it.hostAddress }
-                    } == true
-                && isPortAvailable(host, resolvedService.port)
-            ) {
-                serviceName = resolvedService.serviceName
-                observer.onChanged(host to resolvedService.port)
-            }
+            notifyIfLocalAndListening(resolvedService.serviceName, listOf(host), resolvedService.port)
         } finally {
             drainResolveQueue()
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun onServiceUpdatedApi34(resolvedService: NsdServiceInfo) {
+        if (!running) return
+        val candidates = resolvedService.hostAddresses
+            .mapNotNull { it.hostAddress }
+            .ifEmpty {
+                @Suppress("DEPRECATION")
+                listOfNotNull(resolvedService.host?.hostAddress)
+            }
+        notifyIfLocalAndListening(resolvedService.serviceName, candidates, resolvedService.port)
+    }
+
+    private fun notifyIfLocalAndListening(name: String?, candidates: List<String>, port: Int) {
+        if (!running || candidates.isEmpty() || port !in 1..65535) return
+        val localAddresses = collectLocalAddresses()
+        val host = findMatchingLocalHost(candidates, localAddresses) ?: return
+        if (!running || !isPortAvailable(host, port)) return
+        val pair = host to port
+        synchronized(notifyLock) {
+            if (!running || pair == lastNotified) return
+            serviceName = name
+            lastNotified = pair
+            observer.onChanged(pair)
+        }
+    }
+
+    private fun collectLocalAddresses(): Set<String> {
+        val addresses = HashSet<String>()
+        val interfaces = runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return addresses
+        while (interfaces.hasMoreElements()) {
+            val inetAddresses = interfaces.nextElement().inetAddresses
+            while (inetAddresses.hasMoreElements()) {
+                inetAddresses.nextElement().hostAddress?.let { addresses.add(normalizeHostAddress(it)) }
+            }
+        }
+        return addresses
     }
 
     private fun isPortAvailable(host: String, port: Int): Boolean {
@@ -205,10 +307,75 @@ class AdbMdns(
 
     }
 
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    internal class Api34ServiceInfoCallback(
+        private val adbMdns: AdbMdns,
+        private val name: String
+    ) : NsdManager.ServiceInfoCallback {
+        override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+            Log.w(TAG, "onServiceInfoCallbackRegistrationFailed: $name, code=$errorCode")
+            synchronized(adbMdns.resolveLock) {
+                if (adbMdns.serviceInfoCallbacks[name] === this) {
+                    adbMdns.serviceInfoCallbacks.remove(name)
+                }
+            }
+        }
+
+        override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
+            adbMdns.onServiceUpdatedApi34(serviceInfo)
+        }
+
+        override fun onServiceLost() {
+            val removed = synchronized(adbMdns.resolveLock) {
+                if (adbMdns.serviceInfoCallbacks[name] === this) {
+                    adbMdns.serviceInfoCallbacks.remove(name)
+                } else {
+                    null
+                }
+            }
+            if (removed != null) {
+                adbMdns.unregisterServiceInfoCallbackApi34(removed)
+            }
+            synchronized(adbMdns.notifyLock) {
+                if (adbMdns.running && name == adbMdns.serviceName) {
+                    adbMdns.lastNotified = null
+                    adbMdns.observer.onChanged("" to -1)
+                }
+            }
+        }
+
+        override fun onServiceInfoCallbackUnregistered() {
+            Log.v(TAG, "onServiceInfoCallbackUnregistered: $name")
+        }
+    }
+
     companion object {
         private const val MAX_RESOLVE_QUEUE = 64
         const val TLS_CONNECT = "_adb-tls-connect._tcp"
         const val TLS_PAIRING = "_adb-tls-pairing._tcp"
         const val TAG = "AdbMdns"
     }
+}
+
+internal fun normalizeHostAddress(address: String): String =
+    address.substringBefore('%')
+
+/**
+ * Returns the first candidate host that matches a local network interface address,
+ * preferring IPv4 over IPv6 when both are advertised for the same mDNS service.
+ */
+internal fun findMatchingLocalHost(
+    candidateAddresses: List<String>,
+    localAddresses: Set<String>
+): String? {
+    if (candidateAddresses.isEmpty() || localAddresses.isEmpty()) return null
+    var fallbackIpv6: String? = null
+    for (raw in candidateAddresses) {
+        val normalized = normalizeHostAddress(raw)
+        if (normalized in localAddresses) {
+            if (':' !in normalized) return normalized
+            if (fallbackIpv6 == null) fallbackIpv6 = normalized
+        }
+    }
+    return fallbackIpv6
 }

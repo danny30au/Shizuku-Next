@@ -107,42 +107,6 @@ object ShizukuStateMachine {
                 // A server that is up is one the watchdog may keep up: the boot gate is over
                 // until the next reboot.
                 ShizukuSettings.setServerRanSinceBoot(true)
-                // The server is up, so it can hand us the ADB-only permission the wireless
-                // flow needs the user shouldn't have to reach for a computer for it.
-                grantWriteSecureSettingsIfNeeded()
-                // And the one the no-network start's hotspot needs, which Android 17 leaves
-                // ungranted on a fresh install because its own ask is for a different
-                // permission there - see [localHotspotPermission].
-                grantLocalHotspotPermissionIfNeeded()
-                grantHidingAccessIfListsAreInUse()
-                // And whatever the platform has lost: a block is its state and goes with the
-                // framework - a full reboot or a soft one - while the list of what was blocked is
-                // this app's. This is the first moment there is a server to run the commands
-                // with, and the platform is asked what is still in place rather than a reboot
-                // being guessed at.
-                LabsReapply.putBack()
-                // Remember how the server was launched so later background starts
-                // know whether to use root or wireless debugging (previously done by
-                // the removed HomeViewModel).
-                runCatching {
-                    ShizukuSettings.setLastLaunchMode(
-                        if (Shizuku.getUid() == 0) ShizukuSettings.LaunchMethod.ROOT
-                        else ShizukuSettings.LaunchMethod.ADB
-                    )
-                }
-                // A start this app queued and is still waiting to make is answered by the server
-                // being up, whoever started it: the queued work goes, and with it the "Waiting for
-                // Wi-Fi" notification it left behind over a service that is already running. Left
-                // there, that work would have come due when a network appeared and started a
-                // second server on top of the one that is here now.
-                runCatching { ShizukuReceiverStarter.onServerRunning(appContext) }
-                    .onFailure { Diag.warn("ShizukuStateMachine", "Could not drop the queued start", it) }
-                // Only a start that actually went through STARTING: a server that was already
-                // up when this process started is not a start, and applying the after-start
-                // toggles then would keep undoing the user's changes.
-                if (oldState == State.STARTING) {
-                    disableDebuggingTogglesAfterStartIfAsked()
-                }
             }
             // A deliberate stop (STOPPING -> STOPPED) is where the debugging toggles get
             // switched off, if the settings ask for it.
@@ -170,6 +134,52 @@ object ShizukuStateMachine {
             listeners.forEach { listener ->
                 runCatching { listener(newState) }
                     .onFailure { Diag.warn("ShizukuStateMachine", "A state listener failed", it) }
+            }
+
+            // Post-start housekeeping runs after listeners have been woken (including Starter's
+            // waitForBinder and AdbStarter's earlyDoneWatcher) so slow IPCs and disk reads do not
+            // delay startup completion.
+            if (newState == State.RUNNING) {
+                // A start this app queued and is still waiting to make is answered by the server
+                // being up, whoever started it: the queued work goes, and with it the "Waiting for
+                // Wi-Fi" notification it left behind over a service that is already running. Left
+                // there, that work would have come due when a network appeared and started a
+                // second server on top of the one that is here now.
+                runCatching { ShizukuReceiverStarter.onServerRunning(appContext) }
+                    .onFailure { Diag.warn("ShizukuStateMachine", "Could not drop the queued start", it) }
+
+                val fromStarting = oldState == State.STARTING
+                afterStartScope.launch {
+                    // The server is up, so it can hand us the ADB-only permission the wireless
+                    // flow needs the user shouldn't have to reach for a computer for it.
+                    runCatching { grantWriteSecureSettingsIfNeeded() }
+                    // And the one the no-network start's hotspot needs, which Android 17 leaves
+                    // ungranted on a fresh install because its own ask is for a different
+                    // permission there - see [localHotspotPermission].
+                    runCatching { grantLocalHotspotPermissionIfNeeded() }
+                    runCatching { grantHidingAccessIfListsAreInUse() }
+                    // And whatever the platform has lost: a block is its state and goes with the
+                    // framework - a full reboot or a soft one - while the list of what was blocked is
+                    // this app's. This is the first moment there is a server to run the commands
+                    // with, and the platform is asked what is still in place rather than a reboot
+                    // being guessed at.
+                    runCatching { LabsReapply.putBack() }
+                    // Remember how the server was launched so later background starts
+                    // know whether to use root or wireless debugging (previously done by
+                    // the removed HomeViewModel).
+                    runCatching {
+                        ShizukuSettings.setLastLaunchMode(
+                            if (Shizuku.getUid() == 0) ShizukuSettings.LaunchMethod.ROOT
+                            else ShizukuSettings.LaunchMethod.ADB
+                        )
+                    }
+                    // Only a start that actually went through STARTING: a server that was already
+                    // up when this process started is not a start, and applying the after-start
+                    // toggles then would keep undoing the user's changes.
+                    if (fromStarting) {
+                        disableDebuggingTogglesAfterStartIfAsked()
+                    }
+                }
             }
             Log.d("ShizukuStateMachine", newState.toString())
         }

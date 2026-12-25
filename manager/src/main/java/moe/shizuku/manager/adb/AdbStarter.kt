@@ -460,7 +460,8 @@ object AdbStarter {
         context: Context,
         port: Int,
         knownWirelessPort: Int? = null,
-        hunt: WirelessPortHunt? = null
+        hunt: WirelessPortHunt? = null,
+        knownWirelessPortVerified: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         // Wi-Fi is what keeps wireless debugging and with it the wireless port alive, and
         // without it there is usually nothing to borrow. The no-network start is the
@@ -487,7 +488,11 @@ object AdbStarter {
         // The first round uses the port the caller knows; every later one is a search that the
         // previous round's failure paid for, so the rounds end with the searches.
         for (round in 0..MAX_FRESH_PORT_SEARCHES) {
-            var found: Int? = candidate?.takeIf { isPortListening(it) }
+            var found: Int? = if (round == 0 && knownWirelessPortVerified && candidate != null) {
+                candidate
+            } else {
+                candidate?.takeIf { isPortListening(it) }
+            }
             if (found == null) {
                 val stale = candidate
                 if (stale != null) {

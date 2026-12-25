@@ -247,15 +247,14 @@ class WirelessPortHunt(
                     startDiscovery()
                 }
             }
-            // Where the platform lets an app read it, the wireless port is also in a property the
-            // daemon sets when its server comes up, and that answer does not depend on NsdManager
-            // sending a query on an interface that appeared after the search was registered. A
-            // head unit that waits for Wi-Fi instead of raising a hotspot reads it there; where
-            // the read is refused it is -1 and this does nothing.
-            scope.launch { watchTlsProperty() }
         } else {
             startDiscovery()
         }
+        // Where the platform lets an app read it, the wireless port is also in a property the
+        // daemon sets when its server comes up. Racing this against NsdManager catches a newly
+        // opened port in ~100-300ms instead of waiting 1-5s for mDNS resolution on both normal and
+        // forced starts; where SELinux refuses the read it returns -1 and this is a cheap no-op.
+        scope.launch { watchTlsProperty() }
     }
 
     /** Reports the port in `service.adb.tls.port` whenever it changes and something answers on it. */
@@ -397,9 +396,10 @@ class WirelessPortHunt(
 
         /** Fast initial checks to catch a newly opened TLS port quickly before settling to 1s. */
         internal fun tlsPropertyPollDelayMs(attempt: Int): Long = when {
-            attempt <= 1 -> 200L
-            attempt == 2 -> 400L
-            attempt == 3 -> 500L
+            attempt <= 1 -> 100L
+            attempt == 2 -> 200L
+            attempt == 3 -> 400L
+            attempt == 4 -> 500L
             else -> TLS_PROPERTY_POLL_MS
         }
     }

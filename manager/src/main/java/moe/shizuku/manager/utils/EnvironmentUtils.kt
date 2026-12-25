@@ -44,18 +44,22 @@ object EnvironmentUtils {
         ADB_WIFI_ENABLED
     )
 
-    @JvmStatic
-    fun isWatch(): Boolean {
-        return (appContext.getSystemService(UiModeManager::class.java).currentModeType
-                == Configuration.UI_MODE_TYPE_WATCH)
+    private val cachedIsWatch: Boolean by lazy {
+        appContext.getSystemService(UiModeManager::class.java).currentModeType ==
+            Configuration.UI_MODE_TYPE_WATCH
+    }
+
+    private val cachedIsTelevision: Boolean by lazy {
+        appContext.getSystemService(UiModeManager::class.java).currentModeType ==
+            Configuration.UI_MODE_TYPE_TELEVISION ||
+            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     }
 
     @JvmStatic
-    fun isTelevision(): Boolean {
-        return (appContext.getSystemService(UiModeManager::class.java).currentModeType
-                == Configuration.UI_MODE_TYPE_TELEVISION ||
-                appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK))
-    }
+    fun isWatch(): Boolean = cachedIsWatch
+
+    @JvmStatic
+    fun isTelevision(): Boolean = cachedIsTelevision
 
     fun isTlsSupported(): Boolean {
         return if (isTelevision())
@@ -137,9 +141,17 @@ object EnvironmentUtils {
      */
     fun getAdbTlsPort(): Int = SystemProperties.getInt("service.adb.tls.port", -1)
 
+    @Volatile
+    private var cachedBootCount = -1
+
     /** The platform's count of boots, or -1 where it is not available. */
-    fun getBootCount(): Int =
-        Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    fun getBootCount(): Int {
+        val cached = cachedBootCount
+        if (cached > 0) return cached
+        val count = Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        if (count > 0) cachedBootCount = count
+        return count
+    }
 
     /**
      * Whether the platform's Developer options switch is on.

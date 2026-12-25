@@ -160,11 +160,12 @@ class AdbStarterTest {
 
     @Test
     fun `tlsPropertyPollDelayMs checks fast at first then settles to 1s`() {
-        assertEquals(200L, WirelessPortHunt.tlsPropertyPollDelayMs(0))
-        assertEquals(200L, WirelessPortHunt.tlsPropertyPollDelayMs(1))
-        assertEquals(400L, WirelessPortHunt.tlsPropertyPollDelayMs(2))
-        assertEquals(500L, WirelessPortHunt.tlsPropertyPollDelayMs(3))
-        assertEquals(1_000L, WirelessPortHunt.tlsPropertyPollDelayMs(4))
+        assertEquals(100L, WirelessPortHunt.tlsPropertyPollDelayMs(0))
+        assertEquals(100L, WirelessPortHunt.tlsPropertyPollDelayMs(1))
+        assertEquals(200L, WirelessPortHunt.tlsPropertyPollDelayMs(2))
+        assertEquals(400L, WirelessPortHunt.tlsPropertyPollDelayMs(3))
+        assertEquals(500L, WirelessPortHunt.tlsPropertyPollDelayMs(4))
+        assertEquals(1_000L, WirelessPortHunt.tlsPropertyPollDelayMs(5))
         assertEquals(1_000L, WirelessPortHunt.tlsPropertyPollDelayMs(20))
     }
 

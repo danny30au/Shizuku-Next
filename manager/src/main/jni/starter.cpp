@@ -411,6 +411,8 @@ static int switch_cgroup(bool system_uid) {
     return 0;
 }
 
+static constexpr int MAX_TRACKED_KILLED_PIDS = 16;
+static pid_t s_killed_pids[MAX_TRACKED_KILLED_PIDS];
 static int s_killed_count = 0;
 
 /**
@@ -592,6 +594,9 @@ int main(int argc, char *argv[]) {
         printf("info: found active server process %d\n", pid);
         if (kill(pid, SIGKILL) == 0) {
             printf("info: killed process %d\n", pid);
+            if (s_killed_count < MAX_TRACKED_KILLED_PIDS) {
+                s_killed_pids[s_killed_count] = pid;
+            }
             s_killed_count++;
         } else if (errno == EPERM) {
             // A server this uid cannot kill is usually one another start made, root's
@@ -610,7 +615,22 @@ int main(int argc, char *argv[]) {
         printf("info: no existing server process running\n");
     } else {
         printf("info: cleanly terminated %d existing process(es)\n", s_killed_count);
-        usleep(100000); // give the OS time to reclaim sockets & binder
+        int tracked = s_killed_count < MAX_TRACKED_KILLED_PIDS
+                ? s_killed_count
+                : MAX_TRACKED_KILLED_PIDS;
+        // Poll every 10ms up to 100ms so restarts proceed as soon as the kernel reaps the old
+        // server(s) instead of unconditionally sleeping 100ms.
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            bool any_alive = false;
+            for (int i = 0; i < tracked; ++i) {
+                if (kill(s_killed_pids[i], 0) == 0 || errno != ESRCH) {
+                    any_alive = true;
+                    break;
+                }
+            }
+            if (!any_alive) break;
+            usleep(10000);
+        }
     }
     fflush(stdout);
 

@@ -9,10 +9,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -44,6 +52,7 @@ import moe.shizuku.manager.starter.Starter
 import moe.shizuku.manager.start.AdbStartRun
 import moe.shizuku.manager.worker.AdbStartWorker
 import moe.shizuku.manager.utils.BootTimeline
+import moe.shizuku.manager.utils.DebugSwitchState
 import moe.shizuku.manager.utils.EnvironmentUtils
 import moe.shizuku.manager.utils.SettingsPage
 import moe.shizuku.manager.utils.ShizukuStateMachine
@@ -73,6 +82,12 @@ class WatchdogService : Service() {
      * thing that is broken. See [StartCircuitBreaker] for the failure it answers.
      */
     private val breaker = StartCircuitBreaker(BREAKER_MAX_ATTEMPTS, BREAKER_WINDOW_MS)
+
+    @Volatile
+    private var lastWifiNetworkHandle: Long? = null
+    private var wifiReconnectJob: Job? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var adbWifiSettingsObserver: ContentObserver? = null
 
     private val stateListener: (ShizukuStateMachine.State) -> Unit = { state ->
         // Deliberately not cleared when the server is seen running again: the binder that
@@ -248,9 +263,128 @@ class WatchdogService : Service() {
                 if (!ShizukuSettings.isWatchdogStartAllowed()) continue
                 // The local answer first because it is free; the probe below asks the binder.
                 if (ShizukuStateMachine.isRunning()) continue
+                if (WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
+                        startMethod = ShizukuSettings.getStartMethod(),
+                        hasWifi = EnvironmentUtils.isWifiConnected(),
+                        isAdbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled(),
+                        hasClassicTcpPort = EnvironmentUtils.getAdbTcpPort() > 0,
+                        isTelevision = EnvironmentUtils.isTelevision()
+                    )
+                ) {
+                    pendingRestart = true
+                    continue
+                }
                 checkServerAndRestartIfDead()
             }
         }
+    }
+
+    /**
+     * Reacts to ADB Wi-Fi 2.0 network transitions (joining a different/trusted Wi-Fi network or
+     * `adb_wifi_enabled` flipping back on) by clearing any stale untrusted-network breaker and
+     * scheduling a debounced recovery attempt once `adbd` settles.
+     */
+    private fun scheduleTrustedNetworkRestart(
+        wifiNetworkChanged: Boolean,
+        wirelessDebuggingJustEnabled: Boolean,
+        reason: String
+    ) {
+        serviceScope.launch {
+            if (!WatchdogNetworkPolicy.shouldReactToNetworkOrAdbWifiEvent(
+                    serverRunning = ShizukuStateMachine.isRunning(),
+                    manuallyStopped = ShizukuSettings.getManuallyStopped(),
+                    watchdogStartAllowed = ShizukuSettings.isWatchdogStartAllowed(),
+                    hidingHolding = HidingWatchService.holding(),
+                    startInProgress = AdbStartRun.startInProgress(),
+                    startMethod = ShizukuSettings.getStartMethod()
+                )
+            ) {
+                return@launch
+            }
+
+            if (WatchdogNetworkPolicy.shouldResetBreakerOnTrustedNetworkEvent(
+                    breakerOpen = breaker.open,
+                    isAdbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled(),
+                    wifiNetworkChanged = wifiNetworkChanged,
+                    wirelessDebuggingJustEnabled = wirelessDebuggingJustEnabled
+                )
+            ) {
+                Diag.info(TAG, "Resetting watchdog breaker after $reason")
+                resetBreaker()
+            }
+
+            wifiReconnectJob?.cancel()
+            wifiReconnectJob = serviceScope.launch {
+                delay(TRUSTED_NETWORK_SETTLE_MS)
+                if (ShizukuStateMachine.isRunning() || ShizukuSettings.getManuallyStopped()) return@launch
+                Diag.info(TAG, "Retrying watchdog recovery after $reason")
+                attemptRestart()
+            }
+        }
+    }
+
+    private fun registerTrustedNetworkObservers() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            if (cm != null) {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        val handle = network.networkHandle
+                        val changed = lastWifiNetworkHandle != handle
+                        lastWifiNetworkHandle = handle
+                        scheduleTrustedNetworkRestart(
+                            wifiNetworkChanged = changed,
+                            wirelessDebuggingJustEnabled = false,
+                            reason = "Wi-Fi network available"
+                        )
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (lastWifiNetworkHandle == network.networkHandle) {
+                            lastWifiNetworkHandle = null
+                        }
+                    }
+                }
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                cm.registerNetworkCallback(request, callback)
+                wifiNetworkCallback = callback
+            }
+        }.onFailure { Diag.warn(TAG, "Could not register Wi-Fi recovery observer", it) }
+
+        runCatching {
+            val uri = Settings.Global.getUriFor(ADB_WIFI_ENABLED_SETTING)
+            val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                override fun onChange(selfChange: Boolean) {
+                    if (EnvironmentUtils.wirelessDebuggingState() == DebugSwitchState.ON) {
+                        scheduleTrustedNetworkRestart(
+                            wifiNetworkChanged = false,
+                            wirelessDebuggingJustEnabled = true,
+                            reason = "wireless debugging enabled"
+                        )
+                    }
+                }
+            }
+            contentResolver.registerContentObserver(uri, false, observer)
+            adbWifiSettingsObserver = observer
+        }.onFailure { Diag.warn(TAG, "Could not register adb_wifi_enabled observer", it) }
+    }
+
+    private fun unregisterTrustedNetworkObservers() {
+        wifiReconnectJob?.cancel()
+        wifiReconnectJob = null
+        wifiNetworkCallback?.let { callback ->
+            runCatching {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                cm?.unregisterNetworkCallback(callback)
+            }
+        }
+        wifiNetworkCallback = null
+        adbWifiSettingsObserver?.let { observer ->
+            runCatching { contentResolver.unregisterContentObserver(observer) }
+        }
+        adbWifiSettingsObserver = null
     }
 
     private fun attemptRestart() {
@@ -512,6 +646,7 @@ class WatchdogService : Service() {
             IntentFilter(Intent.ACTION_SHUTDOWN),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        registerTrustedNetworkObservers()
         startRecoveryLoop()
     }
 
@@ -574,6 +709,7 @@ class WatchdogService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterTrustedNetworkObservers()
         serviceScope.cancel()
         pendingRestart = false
         ShizukuStateMachine.removeListener(stateListener)
@@ -791,6 +927,10 @@ class WatchdogService : Service() {
          * still the one who noticed.
          */
         private const val RECOVERY_POLL_MS = 30_000L
+
+        /** Short settle window for Android 17/18 AdbWifiNetworkMonitor to bring adbd back up. */
+        private const val TRUSTED_NETWORK_SETTLE_MS = 1_500L
+        private const val ADB_WIFI_ENABLED_SETTING = "adb_wifi_enabled"
 
         /**
          * How many failed starts inside [BREAKER_WINDOW_MS] mean the start itself is broken.

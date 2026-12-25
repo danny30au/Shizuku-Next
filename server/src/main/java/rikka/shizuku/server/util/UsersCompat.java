@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
+import rikka.hidden.compat.UserManagerApis;
 import rikka.shizuku.server.ServerLog;
 
 /**
@@ -116,6 +117,34 @@ public final class UsersCompat {
         ServerLog.mark("could not read the users of this device: no getUsers signature accepted "
                 + "the call, so apps belonging to any user other than the primary are not listed");
         return Collections.singletonList(0);
+    }
+
+    /**
+     * Metadata for [userId], or null when the platform cannot supply it.
+     *
+     * Falls back to reflection on `IUserManager` if a future platform release changes the compiled
+     * hidden-compat signature of `UserManagerApis.getUserInfo`.
+     */
+    public static UserInfo getUserInfoNoThrow(int userId) {
+        try {
+            return UserManagerApis.getUserInfo(userId);
+        } catch (NoSuchMethodError e) {
+            Object um = userManager();
+            if (um != null) {
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        um,
+                        "getUserInfo",
+                        new Object[]{userId}
+                );
+                if (outcome.ran) {
+                    return outcome.result instanceof UserInfo ? (UserInfo) outcome.result : null;
+                }
+            }
+            return null;
+        } catch (Throwable tr) {
+            Log.w(TAG, "could not read user info for user " + userId, tr);
+            return null;
+        }
     }
 
     /**

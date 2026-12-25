@@ -1,0 +1,175 @@
+package rikka.shizuku.server.util;
+
+import android.util.Log;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Shared reflection helper for invoking hidden system Binder interfaces whose AIDL method
+ * signatures drift across Android releases (for example Android 17's `deviceId` additions and
+ * future Android 18+ overloads).
+ *
+ * Methods are resolved on the public AIDL interface implemented by `$Stub$Proxy` before falling
+ * back to the runtime class, and candidate argument arrays are checked for type compatibility
+ * before invocation so an arity or parameter-type mismatch cleanly advances to the next overload.
+ */
+public final class BinderCompat {
+
+    private static final String TAG = "ShizukuBinderCompat";
+    private static final ConcurrentHashMap<String, List<Method>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+
+    private BinderCompat() {
+    }
+
+    /** Outcome of attempting an overload-matched Binder call. */
+    public static final class Invocation {
+        public final boolean ran;
+        public final Object result;
+        public final Throwable thrown;
+
+        private Invocation(boolean ran, Object result, Throwable thrown) {
+            this.ran = ran;
+            this.result = result;
+            this.thrown = thrown;
+        }
+
+        static Invocation succeeded(Object result) {
+            return new Invocation(true, result, null);
+        }
+
+        static Invocation refused(Throwable thrown) {
+            return new Invocation(false, null, thrown);
+        }
+
+        static Invocation unmatched() {
+            return new Invocation(false, null, null);
+        }
+    }
+
+    /**
+     * Resolves and caches every overload of [methodName] on [target], preferring methods declared on
+     * public interfaces (such as `IPackageManager` / `IActivityManager`) over private `$Stub$Proxy`
+     * nested classes.
+     */
+    public static List<Method> overloads(Object target, String methodName) {
+        if (target == null || methodName == null) {
+            return Collections.emptyList();
+        }
+        Class<?> cls = target.getClass();
+        String key = cls.getName() + "#" + methodName;
+        List<Method> cached = OVERLOAD_CACHE.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        List<Method> found = new ArrayList<>();
+        for (Class<?> iface : cls.getInterfaces()) {
+            if (!Modifier.isPublic(iface.getModifiers())) {
+                continue;
+            }
+            for (Method method : iface.getMethods()) {
+                if (methodName.equals(method.getName())) {
+                    found.add(method);
+                }
+            }
+        }
+        if (found.isEmpty()) {
+            for (Method method : cls.getMethods()) {
+                if (methodName.equals(method.getName())) {
+                    if (!Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
+                        try {
+                            method.setAccessible(true);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    found.add(method);
+                }
+            }
+        }
+        List<Method> immutable = Collections.unmodifiableList(found);
+        List<Method> existing = OVERLOAD_CACHE.putIfAbsent(key, immutable);
+        return existing != null ? existing : immutable;
+    }
+
+    /**
+     * Invokes the first overload of [methodName] on [target] that accepts one of [candidates] in
+     * priority order.
+     *
+     * A signature mismatch advances to the next candidate/overload. An [InvocationTargetException]
+     * means the platform accepted the signature and threw an error itself, so it stops immediately
+     * and exposes the underlying cause in [Invocation.thrown].
+     */
+    public static Invocation invokeFirst(Object target, String methodName, Object[]... candidates) {
+        if (target == null || methodName == null || candidates == null || candidates.length == 0) {
+            return Invocation.unmatched();
+        }
+        List<Method> methods = overloads(target, methodName);
+        if (methods.isEmpty()) {
+            return Invocation.unmatched();
+        }
+
+        for (Object[] args : candidates) {
+            if (args == null) {
+                continue;
+            }
+            for (Method method : methods) {
+                if (!matchesParameters(method.getParameterTypes(), args)) {
+                    continue;
+                }
+                try {
+                    return Invocation.succeeded(method.invoke(target, args));
+                } catch (IllegalArgumentException ignored) {
+                    // Shape mismatch: continue checking remaining overloads/candidates.
+                } catch (InvocationTargetException ex) {
+                    Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+                    Log.w(TAG, methodName + " was refused by the platform", cause);
+                    return Invocation.refused(cause);
+                } catch (Throwable tr) {
+                    Log.w(TAG, methodName + " could not be invoked", tr);
+                    return Invocation.refused(tr);
+                }
+            }
+        }
+        return Invocation.unmatched();
+    }
+
+    /** Whether [args] can be passed to a method declaring [paramTypes], including primitive boxing. */
+    public static boolean matchesParameters(Class<?>[] paramTypes, Object[] args) {
+        if (paramTypes == null || args == null || paramTypes.length != args.length) {
+            return false;
+        }
+        for (int i = 0; i < paramTypes.length; i++) {
+            if (!isAssignable(paramTypes[i], args[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isAssignable(Class<?> paramType, Object arg) {
+        if (arg == null) {
+            return !paramType.isPrimitive();
+        }
+        Class<?> argType = arg.getClass();
+        if (paramType.isAssignableFrom(argType)) {
+            return true;
+        }
+        if (paramType.isPrimitive()) {
+            if (paramType == int.class) return argType == Integer.class;
+            if (paramType == long.class) return argType == Long.class;
+            if (paramType == boolean.class) return argType == Boolean.class;
+            if (paramType == byte.class) return argType == Byte.class;
+            if (paramType == short.class) return argType == Short.class;
+            if (paramType == char.class) return argType == Character.class;
+            if (paramType == float.class) return argType == Float.class;
+            if (paramType == double.class) return argType == Double.class;
+        }
+        return false;
+    }
+}

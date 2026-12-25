@@ -20,7 +20,6 @@ import java.util.Set;
 
 import kotlin.collections.ArraysKt;
 import rikka.hidden.compat.ActivityManagerApis;
-import rikka.hidden.compat.PackageManagerApis;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.hidden.compat.adapter.ProcessObserverAdapter;
 import rikka.hidden.compat.adapter.UidObserverAdapter;
@@ -136,7 +135,7 @@ public class BinderSender {
         if (service == null)
             return;
 
-        List<String> packages = PackageManagerApis.getPackagesForUidNoThrow(uid);
+        List<String> packages = Android17Compat.getPackagesForUidNoThrow(uid);
         if (packages.isEmpty())
             return;
 
@@ -153,7 +152,7 @@ public class BinderSender {
                 if (pid == -1)
                     granted = Android17Compat.checkPermission(PERMISSION_MANAGER, uid) == PackageManager.PERMISSION_GRANTED;
                 else
-                    granted = ActivityManagerApis.checkPermission(PERMISSION_MANAGER, pid, uid) == PackageManager.PERMISSION_GRANTED;
+                    granted = Android17Compat.checkPermission(PERMISSION_MANAGER, pid, uid) == PackageManager.PERMISSION_GRANTED;
 
                 if (granted) {
                     ShizukuService.sendBinderToManager(service, userId);

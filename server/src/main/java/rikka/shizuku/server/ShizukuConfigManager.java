@@ -30,7 +30,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import kotlin.collections.ArraysKt;
-import rikka.hidden.compat.PackageManagerApis;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.shizuku.server.util.InstalledPackagesCompat;
 import rikka.shizuku.server.util.UserHandleCompat;
@@ -423,12 +422,7 @@ public class ShizukuConfigManager extends ConfigManager {
             }
         }
 
-        String[] lookup = null;
-        try {
-            lookup = PackageManagerApis.getPackagesForUid(uid);
-        } catch (Throwable tr) {
-            LOGGER.w(tr, "getPackagesForUid for uid %d", uid);
-        }
+        String[] lookup = Android17Compat.getPackagesForUid(uid);
 
         return UidPackages.of(lookup, named);
     }

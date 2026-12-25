@@ -17,8 +17,6 @@ public final class InstalledPackagesCompat {
     private static final int ANDROID_13 = 33;
     private static final String PARCELED_LIST_SLICE = "android.content.pm.ParceledListSlice";
 
-    private static volatile Class<?> sPackageManagerInterface;
-    private static volatile boolean sPackageManagerInterfaceResolved;
     private static volatile Object sPackageManagerServiceHolder;
     private static volatile Method sPackageManagerGetMethod;
 
@@ -106,20 +104,47 @@ public final class InstalledPackagesCompat {
         if (packageManager == null) {
             throw new IllegalStateException("IPackageManager service is unavailable");
         }
-        Class<?> owner = packageManagerInterface(packageManager);
-        Method method;
-        Object result;
 
+        BinderCompat.Invocation outcome;
         if (Build.VERSION.SDK_INT >= ANDROID_13) {
-            method = owner.getMethod("getInstalledPackages", long.class, int.class);
-            result = invoke(method, packageManager, flags, userId);
+            outcome = BinderCompat.invokeFirst(
+                    packageManager,
+                    "getInstalledPackages",
+                    new Object[]{flags, userId},
+                    new Object[]{flags, 0, userId},
+                    new Object[]{(int) flags, userId}
+            );
         } else {
-            method = owner.getMethod("getInstalledPackages", int.class, int.class);
-            result = invoke(method, packageManager, (int) flags, userId);
+            outcome = BinderCompat.invokeFirst(
+                    packageManager,
+                    "getInstalledPackages",
+                    new Object[]{(int) flags, userId},
+                    new Object[]{flags, userId}
+            );
         }
 
+        if (outcome.thrown != null) {
+            if (outcome.thrown instanceof ReflectiveOperationException) {
+                throw (ReflectiveOperationException) outcome.thrown;
+            }
+            if (outcome.thrown instanceof RuntimeException) {
+                throw (RuntimeException) outcome.thrown;
+            }
+            if (outcome.thrown instanceof Error) {
+                throw (Error) outcome.thrown;
+            }
+            throw new InvocationTargetException(outcome.thrown);
+        }
+        if (!outcome.ran) {
+            throw new NoSuchMethodException("No matching IPackageManager.getInstalledPackages overload");
+        }
+
+        Object result = outcome.result;
         if (result == null) {
             return Collections.emptyList();
+        }
+        if (result instanceof List) {
+            return (List<PackageInfo>) result;
         }
 
         String resultClassName = result.getClass().getName();
@@ -129,31 +154,6 @@ public final class InstalledPackagesCompat {
         }
 
         throw new IllegalStateException("Unsupported getInstalledPackages return type: " + resultClassName);
-    }
-
-    /**
-     * The class to look the method up on: the interface when the object implements it, otherwise
-     * the object's own class. A binder proxy is a private nested class, and a method found on it
-     * cannot be invoked from here, where the interface's is a public one the proxy answers to.
-     */
-    private static Class<?> packageManagerInterface(Object packageManager) {
-        if (!sPackageManagerInterfaceResolved) {
-            synchronized (InstalledPackagesCompat.class) {
-                if (!sPackageManagerInterfaceResolved) {
-                    try {
-                        sPackageManagerInterface = Class.forName("android.content.pm.IPackageManager");
-                    } catch (ClassNotFoundException ignored) {
-                    } finally {
-                        sPackageManagerInterfaceResolved = true;
-                    }
-                }
-            }
-        }
-        Class<?> iface = sPackageManagerInterface;
-        if (iface != null && iface.isInstance(packageManager)) {
-            return iface;
-        }
-        return packageManager.getClass();
     }
 
     private static Object getPackageManager() throws ReflectiveOperationException {

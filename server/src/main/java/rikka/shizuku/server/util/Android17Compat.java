@@ -6,13 +6,11 @@ import android.os.IBinder;
 import android.os.ServiceManager;
 import android.util.Log;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 
+import rikka.hidden.compat.ActivityManagerApis;
 import rikka.hidden.compat.PackageManagerApis;
 import rikka.hidden.compat.PermissionManagerApis;
 import rikka.shizuku.server.ServerLog;
@@ -49,6 +47,9 @@ public class Android17Compat {
 
     private static volatile Object sPermissionManager;
     private static volatile boolean sPermissionManagerFailed;
+
+    private static volatile Object sActivityManager;
+    private static volatile boolean sActivityManagerFailed;
 
     private static Object packageManager() {
         if (sPackageManager == null && !sPackageManagerFailed) {
@@ -88,19 +89,40 @@ public class Android17Compat {
         return sPermissionManager;
     }
 
+    private static Object activityManager() {
+        if (sActivityManager == null && !sActivityManagerFailed) {
+            synchronized (Android17Compat.class) {
+                if (sActivityManager == null && !sActivityManagerFailed) {
+                    try {
+                        IBinder binder = ServiceManager.getService("activity");
+                        Class<?> stub = Class.forName("android.app.IActivityManager$Stub");
+                        sActivityManager = stub.getDeclaredMethod("asInterface", IBinder.class)
+                                .invoke(null, binder);
+                    } catch (Throwable tr) {
+                        sActivityManagerFailed = true;
+                        Log.w(TAG, "no activity manager to fall back on", tr);
+                    }
+                }
+            }
+        }
+        return sActivityManager;
+    }
+
     public static PackageInfo getPackageInfo(String packageName, long flags, int userId) {
         try {
             return PackageManagerApis.getPackageInfoNoThrow(packageName, flags, userId);
         } catch (NoSuchMethodError e) {
             Object pm = packageManager();
             if (pm != null) {
-                for (Method method : overloads(pm, "getPackageInfo")) {
-                    Invocation outcome = invokeFirst(method, pm,
-                            new Object[]{packageName, flags, userId},
-                            new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId});
-                    if (outcome.ran) {
-                        return outcome.result instanceof PackageInfo ? (PackageInfo) outcome.result : null;
-                    }
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        pm,
+                        "getPackageInfo",
+                        new Object[]{packageName, flags, userId},
+                        new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
+                        new Object[]{packageName, (int) flags, userId}
+                );
+                if (outcome.ran) {
+                    return outcome.result instanceof PackageInfo ? (PackageInfo) outcome.result : null;
                 }
                 ServerLog.mark("could not read the package info of " + packageName
                         + ": no getPackageInfo signature on this platform accepted it");
@@ -115,19 +137,61 @@ public class Android17Compat {
         } catch (NoSuchMethodError e) {
             Object pm = packageManager();
             if (pm != null) {
-                for (Method method : overloads(pm, "getApplicationInfo")) {
-                    Invocation outcome = invokeFirst(method, pm,
-                            new Object[]{packageName, flags, userId},
-                            new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId});
-                    if (outcome.ran) {
-                        return outcome.result instanceof ApplicationInfo ? (ApplicationInfo) outcome.result : null;
-                    }
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        pm,
+                        "getApplicationInfo",
+                        new Object[]{packageName, flags, userId},
+                        new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
+                        new Object[]{packageName, (int) flags, userId}
+                );
+                if (outcome.ran) {
+                    return outcome.result instanceof ApplicationInfo ? (ApplicationInfo) outcome.result : null;
                 }
                 ServerLog.mark("could not read the application info of " + packageName
                         + ": no getApplicationInfo signature on this platform accepted it");
             }
             return null;
         }
+    }
+
+    /**
+     * Packages belonging to [uid], or null if the lookup itself could not be completed.
+     *
+     * Returning null on failure (rather than an empty array) preserves the distinction between
+     * "the UID has no packages" and "the lookup failed", which callers like `UidPackages` rely on.
+     */
+    public static String[] getPackagesForUid(int uid) {
+        try {
+            return PackageManagerApis.getPackagesForUid(uid);
+        } catch (NoSuchMethodError e) {
+            Object pm = packageManager();
+            if (pm != null) {
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        pm,
+                        "getPackagesForUid",
+                        new Object[]{uid},
+                        new Object[]{uid, DEVICE_ID_DEFAULT}
+                );
+                if (outcome.ran) {
+                    return outcome.result instanceof String[] ? (String[]) outcome.result : new String[0];
+                }
+                ServerLog.mark("could not read packages for uid " + uid
+                        + ": no getPackagesForUid signature on this platform accepted it");
+            }
+            return null;
+        } catch (Throwable tr) {
+            Log.w(TAG, "getPackagesForUid failed for uid " + uid, tr);
+            return null;
+        }
+    }
+
+    /** Non-null list form of [getPackagesForUid] for callers that iterate directly. */
+    public static List<String> getPackagesForUidNoThrow(int uid) {
+        String[] packages = getPackagesForUid(uid);
+        if (packages == null || packages.length == 0) {
+            return Collections.emptyList();
+        }
+        return Arrays.asList(packages);
     }
 
     /**
@@ -144,17 +208,46 @@ public class Android17Compat {
             Object pm = permissionManager();
             if (pm == null) return android.content.pm.PackageManager.PERMISSION_DENIED;
 
-            for (Method method : overloads(pm, "checkPermission")) {
-                Invocation outcome = invokeFirst(method, pm,
-                        new Object[]{permissionName, packageName, userId},
-                        new Object[]{packageName, permissionName, userId});
-                if (outcome.ran && outcome.result instanceof Integer) {
-                    return (Integer) outcome.result;
-                }
+            BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                    pm,
+                    "checkPermission",
+                    new Object[]{permissionName, packageName, userId},
+                    new Object[]{packageName, permissionName, userId},
+                    new Object[]{permissionName, packageName, DEVICE_ID_DEFAULT, userId},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
+                    new Object[]{permissionName, packageName, DEVICE_ID_DEFAULT_STRING, userId},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId}
+            );
+            if (outcome.ran && outcome.result instanceof Integer) {
+                return (Integer) outcome.result;
             }
             return android.content.pm.PackageManager.PERMISSION_DENIED;
         } catch (Throwable tr) {
             Log.w(TAG, "checkPermission failed", tr);
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+    }
+
+    /** Whether the process ([pid], [uid]) holds [permissionName], with IActivityManager & UID fallback. */
+    public static int checkPermission(String permissionName, int pid, int uid) {
+        try {
+            return ActivityManagerApis.checkPermission(permissionName, pid, uid);
+        } catch (NoSuchMethodError e) {
+            Object am = activityManager();
+            if (am != null) {
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        am,
+                        "checkPermission",
+                        new Object[]{permissionName, pid, uid},
+                        new Object[]{permissionName, pid, uid, DEVICE_ID_DEFAULT}
+                );
+                if (outcome.ran && outcome.result instanceof Integer) {
+                    return (Integer) outcome.result;
+                }
+            }
+            return checkPermission(permissionName, uid);
+        } catch (Throwable tr) {
+            Log.w(TAG, "checkPermission for pid/uid failed", tr);
             return android.content.pm.PackageManager.PERMISSION_DENIED;
         }
     }
@@ -165,15 +258,17 @@ public class Android17Compat {
             return PermissionManagerApis.checkPermission(permissionName, uid);
         } catch (NoSuchMethodError e) {
             Object pm = permissionManager();
-            if (pm == null) return android.content.pm.PackageManager.PERMISSION_DENIED;
-
-            // The permission manager spells this one checkPermission(permission, deviceId, uid)
-            // and the package manager spells it checkUidPermission(uid, permission); both are
-            // tried because the one that exists is the one that answers.
-            for (Method method : overloads(pm, "checkPermission")) {
-                Invocation outcome = invokeFirst(method, pm,
+            if (pm != null) {
+                // The permission manager spells this one checkPermission(permission, deviceId, uid)
+                // and the package manager spells it checkUidPermission(uid, permission); both are
+                // tried because the one that exists is the one that answers.
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        pm,
+                        "checkPermission",
                         new Object[]{permissionName, DEVICE_ID_DEFAULT, uid},
-                        new Object[]{permissionName, uid});
+                        new Object[]{permissionName, DEVICE_ID_DEFAULT_STRING, uid},
+                        new Object[]{permissionName, uid}
+                );
                 if (outcome.ran && outcome.result instanceof Integer) {
                     return (Integer) outcome.result;
                 }
@@ -181,13 +276,14 @@ public class Android17Compat {
 
             Object npm = packageManager();
             if (npm != null) {
-                for (Method method : overloads(npm, "checkUidPermission")) {
-                    Invocation outcome = invokeFirst(method, npm,
-                            new Object[]{uid, permissionName},
-                            new Object[]{permissionName, uid});
-                    if (outcome.ran && outcome.result instanceof Integer) {
-                        return (Integer) outcome.result;
-                    }
+                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                        npm,
+                        "checkUidPermission",
+                        new Object[]{uid, permissionName},
+                        new Object[]{permissionName, uid}
+                );
+                if (outcome.ran && outcome.result instanceof Integer) {
+                    return (Integer) outcome.result;
                 }
             }
             return android.content.pm.PackageManager.PERMISSION_DENIED;
@@ -207,15 +303,16 @@ public class Android17Compat {
             Object pm = permissionManager();
             if (pm == null) return false;
 
-            for (Method method : overloads(pm, "grantRuntimePermission")) {
-                if (invokeFirst(method, pm,
-                        new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
-                        new Object[]{packageName, permissionName, userId},
-                        new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER},
-                        new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER}
-                ).ran) {
-                    return true;
-                }
+            if (BinderCompat.invokeFirst(
+                    pm,
+                    "grantRuntimePermission",
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId},
+                    new Object[]{packageName, permissionName, userId},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER}
+            ).ran) {
+                return true;
             }
 
             ServerLog.mark("could not grant " + permissionName + " to " + packageName
@@ -237,15 +334,16 @@ public class Android17Compat {
             Object pm = permissionManager();
             if (pm == null) return false;
 
-            for (Method method : overloads(pm, "revokeRuntimePermission")) {
-                if (invokeFirst(method, pm,
-                        new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER},
-                        new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER},
-                        new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
-                        new Object[]{packageName, permissionName, userId}
-                ).ran) {
-                    return true;
-                }
+            if (BinderCompat.invokeFirst(
+                    pm,
+                    "revokeRuntimePermission",
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
+                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId},
+                    new Object[]{packageName, permissionName, userId}
+            ).ran) {
+                return true;
             }
 
             ServerLog.mark("could not revoke " + permissionName + " from " + packageName
@@ -255,87 +353,5 @@ public class Android17Compat {
             Log.w(TAG, "revokeRuntimePermission failed", tr);
             return false;
         }
-    }
-
-    private static final ConcurrentHashMap<String, List<Method>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
-
-    /** Every overload of [name], whatever its parameters: the shapes are tried, not guessed. */
-    private static List<Method> overloads(Object target, String name) {
-        Class<?> cls = target.getClass();
-        String key = cls.getName() + "#" + name;
-        return OVERLOAD_CACHE.computeIfAbsent(key, k -> {
-            List<Method> found = new ArrayList<>();
-            // Binder proxies ($Stub$Proxy) are private nested classes; invoking methods declared
-            // on them directly fails with IllegalAccessException unless resolved on the public
-            // interface they implement.
-            for (Class<?> iface : cls.getInterfaces()) {
-                if (!java.lang.reflect.Modifier.isPublic(iface.getModifiers())) {
-                    continue;
-                }
-                for (Method method : iface.getMethods()) {
-                    if (name.equals(method.getName())) {
-                        found.add(method);
-                    }
-                }
-            }
-            if (found.isEmpty()) {
-                for (Method method : cls.getMethods()) {
-                    if (name.equals(method.getName())) {
-                        if (!java.lang.reflect.Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
-                            try {
-                                method.setAccessible(true);
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                        found.add(method);
-                    }
-                }
-            }
-            return Collections.unmodifiableList(found);
-        });
-    }
-
-    /**
-     * What came of trying a method with a list of argument shapes.
-     *
-     * [ran] rather than a null result, because a call that ran and returned null is an answer
-     * (a package that is not installed) and not the same thing as a call that was never made.
-     */
-    private static final class Invocation {
-        boolean ran;
-        Object result;
-    }
-
-    /**
-     * Runs the first of [candidates] that the method accepts.
-     *
-     * IllegalArgumentException is how reflection reports a list that does not fit the method,
-     * and that is the only case worth trying another spelling for.
-     * InvocationTargetException means the call reached the platform and the platform refused
-     * it, which is an answer rather than a wrong guess, so it is not retried as one.
-     */
-    private static Invocation invokeFirst(Method method, Object target, Object[]... candidates) {
-        Invocation outcome = new Invocation();
-        int paramCount = method.getParameterTypes().length;
-
-        for (Object[] args : candidates) {
-            if (paramCount != args.length) continue;
-
-            try {
-                outcome.result = method.invoke(target, args);
-                outcome.ran = true;
-                return outcome;
-            } catch (IllegalArgumentException ex) {
-                // A shape this method does not take: the next candidate is for it.
-            } catch (InvocationTargetException ex) {
-                Log.w(TAG, method.getName() + " was refused by the platform", ex.getCause());
-                return outcome;
-            } catch (Throwable tr) {
-                Log.w(TAG, method.getName() + " could not be invoked", tr);
-                return outcome;
-            }
-        }
-
-        return outcome;
     }
 }

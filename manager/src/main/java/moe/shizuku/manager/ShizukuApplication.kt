@@ -1,9 +1,11 @@
 package moe.shizuku.manager
 
+import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import com.topjohnwu.superuser.Shell
@@ -26,6 +28,7 @@ import moe.shizuku.manager.ui.screen.clearRepoBannerCache
 import moe.shizuku.manager.utils.AppLocale
 import moe.shizuku.manager.utils.BootTimeline
 import moe.shizuku.manager.utils.Diag
+import moe.shizuku.manager.utils.MemoryTrimPolicy
 import moe.shizuku.manager.worker.UpdateCheckWorker
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.core.util.BuildUtils.atLeast30
@@ -36,17 +39,33 @@ class ShizukuApplication : Application() {
 
     companion object {
 
+        @Volatile
+        var hiddenApiBypassError: Throwable? = null
+            private set
+
         init {
             logd("ShizukuApplication", "init")
 
             Shell.setDefaultBuilder(Shell.Builder.create().setFlags(Shell.FLAG_REDIRECT_STDERR))
             if (Build.VERSION.SDK_INT >= 28) {
-                HiddenApiBypass.setHiddenApiExemptions("")
+                hiddenApiBypassError = runCatching {
+                    HiddenApiBypass.setHiddenApiExemptions("")
+                }.exceptionOrNull()
+                hiddenApiBypassError?.let {
+                    Log.w(
+                        "ShizukuApplication",
+                        "HiddenApiBypass initialization failed on API ${Build.VERSION.SDK_INT}",
+                        it
+                    )
+                }
             }
             if (atLeast30) {
                 System.loadLibrary("adb")
             }
         }
+
+        fun isHiddenApiBypassActive(): Boolean =
+            Build.VERSION.SDK_INT < 28 || hiddenApiBypassError == null
 
         lateinit var application: ShizukuApplication
             private set
@@ -54,6 +73,33 @@ class ShizukuApplication : Application() {
         lateinit var appContext: Context
             private set
 
+    }
+
+    private var startedActivities = 0
+
+    private val uiVisibilityCallbacks = object : ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+
+        override fun onActivityStarted(activity: Activity) {
+            startedActivities += 1
+        }
+
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+
+        override fun onActivityStopped(activity: Activity) {
+            startedActivities = (startedActivities - 1).coerceAtLeast(0)
+            if (MemoryTrimPolicy.shouldEvictUiCachesWhenBackgrounded(
+                    startedActivities = startedActivities,
+                    changingConfigurations = activity.isChangingConfigurations
+                )
+            ) {
+                evictUiBitmapCaches()
+            }
+        }
+
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
     }
 
     private fun init(context: Context) {
@@ -65,6 +111,13 @@ class ShizukuApplication : Application() {
             "ShizukuApplication",
             "Process started, ${BootTimeline.sinceBoot()}, user unlocked: ${context.isUserUnlockedCompat()}"
         )
+        hiddenApiBypassError?.let {
+            Diag.warn(
+                "ShizukuApplication",
+                "HiddenApiBypass unavailable on API ${Build.VERSION.SDK_INT}; continuing without hidden-API exemptions",
+                it
+            )
+        }
         // A reboot starts the server's run over: with start on boot off it is down on purpose,
         // and the watchdog must not read that as a crash. The app is started at boot by
         // WorkManager even when the boot receiver is disabled, so this is where it is noticed.
@@ -162,13 +215,13 @@ class ShizukuApplication : Application() {
         application = this
         appContext = applicationContext
         recordCrashes()
+        registerActivityLifecycleCallbacks(uiVisibilityCallbacks)
         init(this)
     }
 
-    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (MemoryTrimPolicy.shouldEvictUiCachesOnTrim(level, Build.VERSION.SDK_INT)) {
             evictUiBitmapCaches()
         }
     }

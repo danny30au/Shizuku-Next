@@ -121,10 +121,12 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     }
 
     private static void waitSystemService(String name) {
+        long delayMs = 100L;
         while (ServiceManager.getService(name) == null) {
             try {
-                LOGGER.i("service " + name + " is not started, wait 1s.");
-                Thread.sleep(1000);
+                LOGGER.i("service " + name + " is not started, wait " + delayMs + "ms.");
+                Thread.sleep(delayMs);
+                delayMs = Math.min(delayMs * 2L, 1000L);
             } catch (InterruptedException e) {
                 LOGGER.w(e.getMessage(), e);
                 Thread.currentThread().interrupt();

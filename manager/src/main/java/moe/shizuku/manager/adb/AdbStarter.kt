@@ -13,15 +13,18 @@ import javax.net.ssl.SSLException
 import java.net.SocketTimeoutException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbClient
 import moe.shizuku.manager.adb.AdbKey
-import moe.shizuku.manager.adb.PreferenceAdbKeyStore
 import moe.shizuku.manager.start.ConnectFailureKind
 import moe.shizuku.manager.start.MAX_FRESH_PORT_SEARCHES
 import moe.shizuku.manager.start.PortRetryDecision
@@ -119,7 +122,7 @@ object AdbStarter {
         log?.invoke("Starting with wireless adb...\n")
 
         withContext(Dispatchers.IO) {
-            val key = runCatching { AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku") }
+            val key = runCatching { AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku") }
                 .getOrElse {
                     if (it is CancellationException) throw it
                     else throw AdbKeyException(it)
@@ -250,19 +253,33 @@ object AdbStarter {
         readAndLogPids(port)
     }
 
+    internal const val STARTED_PID_SEPARATOR = "---"
+
+    /** Parses the combined `pidof shizuku_server; echo ---; pidof adbd` output into `(server, adbd)`. */
+    internal fun parseStartedPids(output: String?): Pair<Int, Int> {
+        if (output.isNullOrBlank()) return 0 to 0
+        val parts = output.split(STARTED_PID_SEPARATOR, limit = 2)
+        val server = parts.getOrNull(0)?.trim()?.lineSequence()
+            ?.flatMap { it.splitToSequence(' ', '\t') }
+            ?.mapNotNull { it.toIntOrNull() }
+            ?.firstOrNull { it > 0 } ?: 0
+        val adbd = parts.getOrNull(1)?.trim()?.lineSequence()
+            ?.flatMap { it.splitToSequence(' ', '\t') }
+            ?.mapNotNull { it.toIntOrNull() }
+            ?.firstOrNull { it > 0 } ?: 0
+        return server to adbd
+    }
+
     private fun readAndLogPids(port: Int) {
-        val serverOut = runShellCommand("pidof shizuku_server")
-        val adbdOut = runShellCommand("pidof adbd")
-        val server = serverOut?.trim()?.toIntOrNull() ?: 0
-        val adbd = adbdOut?.trim()?.toIntOrNull() ?: 0
+        val combinedOut = runShellCommand("pidof shizuku_server; echo $STARTED_PID_SEPARATOR; pidof adbd")
+        val (server, adbd) = parseStartedPids(combinedOut)
 
         // Said rather than hidden: a zero here means the shell could not answer, not that there
         // are no such processes, and the two look identical in the line below without this.
         if (server == 0 || adbd == 0) {
             Diag.warn(
                 TAG,
-                "Could not read the pids (shizuku_server: '${serverOut.orEmpty()}', " +
-                    "adbd: '${adbdOut.orEmpty()}')"
+                "Could not read the pids (combined: '${combinedOut.orEmpty()}')"
             )
         }
 
@@ -355,7 +372,7 @@ object AdbStarter {
         ShizukuStateMachine.set(ShizukuStateMachine.State.STOPPING)
 
         val outcome = runCatching {
-            val key = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
+            val key = AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
             AdbClient("127.0.0.1", port, key).use { client ->
                 connectWithRetry(client)
                 client.command("usb:")
@@ -420,7 +437,7 @@ object AdbStarter {
         // abort the attempt wireless debugging may already be on.
         context.writeGlobalSetting("adb_wifi_enabled", 1)
 
-        val key = AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
+        val key = AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
         val failed = mutableSetOf<Int>()
         var searches = 0
         var candidate = knownWirelessPort
@@ -576,23 +593,57 @@ object AdbStarter {
      */
     suspend fun isPortListening(port: Int, host: String = "127.0.0.1"): Boolean =
         withContext(Dispatchers.IO) {
-            if (port <= 0) return@withContext false
-            runCatching {
-                Socket().use { it.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
-            }.isSuccess
+            if (port !in 1..65535 || !currentCoroutineContext().isActive) return@withContext false
+            val socket = Socket()
+            val handle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { socket.close() }
+            }
+            val success = try {
+                socket.use { it.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            } finally {
+                handle?.dispose()
+            }
+            currentCoroutineContext().ensureActive()
+            success
         }
 
     /**
      * The first of [candidates] that something is listening on, or null when none answers.
      *
-     * The ports worth trying before searching for one: the port the setting names, the port the last
-     * start used, and the classic port this app would open. A wireless port is random per boot, so
-     * the remembered one is what turns a start that spent fifteen seconds searching into one that
-     * connects - and a candidate that answers but is not adbd is no worse than a wrong guess, since
-     * the handshake fails at once rather than hanging.
+     * Probes distinct candidate ports concurrently while preserving priority order: the first
+     * listening port in [candidates] wins, and lower-priority probes are cancelled immediately.
      */
     suspend fun firstListening(candidates: List<Int>, host: String = "127.0.0.1"): Int? =
-        candidates.filter { it > 0 }.distinct().firstOrNull { isPortListening(it, host) }
+        withContext(Dispatchers.IO) {
+            firstListeningFromProbe(candidates) { port -> isPortListening(port, host) }
+        }
+
+    internal suspend fun firstListeningFromProbe(
+        candidates: List<Int>,
+        probe: suspend (Int) -> Boolean
+    ): Int? {
+        val unique = candidates.filter { it in 1..65535 }.distinct()
+        if (unique.isEmpty()) return null
+        if (unique.size == 1) return unique[0].takeIf { probe(it) }
+        return coroutineScope {
+            val deferreds = unique.map { port -> async { probe(port) } }
+            try {
+                for (i in unique.indices) {
+                    if (deferreds[i].await()) {
+                        return@coroutineScope unique[i]
+                    }
+                }
+                null
+            } finally {
+                deferreds.forEach { it.cancel() }
+            }
+        }
+    }
 
     /**
      * Bounds one probe. Nothing listening on the loopback refuses at once, so this only ever covers
@@ -601,12 +652,19 @@ object AdbStarter {
      */
     private const val CONNECT_TIMEOUT_MS = 250
 
+    /** Adaptive delay between port-readiness probes after `tcpip:` restarts adbd. */
+    internal fun portPollDelayMs(attempt: Int): Long {
+        val step = (attempt.coerceAtLeast(0) + 1) * 50L
+        return step.coerceAtMost(250L)
+    }
+
     private suspend fun waitForPortAvailable(
         host: String,
         port: Int,
         timeoutMs: Long = 15_000L
     ): Boolean = withContext(Dispatchers.IO) {
         val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        var attempt = 0
         while (System.nanoTime() < deadlineNanos) {
             currentCoroutineContext().ensureActive()
             try {
@@ -617,7 +675,9 @@ object AdbStarter {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                delay(300)
+                val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) break
+                delay(minOf(portPollDelayMs(attempt++), remainingMs))
             }
         }
         false
@@ -659,11 +719,19 @@ object AdbStarter {
 
     private const val CONNECT_ATTEMPTS = 5
 
+    /** Escalating delay (ms) before retrying a transient connection failure. */
+    internal fun connectRetryDelayMs(failedAttempt: Int): Long = when (failedAttempt) {
+        1 -> 150L
+        2 -> 300L
+        3 -> 600L
+        else -> 1_000L
+    }
+
     private suspend fun connectWithRetry(client: AdbClient, maxAttempts: Int = CONNECT_ATTEMPTS) {
         var delayTime = 0L
         for (attempt in 1..maxAttempts) {
             try {
-                delay(delayTime)
+                if (delayTime > 0L) delay(delayTime)
                 client.connectForPairing()
                 break
             } catch (e: Exception) {
@@ -676,7 +744,7 @@ object AdbStarter {
                     e is AdbPairingRequiredException
                 ) throw e
                 client.close()
-                delayTime += 1000
+                delayTime = connectRetryDelayMs(attempt)
             }
         }
     }

@@ -261,6 +261,7 @@ class WirelessPortHunt(
     /** Reports the port in `service.adb.tls.port` whenever it changes and something answers on it. */
     private suspend fun watchTlsProperty() {
         var reported = -1
+        var attempt = 0
         while (currentCoroutineContext().isActive) {
             // A failed read is no answer, not the end of the hunt: what this scope throws ends it.
             val port = runCatching { EnvironmentUtils.getAdbTlsPort() }.getOrDefault(-1)
@@ -268,8 +269,9 @@ class WirelessPortHunt(
                 reported = port
                 WirelessPortLog.resolved(port, StartTransport.PortSource.TLS_PROPERTY)
                 state.update { it.copy(port = port) }
+                attempt = 0
             }
-            delay(TLS_PROPERTY_POLL_MS)
+            delay(tlsPropertyPollDelayMs(attempt++))
         }
     }
 
@@ -389,8 +391,16 @@ class WirelessPortHunt(
         scope.cancel()
     }
 
-    private companion object {
-        /** How often the forced search looks at the wireless port's property. */
+    internal companion object {
+        /** How often the forced search looks at the wireless port's property once settled. */
         const val TLS_PROPERTY_POLL_MS = 1_000L
+
+        /** Fast initial checks to catch a newly opened TLS port quickly before settling to 1s. */
+        internal fun tlsPropertyPollDelayMs(attempt: Int): Long = when {
+            attempt <= 1 -> 200L
+            attempt == 2 -> 400L
+            attempt == 3 -> 500L
+            else -> TLS_PROPERTY_POLL_MS
+        }
     }
 }

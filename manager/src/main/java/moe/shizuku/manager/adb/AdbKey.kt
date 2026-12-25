@@ -17,7 +17,6 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.cert.X509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
-import rikka.core.ktx.unsafeLazy
 import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.net.Socket
@@ -56,9 +55,58 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
         private const val MODE_SOFTWARE = "software"
         private const val PREF_ENCRYPTION_MODE = "adbkey_encryption_mode"
         private const val PREF_SOFTWARE_KEY = "adbkey_software_key"
+        internal const val PREF_ADB_KEY = "adbkey"
 
         private const val IV_SIZE_IN_BYTES = 12
         private const val TAG_SIZE_IN_BYTES = 16
+
+        private class CachedKey(
+            val ciphertext: String,
+            val mode: String?,
+            val softwareKey: String?,
+            val name: String,
+            val key: AdbKey
+        )
+
+        @Volatile
+        private var cachedKey: CachedKey? = null
+
+        /**
+         * Returns a cached [AdbKey] when the stored key material and encryption metadata have not
+         * changed, avoiding repeated AndroidKeyStore IPC, decryption, and certificate building.
+         */
+        @Synchronized
+        internal fun loadOrCached(
+            preferences: SharedPreferences,
+            name: String = "shizuku"
+        ): AdbKey {
+            val ciphertext = preferences.getString(PREF_ADB_KEY, null)
+            val mode = preferences.getString(PREF_ENCRYPTION_MODE, null)
+            val softwareKey = preferences.getString(PREF_SOFTWARE_KEY, null)
+            val current = cachedKey
+            if (current != null &&
+                ciphertext != null &&
+                current.name == name &&
+                current.ciphertext == ciphertext &&
+                current.mode == mode &&
+                current.softwareKey == softwareKey
+            ) {
+                return current.key
+            }
+
+            val loaded = AdbKey(PreferenceAdbKeyStore(preferences), name)
+            val savedCiphertext = preferences.getString(PREF_ADB_KEY, null)
+            if (savedCiphertext != null) {
+                cachedKey = CachedKey(
+                    ciphertext = savedCiphertext,
+                    mode = preferences.getString(PREF_ENCRYPTION_MODE, null),
+                    softwareKey = preferences.getString(PREF_SOFTWARE_KEY, null),
+                    name = name,
+                    key = loaded
+                )
+            }
+            return loaded
+        }
 
         private val PADDING = byteArrayOf(
                 0x00, 0x01, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -85,15 +133,13 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
     private val encryptionKey: Key
 
     private val privateKey: RSAPrivateKey
-    private val publicKey: RSAPublicKey
-    private val certificate: X509Certificate
 
-    init {
-        this.encryptionKey = getOrCreateEncryptionKey()
+    private val publicKey: RSAPublicKey by lazy {
+        KeyFactory.getInstance("RSA")
+            .generatePublic(RSAPublicKeySpec(privateKey.modulus, RSAKeyGenParameterSpec.F4)) as RSAPublicKey
+    }
 
-        this.privateKey = getOrCreatePrivateKey()
-        this.publicKey = KeyFactory.getInstance("RSA").generatePublic(RSAPublicKeySpec(privateKey.modulus, RSAKeyGenParameterSpec.F4)) as RSAPublicKey
-
+    private val certificate: X509Certificate by lazy {
         val signer = JcaContentSignerBuilder("SHA256withRSA").build(privateKey)
         val x509Certificate = X509v3CertificateBuilder(X500Name("CN=00"),
                 BigInteger.ONE,
@@ -103,11 +149,16 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
                 X500Name("CN=00"),
                 SubjectPublicKeyInfo.getInstance(publicKey.encoded)
         ).build(signer)
-        this.certificate = CertificateFactory.getInstance("X.509")
+        CertificateFactory.getInstance("X.509")
                 .generateCertificate(ByteArrayInputStream(x509Certificate.encoded)) as X509Certificate
     }
 
-    val adbPublicKey: ByteArray by unsafeLazy {
+    init {
+        this.encryptionKey = getOrCreateEncryptionKey()
+        this.privateKey = getOrCreatePrivateKey()
+    }
+
+    val adbPublicKey: ByteArray by lazy {
         publicKey.adbEncoded(name)
     }
 
@@ -386,7 +437,7 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
             }
 
     @delegate:RequiresApi(Build.VERSION_CODES.R)
-    val sslContext: SSLContext by unsafeLazy {
+    val sslContext: SSLContext by lazy {
         val sslContext = SSLContext.getInstance("TLSv1.3")
         sslContext.init(arrayOf(keyManager), arrayOf(trustManager), SecureRandom())
         sslContext
@@ -407,7 +458,7 @@ interface AdbKeyStore {
 
 class PreferenceAdbKeyStore(private val preference: SharedPreferences) : AdbKeyStore {
 
-    private val preferenceKey = "adbkey"
+    private val preferenceKey = AdbKey.PREF_ADB_KEY
 
     override fun put(bytes: ByteArray) {
         preference.edit { putString(preferenceKey, String(Base64.encode(bytes, Base64.NO_WRAP))) }

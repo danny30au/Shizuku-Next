@@ -32,11 +32,14 @@ class AdbRootUnavailableException(message: String? = null, cause: Throwable? = n
 object AdbRoot {
 
     /** How long adbd is given to notice a root/unroot request before it is read back. */
-    private const val SETTLE_DELAY_MS = 600L
+    private const val SETTLE_DELAY_MS = 200L
 
     /** A daemon restart can also have to bring a wireless listener back up. */
     private const val RESTART_TIMEOUT_MS = 10_000L
     private const val RETRY_DELAY_MS = 300L
+
+    internal fun retryDelayMs(attempt: Int): Long =
+        ((attempt.coerceAtLeast(0) + 1) * 100L).coerceAtMost(RETRY_DELAY_MS)
 
     /**
      * Whether this build is allowed to run adbd as root.
@@ -57,7 +60,7 @@ object AdbRoot {
         if (port <= 0) return@withContext false
 
         val key = runCatching {
-            AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
+            AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
         }.getOrElse {
             Diag.warn(TAG, "The ADB key is not available", it)
             return@withContext false
@@ -98,6 +101,7 @@ object AdbRoot {
 
         delay(SETTLE_DELAY_MS)
         val deadline = SystemClock.elapsedRealtime() + RESTART_TIMEOUT_MS
+        var attempt = 0
         while (SystemClock.elapsedRealtime() < deadline) {
             val uid = readUid(port, key)
             if (root && uid == 0) {
@@ -108,7 +112,7 @@ object AdbRoot {
                 Diag.info(TAG, "adbd is back to uid $uid on port $port")
                 return@withContext true
             }
-            delay(RETRY_DELAY_MS)
+            delay(retryDelayMs(attempt++))
         }
 
         Diag.warn(

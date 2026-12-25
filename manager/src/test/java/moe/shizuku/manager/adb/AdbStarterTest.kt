@@ -1,5 +1,7 @@
 package moe.shizuku.manager.adb
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,9 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * The decision in front of closing the classic ADB port.
+ * The decision in front of closing the classic ADB port, plus startup probing and timing helpers.
  *
  * Closing it is `usb:` on adbd, not a change to a port, so it can take away the session the phone
  * is currently being debugged over. Which of those states the phone is in is checked here rather
@@ -75,5 +78,112 @@ class AdbStarterTest {
     fun `a port that is not a number at all is not listening`() = runBlocking {
         assertFalse(AdbStarter.isPortListening(0))
         assertFalse(AdbStarter.isPortListening(-1))
+        assertFalse(AdbStarter.isPortListening(65536))
+    }
+
+    // -- parallel candidate probing ---------------------------------------------------------------
+
+    @Test
+    fun `firstListeningFromProbe preserves priority order even when a later port answers faster`() = runBlocking {
+        val result = AdbStarter.firstListeningFromProbe(listOf(5555, 37000, 37001)) { port ->
+            when (port) {
+                5555 -> {
+                    delay(40)
+                    true
+                }
+                37000 -> true
+                else -> false
+            }
+        }
+        assertEquals(5555, result)
+    }
+
+    @Test
+    fun `firstListeningFromProbe skips invalid and duplicate ports`() = runBlocking {
+        val calls = AtomicInteger(0)
+        val result = AdbStarter.firstListeningFromProbe(listOf(-1, 0, 70000, 5555, 5555, 37000)) { port ->
+            calls.incrementAndGet()
+            port == 37000
+        }
+        assertEquals(37000, result)
+        assertEquals(2, calls.get())
+    }
+
+    @Test
+    fun `firstListeningFromProbe returns null when no valid candidate listens`() = runBlocking {
+        assertNull(AdbStarter.firstListeningFromProbe(listOf(0, -5)) { true })
+        assertNull(AdbStarter.firstListeningFromProbe(listOf(5555, 37000)) { false })
+    }
+
+    @Test
+    fun `firstListeningFromProbe runs multiple probes concurrently`() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val result = AdbStarter.firstListeningFromProbe(listOf(5555, 37000)) { port ->
+            if (port == 5555) {
+                firstStarted.complete(Unit)
+                secondStarted.await()
+                false
+            } else {
+                secondStarted.complete(Unit)
+                firstStarted.await()
+                true
+            }
+        }
+        assertEquals(37000, result)
+    }
+
+    // -- adaptive startup backoffs ----------------------------------------------------------------
+
+    @Test
+    fun `portPollDelayMs ramps quickly and caps at 250ms`() {
+        assertEquals(50L, AdbStarter.portPollDelayMs(-1))
+        assertEquals(50L, AdbStarter.portPollDelayMs(0))
+        assertEquals(100L, AdbStarter.portPollDelayMs(1))
+        assertEquals(150L, AdbStarter.portPollDelayMs(2))
+        assertEquals(200L, AdbStarter.portPollDelayMs(3))
+        assertEquals(250L, AdbStarter.portPollDelayMs(4))
+        assertEquals(250L, AdbStarter.portPollDelayMs(10))
+    }
+
+    @Test
+    fun `connectRetryDelayMs escalates faster than linear 1s steps`() {
+        assertEquals(150L, AdbStarter.connectRetryDelayMs(1))
+        assertEquals(300L, AdbStarter.connectRetryDelayMs(2))
+        assertEquals(600L, AdbStarter.connectRetryDelayMs(3))
+        assertEquals(1_000L, AdbStarter.connectRetryDelayMs(4))
+        assertEquals(1_000L, AdbStarter.connectRetryDelayMs(10))
+    }
+
+    @Test
+    fun `tlsPropertyPollDelayMs checks fast at first then settles to 1s`() {
+        assertEquals(200L, WirelessPortHunt.tlsPropertyPollDelayMs(0))
+        assertEquals(200L, WirelessPortHunt.tlsPropertyPollDelayMs(1))
+        assertEquals(400L, WirelessPortHunt.tlsPropertyPollDelayMs(2))
+        assertEquals(500L, WirelessPortHunt.tlsPropertyPollDelayMs(3))
+        assertEquals(1_000L, WirelessPortHunt.tlsPropertyPollDelayMs(4))
+        assertEquals(1_000L, WirelessPortHunt.tlsPropertyPollDelayMs(20))
+    }
+
+    @Test
+    fun `AdbRoot retryDelayMs ramps from 100ms to 300ms`() {
+        assertEquals(100L, AdbRoot.retryDelayMs(-1))
+        assertEquals(100L, AdbRoot.retryDelayMs(0))
+        assertEquals(200L, AdbRoot.retryDelayMs(1))
+        assertEquals(300L, AdbRoot.retryDelayMs(2))
+        assertEquals(300L, AdbRoot.retryDelayMs(9))
+    }
+
+    // -- combined pidof output parsing ------------------------------------------------------------
+
+    @Test
+    fun `parseStartedPids handles normal, multi-pid, partial, and empty output`() {
+        assertEquals(1234 to 567, AdbStarter.parseStartedPids("1234\n---\n567\n"))
+        assertEquals(1234 to 567, AdbStarter.parseStartedPids("1234 9999\n---\n567 888\n"))
+        assertEquals(0 to 567, AdbStarter.parseStartedPids("\n---\n567\n"))
+        assertEquals(1234 to 0, AdbStarter.parseStartedPids("1234\n---\n"))
+        assertEquals(0 to 0, AdbStarter.parseStartedPids(null))
+        assertEquals(0 to 0, AdbStarter.parseStartedPids(""))
+        assertEquals(0 to 0, AdbStarter.parseStartedPids("not a pid\n---\n-42 0\n"))
     }
 }

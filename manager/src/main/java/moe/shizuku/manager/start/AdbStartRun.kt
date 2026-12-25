@@ -409,15 +409,12 @@ class AdbStartRun(
                 remembered = lastPort.takeIf { verdict == StartTransport.RememberedPort.USABLE },
                 appTcpPort = ShizukuSettings.getTcpPort()
             )
-            var live: StartTransport.PortCandidate? = null
+            val livePortFound = AdbStarter.firstListening(candidates.map { it.port })
+            val liveFound = livePortFound?.let { p -> candidates.firstOrNull { it.port == p } }
             for (candidate in candidates) {
-                if (AdbStarter.isPortListening(candidate.port)) {
-                    live = candidate
-                    break
-                }
+                if (candidate == liveFound) break
                 WirelessPortLog.rejected(candidate.port, candidate.source, "nothing answers on it")
             }
-            val liveFound = live
             val livePort = liveFound?.port
             // Said every time, not only when one answers: "the search ran because nothing was
             // listening" and "the search ran because this was never asked" look identical in a log
@@ -452,9 +449,13 @@ class AdbStartRun(
             // search below could only write the setting, which the framework answers with a
             // protocol error, and then time out. Say what is needed instead. A start that asked
             // for no network is the exception: its hotspot is the network.
+            val wifiConnected = if (!usbMethod && !withoutNetwork && liveFound == null && !useClassicPort) {
+                ClientWifi.isConnected(applicationContext)
+            } else {
+                false
+            }
             if (!usbMethod && !withoutNetwork && !EnvironmentUtils.isTelevision() &&
-                liveFound == null && !useClassicPort &&
-                !ClientWifi.isConnected(applicationContext)
+                liveFound == null && !useClassicPort && !wifiConnected
             ) {
                 Diag.info(
                     AppConstants.TAG,
@@ -478,8 +479,7 @@ class AdbStartRun(
             // that pressed it failed. Ask for a fresh announcement only when nothing answered
             // and the search below is really going to run. Writing 1 again is a no-op otherwise.
             if (wirelessAlreadyEnabled && !usbMethod && !withoutNetwork &&
-                liveFound == null && !useClassicPort &&
-                ClientWifi.isConnected(applicationContext)
+                liveFound == null && !useClassicPort && wifiConnected
             ) {
                 if (applicationContext.writeGlobalSetting("adb_wifi_enabled", 0)) {
                     try {
@@ -577,8 +577,11 @@ class AdbStartRun(
             // issue #71 above). When the start is already going over the classic port there is
             // nothing to open.
             val wanted = ShizukuSettings.getTcpPort()
+            val liveIndex = liveFound?.let { candidates.indexOf(it) } ?: -1
+            val wantedIndex = candidates.indexOfFirst { it.port == wanted }
+            val wantedKnownDead = liveIndex >= 0 && wantedIndex in 0 until liveIndex
             if (!usbMethod && usbDebuggingOn && ShizukuSettings.getTcpMode() && port != wanted &&
-                !AdbStarter.isPortListening(wanted)
+                (wantedKnownDead || !AdbStarter.isPortListening(wanted))
             ) {
                 // The restart can take down a server left from the previous run. That must read
                 // as part of this start rather than as a crash: STARTING makes the transition on
@@ -601,16 +604,22 @@ class AdbStartRun(
                     false
                 }
 
-                // What the port says, rather than what that call returned: the call waits for
-                // the port to be listening and gives up if it is not listening yet, and adbd
-                // can be a moment longer than it waits. It reported failure while the port
-                // was open, which is backwards for a line that exists to be read.
+                // Read back the property for diagnostics. Only wait for it to catch up when
+                // openTcpPort did not already confirm the socket is listening, so a verified port
+                // does not stall startup for up to 3s on a lagging or redacted property read.
                 var readBack = EnvironmentUtils.getAdbTcpPort()
-                var waited = 0
-                while (readBack != wanted && waited < TCP_PORT_READBACK_TIMEOUT_MS) {
-                    delay(TCP_PORT_READBACK_INTERVAL_MS)
-                    waited += TCP_PORT_READBACK_INTERVAL_MS.toInt()
-                    readBack = EnvironmentUtils.getAdbTcpPort()
+                if (!opened) {
+                    var waited = 0L
+                    var readbackAttempt = 0
+                    while (readBack != wanted && waited < TCP_PORT_READBACK_TIMEOUT_MS) {
+                        val step = minOf(
+                            tcpReadbackDelayMs(readbackAttempt++),
+                            TCP_PORT_READBACK_TIMEOUT_MS - waited
+                        )
+                        delay(step)
+                        waited += step
+                        readBack = EnvironmentUtils.getAdbTcpPort()
+                    }
                 }
 
                 Diag.info(
@@ -664,14 +673,18 @@ class AdbStartRun(
             // Connected, and the starter sent: nothing is left to find a port for.
             searchHunt.close()
             Starter.waitForBinder()
-            // After the binder, not before: asked for sooner, the server is not there yet and the
-            // line always read zero.
-            AdbStarter.logStartedPids(ShizukuSettings.getLastAdbPort())
 
             val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(ShizukuReceiverStarter.NOTIFICATION_ID)
 
             StartStatusReporter.succeeded()
+
+            // Diagnostic PID logging runs asynchronously so shell execution never delays reporting
+            // start success or dismissing the progress notification.
+            val loggedPort = ShizukuSettings.getLastAdbPort()
+            settleScope.launch {
+                AdbStarter.logStartedPids(loggedPort)
+            }
 
             // A start reports success the moment the binder appears, and the case worth cover is
             // the one that appears and then goes away again within seconds: the platform settles a
@@ -1147,6 +1160,10 @@ class AdbStartRun(
         /** How long to give adbd to come back in TCP mode before saying what the port reads. */
         private const val TCP_PORT_READBACK_TIMEOUT_MS = 3000L
         private const val TCP_PORT_READBACK_INTERVAL_MS = 200L
+
+        internal fun tcpReadbackDelayMs(attempt: Int): Long =
+            ((attempt.coerceAtLeast(0) + 1) * 50L).coerceAtMost(TCP_PORT_READBACK_INTERVAL_MS)
+
         const val CHANNEL_ID = "AdbStartWorker"
         const val NOTIFICATION_ID = 1448
     }

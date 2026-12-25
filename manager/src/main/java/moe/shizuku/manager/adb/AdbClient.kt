@@ -14,8 +14,8 @@ import moe.shizuku.manager.adb.AdbProtocol.A_STLS
 import moe.shizuku.manager.adb.AdbProtocol.A_STLS_VERSION
 import moe.shizuku.manager.adb.AdbProtocol.A_VERSION
 import moe.shizuku.manager.adb.AdbProtocol.A_WRTE
-import moe.shizuku.manager.ktx.logd
 import rikka.core.util.BuildUtils
+import java.io.BufferedInputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -35,8 +35,12 @@ private const val READ_TIMEOUT_MS = 30_000
 /** The largest data length the protocol can carry, so a bad header cannot ask for gigabytes. */
 private const val MAX_DATA_LENGTH = 1024 * 1024
 
+private val EMPTY_BYTES = ByteArray(0)
+private const val INPUT_BUFFER_BYTES = 8 * 1024
+
 class AdbClient(private val host: String, private val port: Int, private val key: AdbKey) : Closeable {
 
+    @Volatile
     private var socket: Socket? = null
     private var plainInputStream: DataInputStream? = null
     private var plainOutputStream: DataOutputStream? = null
@@ -46,6 +50,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
     /** Whether this connection upgraded to TLS, which is what the wireless port asks for. */
     internal val usesTls: Boolean get() = useTls
 
+    @Volatile
     private var tlsSocket: SSLSocket? = null
     private var tlsInputStream: DataInputStream? = null
     private var tlsOutputStream: DataOutputStream? = null
@@ -98,7 +103,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
             tls.startHandshake()
             Log.d(TAG, "Handshake succeeded.")
 
-            tlsInputStream = DataInputStream(tls.inputStream)
+            tlsInputStream = DataInputStream(BufferedInputStream(tls.inputStream, INPUT_BUFFER_BYTES))
             tlsOutputStream = DataOutputStream(tls.outputStream)
             useTls = true
 
@@ -120,6 +125,9 @@ class AdbClient(private val host: String, private val port: Int, private val key
         }
 
         if (message.command != A_CNXN) error("not A_CNXN")
+        if (!useTls) {
+            plainInputStream = DataInputStream(BufferedInputStream(plain.getInputStream(), INPUT_BUFFER_BYTES))
+        }
     }
 
     fun command(cmd: String, listener: ((ByteArray) -> Unit)? = null) {
@@ -182,12 +190,18 @@ class AdbClient(private val host: String, private val port: Int, private val key
         val data: ByteArray? = if (dataLength > 0) {
             ByteArray(dataLength).also { inputStream.readFully(it, 0, dataLength) }
         } else {
-            ByteArray(0)
+            EMPTY_BYTES
         }
         val message = AdbMessage(command, arg0, arg1, dataLength, checksum, magic, data)
         message.validateOrThrow()
         Log.d(TAG, "read ${message.toStringShort()}")
         return message
+    }
+
+    /** Closes only the underlying sockets to safely unblock a read on another thread. */
+    internal fun closeSocket() {
+        runCatching { tlsSocket?.close() }
+        runCatching { socket?.close() }
     }
 
     override fun close() {

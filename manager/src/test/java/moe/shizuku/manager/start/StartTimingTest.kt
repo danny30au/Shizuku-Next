@@ -1,6 +1,8 @@
 package moe.shizuku.manager.start
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartTimingTest {
@@ -13,5 +15,13 @@ class StartTimingTest {
         assertEquals(150L, AdbStartRun.tcpReadbackDelayMs(2))
         assertEquals(200L, AdbStartRun.tcpReadbackDelayMs(3))
         assertEquals(200L, AdbStartRun.tcpReadbackDelayMs(10))
+    }
+
+    @Test
+    fun `shouldSkipInitialProbe skips only on first pass of a freshly verified wireless port`() {
+        assertTrue(AdbStartRun.shouldSkipInitialProbe(wireless = true, startPortVerified = true, searches = 0))
+        assertFalse(AdbStartRun.shouldSkipInitialProbe(wireless = true, startPortVerified = false, searches = 0))
+        assertFalse(AdbStartRun.shouldSkipInitialProbe(wireless = true, startPortVerified = true, searches = 1))
+        assertFalse(AdbStartRun.shouldSkipInitialProbe(wireless = false, startPortVerified = true, searches = 0))
     }
 }

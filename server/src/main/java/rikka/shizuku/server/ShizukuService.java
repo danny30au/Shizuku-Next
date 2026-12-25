@@ -210,6 +210,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 ServerLog.phase("handing the binder to the manager");
                 sendBinderToManager();
                 ServerLog.phase("handed the binder to the manager");
+                configManager.reconcileInstalledPackages();
                 ServerLog.phase("handing the binder to the clients");
                 sendBinderToClient();
                 ServerLog.phase("handed the binder to the clients");
@@ -922,8 +923,14 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     }
 
     private static void sendBinderToManager(Binder binder) {
-        for (int userId : UsersCompat.getUserIdsNoThrow()) {
-            sendBinderToManager(binder, userId);
+        List<Integer> userIds = UsersCompat.getUserIdsNoThrow();
+        if (userIds.contains(0)) {
+            sendBinderToManager(binder, 0);
+        }
+        for (int userId : userIds) {
+            if (userId != 0) {
+                sendBinderToManager(binder, userId);
+            }
         }
     }
 

@@ -29,12 +29,14 @@ import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.adb.AdbKey
 import moe.shizuku.manager.adb.AdbRoot
 import moe.shizuku.manager.adb.AdbRootUnavailableException
 import moe.shizuku.manager.adb.StartProgress
 import moe.shizuku.manager.adb.WirelessPortHunt
 import moe.shizuku.manager.adb.AdbPairingRequiredException
 import moe.shizuku.manager.adb.AdbStarter
+import moe.shizuku.manager.ktx.isUserUnlockedCompat
 import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.receiver.ShizukuReceiverStarter.WorkerState
 import moe.shizuku.manager.settings.BugReportDialogActivity
@@ -184,6 +186,7 @@ class AdbStartRun(
         // The classic port adbd was rooted on, when this is the Root fallback. Set before the
         // command is sent so a refusal still gets an unroot attempt in the `finally`.
         var rootedPort: Int? = null
+        var keyWarmup: Job? = null
         try {
             notify(WorkerState.RUNNING)
 
@@ -201,6 +204,21 @@ class AdbStartRun(
             // the network happened to be missing.
             val usbMethod = startMethod == ShizukuSettings.StartMethod.USB
             var noNetworkClassicPort = false
+
+            // Overlap AndroidKeyStore / RSA / X.509 / SSLContext initialization with settings
+            // checks, port probing, and mDNS discovery on cold process starts.
+            if (applicationContext.isUserUnlockedCompat()) {
+                keyWarmup = settleScope.launch {
+                    runCatching {
+                        val key = AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
+                        if (!usbMethod && EnvironmentUtils.isTlsSupported() &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ) {
+                            key.sslContext
+                        }
+                    }
+                }
+            }
 
             // Which debugging toggle we use is the entire difference between the two
             // ADB start methods, so each one only ever touches its own:
@@ -511,16 +529,19 @@ class AdbStartRun(
             // the classic port by promise, and a remembered wireless port is not it. Where nothing
             // answered, the old decision stands and the search takes over.
             var portSource = StartTransport.PortSource.CLASSIC_PROPERTY
+            var portVerified = false
             var port: Int = when {
                 usbMethod -> tcpPort
                 // The no-network start on Android 17 is a classic-port start; use the port
                 // TCP mode kept open rather than a wireless one the platform cannot start.
                 noNetworkClassicPort && classicPortListening -> {
                     portSource = StartTransport.PortSource.CLASSIC_PROPERTY
+                    portVerified = true
                     tcpPort
                 }
                 liveFound != null -> {
                     portSource = liveFound.source
+                    portVerified = true
                     liveFound.port
                 }
                 useClassicPort -> tcpPort
@@ -536,8 +557,10 @@ class AdbStartRun(
                             withoutNetwork -> FORCED_DISCOVERY_TIMEOUT_MS
                             else -> 15_000L
                         }
-                        searchHunt.fresh(emptySet(), deadline)
+                        val discovered = searchHunt.fresh(emptySet(), deadline)
                             ?: throw TimeoutException("Timed out during mDNS port discovery")
+                        portVerified = true
+                        discovered
                     } catch (e: TimeoutException) {
                         // Nothing advertised a wireless port. TCP mode keeps the classic port
                         // open so that a start can happen without a network at all, and
@@ -644,8 +667,13 @@ class AdbStartRun(
                     )
                     if (chosen != null) {
                         port = chosen
+                        portVerified = true
                         if (chosen == wanted) portSource = StartTransport.PortSource.APP_SETTING
+                    } else {
+                        portVerified = false
                     }
+                } else {
+                    portVerified = false
                 }
             }
             // The classic port is open and in use: nothing is left to ask wireless debugging for.
@@ -669,7 +697,9 @@ class AdbStartRun(
             // work does not interrupt the blocking calls below, so without this it went on to
             // send its own starter, and two starters ran at once.
             host.checkCancelled()
-            port = connectAndStart(searchHunt, port, portSource, usbMethod, tcpPort, wanted)
+            port = connectAndStart(
+                searchHunt, port, portSource, usbMethod, tcpPort, wanted, portVerified
+            )
             // Connected, and the starter sent: nothing is left to find a port for.
             searchHunt.close()
             Starter.waitForBinder()
@@ -858,6 +888,7 @@ class AdbStartRun(
                 }
             }
             hunt?.close()
+            keyWarmup?.cancel()
         }
     }
 
@@ -884,7 +915,8 @@ class AdbStartRun(
         startSource: StartTransport.PortSource,
         usbMethod: Boolean,
         tcpPort: Int,
-        wanted: Int
+        wanted: Int,
+        startPortVerified: Boolean = false
     ): Int {
         var port = startPort
         var source = startSource
@@ -897,7 +929,9 @@ class AdbStartRun(
             val wireless = !usbMethod && EnvironmentUtils.isTlsSupported() &&
                 port != tcpPort && port != wanted
 
-            val listening = !wireless || AdbStarter.isPortListening(port)
+            val listening = !wireless ||
+                shouldSkipInitialProbe(wireless, startPortVerified, searches) ||
+                AdbStarter.isPortListening(port)
             if (decideBeforeConnect(wireless, listening, searches) == PortRetryDecision.SEARCH_AGAIN) {
                 WirelessPortLog.rejected(port, source, "nothing answers on it")
                 failed += port
@@ -1163,6 +1197,16 @@ class AdbStartRun(
 
         internal fun tcpReadbackDelayMs(attempt: Int): Long =
             ((attempt.coerceAtLeast(0) + 1) * 50L).coerceAtMost(TCP_PORT_READBACK_INTERVAL_MS)
+
+        /**
+         * Avoids a redundant throwaway TCP probe right before `AdbClient.connect()` when the
+         * initial wireless port was already verified listening moments earlier.
+         */
+        internal fun shouldSkipInitialProbe(
+            wireless: Boolean,
+            startPortVerified: Boolean,
+            searches: Int
+        ): Boolean = wireless && startPortVerified && searches == 0
 
         const val CHANNEL_ID = "AdbStartWorker"
         const val NOTIFICATION_ID = 1448

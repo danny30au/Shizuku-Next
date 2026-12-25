@@ -68,8 +68,8 @@ static void log_to_manager(const char *fmt, ...) {
 #define SERVER_ATTEMPT_INTERVAL_US 16000
 
 /** How long the parent watches the forked server before it reports success, and how often. */
-#define SERVER_WATCH_ATTEMPTS 15
-#define SERVER_WATCH_INTERVAL_US 200000
+#define SERVER_WATCH_ATTEMPTS 30
+#define SERVER_WATCH_INTERVAL_US 100000
 
 /** How large the manager's copy of the starter's log may grow before it is started over. */
 #define MANAGER_LOG_MAX_SIZE (256 * 1024)

@@ -21,11 +21,13 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import kotlin.collections.ArraysKt;
 import rikka.hidden.compat.PackageManagerApis;
@@ -119,6 +121,9 @@ public class ShizukuConfigManager extends ConfigManager {
 
     private final ShizukuConfig config;
     private final Map<Integer, ShizukuConfig.PackageEntry> packageIndex = new HashMap<>();
+    /** UIDs updated or removed after construction, so deferred startup reconciliation does not overwrite them. */
+    private final Set<Integer> mutatedUids = new HashSet<>();
+    private final AtomicBoolean reconciled = new AtomicBoolean(false);
 
     /**
      * What this device had installed when the config was read, handed on once to whoever lists the
@@ -128,18 +133,41 @@ public class ShizukuConfigManager extends ConfigManager {
     private Map<Integer, List<PackageInfo>> installedSnapshot;
 
     /** Whether user 0 had not unlocked when the packages were listed, so the list is the partial one. */
-    private boolean listedWhileLocked;
+    private volatile boolean listedWhileLocked;
 
     public ShizukuConfigManager() {
-        ServerLog.phase("ShizukuConfigManager: start");
+        ServerLog.phase("ShizukuConfigManager: load");
         this.config = load();
 
         boolean changed = false;
-
         if (config.packages == null) {
             config.packages = new ArrayList<>();
             changed = true;
         }
+
+        for (ShizukuConfig.PackageEntry entry : config.packages) {
+            if (entry.packages == null) {
+                entry.packages = new ArrayList<>();
+            }
+            packageIndex.put(entry.uid, entry);
+        }
+
+        if (changed) {
+            scheduleWriteLocked();
+        }
+        ServerLog.phase("ShizukuConfigManager: loaded " + config.packages.size() + " entries");
+    }
+
+    /**
+     * Scans installed packages across users, cleans up removed entries, and syncs runtime
+     * permissions. Called from the bootstrap thread after handing the binder to the manager so
+     * heavy package-manager IPCs do not delay startup completion.
+     */
+    public void reconcileInstalledPackages() {
+        if (!reconciled.compareAndSet(false, true)) {
+            return;
+        }
+        ServerLog.phase("ShizukuConfigManager: reconcile start");
 
         // What this device has installed, read once, before a single record is removed: the loop
         // below is the only place that takes grants away, and this is the evidence it needs. A user
@@ -163,7 +191,9 @@ public class ShizukuConfigManager extends ConfigManager {
             ServerLog.phase("listed " + forUser.size() + " packages of user " + userId);
             installed.put(userId, forUser);
         }
-        installedSnapshot = installed;
+        synchronized (this) {
+            installedSnapshot = installed;
+        }
 
         Map<Integer, List<String>> installedByUid = new HashMap<>();
         for (List<PackageInfo> forUser : installed.values()) {
@@ -180,6 +210,11 @@ public class ShizukuConfigManager extends ConfigManager {
             }
         }
 
+        List<ShizukuConfig.PackageEntry> snapshotEntries;
+        synchronized (this) {
+            snapshotEntries = new ArrayList<>(config.packages);
+        }
+
         // Which users can be believed about what they have installed. Before a user's first unlock
         // the package manager lists only the apps that are direct-boot aware, and every other app
         // reads as not installed - which is exactly what the loop below acts on by removing the
@@ -188,10 +223,18 @@ public class ShizukuConfigManager extends ConfigManager {
         // from every app that is not direct-boot aware. So no record of a user that is not known to
         // be unlocked is removed; the next start, after the unlock, does the clean-up.
         Map<Integer, Boolean> believable = new LinkedHashMap<>();
+        boolean changed = false;
 
-        for (ShizukuConfig.PackageEntry entry : new ArrayList<>(config.packages)) {
-            if (entry.packages == null) {
-                entry.packages = new ArrayList<>();
+        for (ShizukuConfig.PackageEntry entry : snapshotEntries) {
+            List<String> entryPackages;
+            synchronized (this) {
+                if (mutatedUids.contains(entry.uid)) {
+                    continue;
+                }
+                if (entry.packages == null) {
+                    entry.packages = new ArrayList<>();
+                }
+                entryPackages = new ArrayList<>(entry.packages);
             }
 
             int entryUser = entry.uid / PER_USER_RANGE;
@@ -212,7 +255,7 @@ public class ShizukuConfigManager extends ConfigManager {
                 continue;
             }
 
-            Set<String> packages = packagesStillThere(entry.uid, installed, installedByUid);
+            Set<String> packages = packagesStillThere(entry.uid, entryPackages, installed, installedByUid);
             if (packages == null) {
                 // Nothing could be read for this UID, which is not the same as reading that it is
                 // gone: dropping the record here would revoke its apps over a question that was
@@ -221,44 +264,47 @@ public class ShizukuConfigManager extends ConfigManager {
                 continue;
             }
 
-            if (packages.isEmpty()) {
-                LOGGER.i("remove config for uid %d since it has gone", entry.uid);
-                config.packages.remove(entry);
-                changed = true;
-                continue;
-            }
+            synchronized (this) {
+                if (mutatedUids.contains(entry.uid)) {
+                    continue;
+                }
+                if (packages.isEmpty()) {
+                    LOGGER.i("remove config for uid %d since it has gone", entry.uid);
+                    config.packages.remove(entry);
+                    packageIndex.remove(entry.uid);
+                    changed = true;
+                    continue;
+                }
 
-            boolean packagesChanged = true;
+                boolean packagesChanged = true;
+                for (String packageName : entry.packages) {
+                    if (packages.contains(packageName)) {
+                        packagesChanged = false;
+                        break;
+                    }
+                }
 
-            for (String packageName : entry.packages) {
-                if (packages.contains(packageName)) {
-                    packagesChanged = false;
-                    break;
+                final int rawSize = entry.packages.size();
+                Set<String> s = new LinkedHashSet<>(entry.packages);
+                entry.packages.clear();
+                entry.packages.addAll(s);
+                final int shrunkSize = entry.packages.size();
+                if (shrunkSize < rawSize) {
+                    LOGGER.w("entry.packages has duplicate! Shrunk. (%d -> %d)", rawSize, shrunkSize);
+                    changed = true;
+                }
+
+                if (packagesChanged) {
+                    LOGGER.i("remove config for uid %d since the packages for it changed", entry.uid);
+                    config.packages.remove(entry);
+                    packageIndex.remove(entry.uid);
+                    changed = true;
                 }
             }
-
-            final int rawSize = entry.packages.size();
-            Set<String> s = new LinkedHashSet<>(entry.packages);
-            entry.packages.clear();
-            entry.packages.addAll(s);
-            final int shrunkSize = entry.packages.size();
-            if (shrunkSize < rawSize) {
-                LOGGER.w("entry.packages has duplicate! Shrunk. (%d -> %d)", rawSize, shrunkSize);
-                changed = true;
-            }
-
-            if (packagesChanged) {
-                LOGGER.i("remove config for uid %d since the packages for it changed", entry.uid);
-                config.packages.remove(entry);
-                changed = true;
-            }
-        }
-
-        for (ShizukuConfig.PackageEntry entry : config.packages) {
-            packageIndex.put(entry.uid, entry);
         }
 
         for (List<PackageInfo> forUser : installed.values()) {
+            if (forUser == null) continue;
             for (PackageInfo pi : forUser) {
                 if (pi == null
                         || pi.packageName == null
@@ -290,7 +336,13 @@ public class ShizukuConfigManager extends ConfigManager {
                     // A record that is there - allowed or denied - is a decision somebody made,
                     // so it is kept. A grant that the platform lost is put back below, and a
                     // record that has nothing to say about the app stays out of the way.
-                    ShizukuConfig.PackageEntry recorded = find(uid);
+                    ShizukuConfig.PackageEntry recorded;
+                    synchronized (this) {
+                        if (mutatedUids.contains(uid)) {
+                            continue;
+                        }
+                        recorded = findLocked(uid);
+                    }
                     if (recorded == null || !recorded.isAllowed()) {
                         continue;
                     }
@@ -302,16 +354,21 @@ public class ShizukuConfigManager extends ConfigManager {
                     continue;
                 }
 
-                if (updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED)) {
-                    changed = true;
+                synchronized (this) {
+                    if (!mutatedUids.contains(uid)
+                            && updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED)) {
+                        changed = true;
+                    }
                 }
             }
         }
 
         if (changed) {
-            scheduleWriteLocked();
+            synchronized (this) {
+                scheduleWriteLocked();
+            }
         }
-        ServerLog.phase("ShizukuConfigManager: done");
+        ServerLog.phase("ShizukuConfigManager: reconcile done");
     }
 
     /** Whether the packages were listed before user 0 had unlocked, which makes the list a partial one. */
@@ -343,15 +400,9 @@ public class ShizukuConfigManager extends ConfigManager {
     @Nullable
     private static Set<String> packagesStillThere(
             int uid,
+            List<String> expectedPackages,
             Map<Integer, List<PackageInfo>> installed,
             Map<Integer, List<String>> installedByUid) {
-        String[] lookup = null;
-        try {
-            lookup = PackageManagerApis.getPackagesForUid(uid);
-        } catch (Throwable tr) {
-            LOGGER.w(tr, "getPackagesForUid for uid %d", uid);
-        }
-
         List<PackageInfo> forUser = installed.get(uid / PER_USER_RANGE);
 
         // Null rather than an empty list when the user's list could not be read: an empty
@@ -361,6 +412,22 @@ public class ShizukuConfigManager extends ConfigManager {
         if (forUser != null && !forUser.isEmpty()) {
             List<String> found = installedByUid.get(uid);
             named = found != null ? found : new ArrayList<>();
+            // Fast path: the installed-packages snapshot already confirms one of the expected
+            // packages is still installed for this UID, so we can skip the per-UID binder lookup.
+            if (found != null && !found.isEmpty() && !expectedPackages.isEmpty()) {
+                for (String pkg : expectedPackages) {
+                    if (found.contains(pkg)) {
+                        return new LinkedHashSet<>(found);
+                    }
+                }
+            }
+        }
+
+        String[] lookup = null;
+        try {
+            lookup = PackageManagerApis.getPackagesForUid(uid);
+        } catch (Throwable tr) {
+            LOGGER.w(tr, "getPackagesForUid for uid %d", uid);
         }
 
         return UidPackages.of(lookup, named);
@@ -420,6 +487,7 @@ public class ShizukuConfigManager extends ConfigManager {
 
     public void update(int uid, List<String> packages, int mask, int values) {
         synchronized (this) {
+            mutatedUids.add(uid);
             updateLocked(uid, packages, mask, values);
         }
     }
@@ -436,6 +504,7 @@ public class ShizukuConfigManager extends ConfigManager {
 
     public void remove(int uid) {
         synchronized (this) {
+            mutatedUids.add(uid);
             removeLocked(uid);
         }
     }

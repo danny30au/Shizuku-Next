@@ -4,14 +4,16 @@ import android.Manifest.permission.WRITE_SECURE_SETTINGS
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
 import java.io.EOFException
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketException
-import javax.net.ssl.SSLException
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -19,13 +21,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbClient
 import moe.shizuku.manager.adb.AdbKey
-import moe.shizuku.manager.start.ConnectFailureKind
 import moe.shizuku.manager.start.MAX_FRESH_PORT_SEARCHES
 import moe.shizuku.manager.start.PortRetryDecision
 import moe.shizuku.manager.start.StartTransport
@@ -96,24 +99,56 @@ object AdbStarter {
         generation: Long = 0L
     ) {
         val track = progress ?: StartProgress(generation)
-        suspend fun AdbClient.runCommand(cmd: String) {
-            if (log != null) {
-                val lines = StarterLineBuffer(onPid = track::markServerPid) {}
-                command(cmd) {
-                    val text = String(it)
-                    log.invoke(text)
-                    lines.append(text)
-                }
-                lines.flush()
-                return
+        suspend fun AdbClient.runStarterCommand(cmd: String) {
+            val pidObserved = CompletableDeferred<Int>()
+            val binderReadyEarly = AtomicBoolean(false)
+            val onPid: (Int) -> Unit = { pid ->
+                track.markServerPid(pid)
+                pidObserved.complete(pid)
             }
-            // A start with no screen has nowhere to show the starter's output, which used to
-            // discard the only account of what it found and whether it killed a server. The
-            // lines that say so go to the log instead; they arrive in chunks, so they are
-            // collected up to the newline.
-            val lines = StarterLineBuffer(onPid = track::markServerPid) { Diag.info(TAG, "Starter: $it") }
-            command(cmd) { lines.append(String(it)) }
-            lines.flush()
+            val lines = if (log != null) {
+                StarterLineBuffer(onPid = onPid) {}
+            } else {
+                // A start with no screen has nowhere to show the starter's output, which used to
+                // discard the only account of what it found and whether it killed a server. The
+                // lines that say so go to the log instead; they arrive in chunks, so they are
+                // collected up to the newline.
+                StarterLineBuffer(onPid = onPid) { Diag.info(TAG, "Starter: $it") }
+            }
+
+            // Close the socket if the start is cancelled so readFully() unblocks immediately.
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) closeSocket()
+            }
+            coroutineScope {
+                // starter.cpp watches the forked server for 3 seconds after exec to catch early
+                // crashes. Once the new server's PID is recorded AND it has already delivered its
+                // live binder to this process, we know it survived and can return immediately
+                // instead of sitting out the remainder of the watch sleep.
+                val earlyDoneWatcher = launch {
+                    pidObserved.await()
+                    ShizukuStateMachine.asFlow().first { it == ShizukuStateMachine.State.RUNNING }
+                    binderReadyEarly.set(true)
+                    closeSocket()
+                }
+                try {
+                    if (log != null) {
+                        command(cmd) {
+                            val text = String(it)
+                            log.invoke(text)
+                            lines.append(text)
+                        }
+                    } else {
+                        command(cmd) { lines.append(String(it)) }
+                    }
+                } catch (e: Throwable) {
+                    if (!shouldIgnoreEarlyClose(binderReadyEarly.get(), e)) throw e
+                } finally {
+                    earlyDoneWatcher.cancel()
+                    cancelHandle?.dispose()
+                    lines.flush()
+                }
+            }
         }
 
         // Deliberately NOT resetting adb_wifi_enabled here: keeping wireless
@@ -197,7 +232,7 @@ object AdbStarter {
                 // replacement runs one of its own, and the second one kills the first's server.
                 currentCoroutineContext().ensureActive()
                 track.markStarterSent()
-                client.runCommand("shell:${Starter.internalCommand}")
+                client.runStarterCommand("shell:${Starter.internalCommand}")
             }
 
             // Remember which transport launched the server so the home status
@@ -222,6 +257,13 @@ object AdbStarter {
             )
         }
     }
+
+    /**
+     * Whether an exception thrown by [AdbClient.command] is the expected socket close triggered
+     * when the server binder arrived before `starter.cpp` finished its 3-second watch loop.
+     */
+    internal fun shouldIgnoreEarlyClose(binderReadyEarly: Boolean, error: Throwable): Boolean =
+        binderReadyEarly && error is IOException
 
     /**
      * What the phone looked like when this start last succeeded.

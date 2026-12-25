@@ -1,5 +1,6 @@
 package moe.shizuku.manager.adb
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -8,7 +9,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.EOFException
 import java.net.ServerSocket
+import java.net.SocketException
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -185,5 +188,16 @@ class AdbStarterTest {
         assertEquals(0 to 0, AdbStarter.parseStartedPids(null))
         assertEquals(0 to 0, AdbStarter.parseStartedPids(""))
         assertEquals(0 to 0, AdbStarter.parseStartedPids("not a pid\n---\n-42 0\n"))
+    }
+
+    // -- early starter close when binder arrives --------------------------------------------------
+
+    @Test
+    fun `shouldIgnoreEarlyClose only ignores IOException after binder arrived early`() {
+        assertTrue(AdbStarter.shouldIgnoreEarlyClose(true, SocketException("Socket closed")))
+        assertTrue(AdbStarter.shouldIgnoreEarlyClose(true, EOFException()))
+        assertFalse(AdbStarter.shouldIgnoreEarlyClose(false, SocketException("Socket closed")))
+        assertFalse(AdbStarter.shouldIgnoreEarlyClose(true, CancellationException("cancelled")))
+        assertFalse(AdbStarter.shouldIgnoreEarlyClose(true, IllegalStateException("protocol")))
     }
 }

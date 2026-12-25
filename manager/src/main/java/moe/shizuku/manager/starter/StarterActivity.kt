@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.AppConstants.EXTRA
+import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.R
 import moe.shizuku.manager.adb.AdbKeyException
 import moe.shizuku.manager.adb.AdbPairingHelper
@@ -77,7 +78,7 @@ private const val FOTA_ATTEMPT_INTERVAL_MS = 700L
 /** Written by the starter at the top of every run it records. */
 private const val STARTER_LOG_DIVIDER = "---- start ----"
 
-private const val STAGE_ACTION = "moe.shizuku.privileged.api.action.SYSTEM_START_STAGE"
+private val STAGE_ACTION = "${BuildConfig.APPLICATION_ID}.action.SYSTEM_START_STAGE"
 private const val STAGE_EXTRA = "stage"
 private const val STAGE_AT_SHELL = "payload_reached_the_shell"
 private const val STAGE_AFTER_STARTER = "the_starter_returned"

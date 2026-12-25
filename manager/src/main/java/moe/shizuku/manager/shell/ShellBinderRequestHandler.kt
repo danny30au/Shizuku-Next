@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import android.os.Parcel
+import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.authorization.AuthorizationManager
 import moe.shizuku.manager.utils.Logger.LOGGER
 import moe.shizuku.manager.utils.ApkUtils.ORIGINAL_PACKAGE_NAME
@@ -73,7 +74,7 @@ object ShellBinderRequestHandler {
             .getOrNull()
             .orEmpty()
         for (packageName in packages) {
-            if (packageName == ORIGINAL_PACKAGE_NAME) return true
+            if (packageName == ORIGINAL_PACKAGE_NAME || packageName == BuildConfig.APPLICATION_ID) return true
             if (runCatching { AuthorizationManager.granted(packageName, uid) }
                     .getOrDefault(false)
             ) {

@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.decodeFromString
+import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
@@ -253,7 +254,7 @@ object UpdateHelper {
                 Toast.makeText(appContext, R.string.update_downloading, Toast.LENGTH_SHORT).show()
                 downloaded = target.download(source)
                 val apk = downloaded.prepareUpdate(patchDir)
-                if (apk == downloaded && app.packageName == ORIGINAL_PACKAGE_NAME && source.dispatch()) return@launch
+                if (apk == downloaded && app.packageName == BuildConfig.APPLICATION_ID && source.dispatch()) return@launch
                 install(apk, target.releasePageUrl, request, onFailure)
             } catch (e: CancellationException) {
                 throw e

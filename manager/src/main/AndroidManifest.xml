@@ -929,6 +929,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="${applicationId}.START" />
+                <action android:name="moe.shizuku.privileged.api.START" />
             </intent-filter>
         </receiver>
 
@@ -938,6 +939,7 @@
             android:exported="true">
             <intent-filter>
                 <action android:name="${applicationId}.STOP" />
+                <action android:name="moe.shizuku.privileged.api.STOP" />
             </intent-filter>
         </receiver>
 

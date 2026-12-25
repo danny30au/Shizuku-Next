@@ -9,7 +9,10 @@ import rikka.shizuku.ShizukuPlusConstants
 import rikka.shizuku.server.ServerConstants
 import rikka.shizuku.server.util.Android17Compat
 import rikka.shizuku.server.util.UserHandleCompat
+import java.text.SimpleDateFormat
 import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -58,12 +61,27 @@ class ShizukuPlusDispatcher(
     private var customApiEnabled: Boolean = true
 
     fun recordLog(entry: String) {
+        val stamp = synchronized(LOG_TIME_FORMAT) { LOG_TIME_FORMAT.format(Date()) }
         synchronized(recentLogs) {
             if (recentLogs.size >= MAX_RECENT_LOGS) {
                 recentLogs.removeFirst()
             }
-            recentLogs.addLast(entry)
+            recentLogs.addLast("$stamp $entry")
         }
+    }
+
+    private fun isServiceEnabled(featureKey: String): Boolean {
+        return customApiEnabled && (plusFeatures[featureKey] ?: true)
+    }
+
+    private fun replySubService(reply: Parcel, featureKey: String, binderProvider: () -> android.os.IBinder) {
+        val allowed = isServiceEnabled(featureKey)
+        val callingUid = Binder.getCallingUid()
+        if (!isManagerCaller(callingUid)) {
+            recordLog("uid=$callingUid $featureKey -> ${if (allowed) "allowed" else "blocked"}")
+        }
+        reply.writeNoException()
+        reply.writeStrongBinder(if (allowed) binderProvider() else null)
     }
 
     @Throws(RemoteException::class)
@@ -124,40 +142,45 @@ class ShizukuPlusDispatcher(
             ShizukuPlusConstants.TRANSACTION_getVirtualMachineManager -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getVirtualMachineManager")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) virtualMachineManager.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_VIRTUAL_MACHINE_MANAGER) {
+                    virtualMachineManager.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getStorageProxy -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getStorageProxy")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) storageProxy.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_STORAGE_PROXY) {
+                    storageProxy.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getAICorePlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getAICorePlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) aiCorePlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_AI_CORE) {
+                    aiCorePlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getWindowManagerPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getWindowManagerPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) windowManagerPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_WINDOW_MANAGER) {
+                    windowManagerPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getContinuityBridge -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getContinuityBridge")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) continuityBridge.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_CONTINUITY_BRIDGE) {
+                    continuityBridge.asBinder()
+                }
                 return true
             }
 
@@ -168,7 +191,7 @@ class ShizukuPlusDispatcher(
                 val enabled = data.readInt() != 0
                 if (!key.isNullOrEmpty()) {
                     plusFeatures[key] = enabled
-                    if (key == KEY_CUSTOM_API_ENABLED) {
+                    if (key == ShizukuPlusConstants.FEATURE_CUSTOM_API_ENABLED) {
                         customApiEnabled = enabled
                     }
                     recordLog("feature:$key=$enabled")
@@ -180,24 +203,27 @@ class ShizukuPlusDispatcher(
             ShizukuPlusConstants.TRANSACTION_getOverlayManagerPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getOverlayManagerPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) overlayManagerPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_OVERLAY_MANAGER) {
+                    overlayManagerPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getNetworkGovernorPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getNetworkGovernorPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) networkGovernorPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_NETWORK_GOVERNOR) {
+                    networkGovernorPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getActivityManagerPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getActivityManagerPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) activityManagerPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_ACTIVITY_MANAGER) {
+                    activityManagerPlus.asBinder()
+                }
                 return true
             }
 
@@ -217,7 +243,9 @@ class ShizukuPlusDispatcher(
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("elevateApp")
                 val pkg = data.readString()
-                handleElevateApp(pkg, Binder.getCallingUid())
+                if (customApiEnabled) {
+                    handleElevateApp(pkg, Binder.getCallingUid())
+                }
                 reply.writeNoException()
                 return true
             }
@@ -251,8 +279,8 @@ class ShizukuPlusDispatcher(
                 val key = data.readString()
                 val enabled = when {
                     key == null -> false
-                    key == KEY_CUSTOM_API_ENABLED -> customApiEnabled
-                    else -> plusFeatures[key] ?: customApiEnabled
+                    key == ShizukuPlusConstants.FEATURE_CUSTOM_API_ENABLED -> customApiEnabled
+                    else -> isServiceEnabled(key)
                 }
                 reply.writeNoException()
                 reply.writeInt(if (enabled) 1 else 0)
@@ -263,7 +291,9 @@ class ShizukuPlusDispatcher(
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("registerAIAutomationBridge")
                 val binder = data.readStrongBinder()
-                aiCorePlus.setAutomationBridge(IAIAutomationBridge.Stub.asInterface(binder))
+                if (isServiceEnabled(ShizukuPlusConstants.FEATURE_AI_CORE)) {
+                    aiCorePlus.setAutomationBridge(IAIAutomationBridge.Stub.asInterface(binder))
+                }
                 reply.writeNoException()
                 return true
             }
@@ -271,72 +301,81 @@ class ShizukuPlusDispatcher(
             ShizukuPlusConstants.TRANSACTION_getStatusBarGovernorPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getStatusBarGovernorPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) statusBarGovernorPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_STATUS_BAR_GOVERNOR) {
+                    statusBarGovernorPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getPackageGovernorPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getPackageGovernorPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) packageGovernorPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_PACKAGE_GOVERNOR) {
+                    packageGovernorPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getDisplayTunerPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getDisplayTunerPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) displayTunerPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_DISPLAY_TUNER) {
+                    displayTunerPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getAppInspector -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getAppInspector")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) appInspector.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_APP_INSPECTOR) {
+                    appInspector.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getPrivilegedDataSource -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getPrivilegedDataSource")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) privilegedDataSource.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_PRIVILEGED_DATA_SOURCE) {
+                    privilegedDataSource.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getBackupRestorePlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getBackupRestorePlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) backupRestorePlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_BACKUP_RESTORE) {
+                    backupRestorePlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getApkPatcher -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getApkPatcher")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) apkPatcher.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_APK_PATCHER) {
+                    apkPatcher.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getDeviceControlPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getDeviceControlPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) deviceControlPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_DEVICE_CONTROL) {
+                    deviceControlPlus.asBinder()
+                }
                 return true
             }
 
             ShizukuPlusConstants.TRANSACTION_getTaskManagerPlus -> {
                 data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR)
                 enforceCallingPermission("getTaskManagerPlus")
-                reply.writeNoException()
-                reply.writeStrongBinder(if (customApiEnabled) taskManagerPlus.asBinder() else null)
+                replySubService(reply, ShizukuPlusConstants.FEATURE_TASK_MANAGER) {
+                    taskManagerPlus.asBinder()
+                }
                 return true
             }
 
@@ -361,7 +400,7 @@ class ShizukuPlusDispatcher(
 
     companion object {
         private const val MAX_RECENT_LOGS = 200
-        private const val KEY_CUSTOM_API_ENABLED = "custom_api_enabled"
+        private val LOG_TIME_FORMAT = SimpleDateFormat("HH:mm:ss", Locale.US)
         private val ELEVATE_APP_OPS = listOf(
             "GET_USAGE_STATS",
             "SYSTEM_ALERT_WINDOW",

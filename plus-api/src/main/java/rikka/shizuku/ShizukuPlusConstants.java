@@ -69,4 +69,44 @@ public final class ShizukuPlusConstants {
     public static final String DESCRIPTOR_APK_PATCHER = "af.shizuku.server.IApkPatcher";
     public static final String DESCRIPTOR_DEVICE_CONTROL_PLUS = "af.shizuku.server.IDeviceControlPlus";
     public static final String DESCRIPTOR_TASK_MANAGER_PLUS = "af.shizuku.server.ITaskManagerPlus";
+
+    // Feature toggle keys shared between the manager UI and the server dispatcher
+    public static final String FEATURE_CUSTOM_API_ENABLED = "custom_api_enabled";
+    public static final String FEATURE_ACTIVITY_MANAGER = "activity_manager";
+    public static final String FEATURE_DEVICE_CONTROL = "device_control";
+    public static final String FEATURE_DISPLAY_TUNER = "display_tuner";
+    public static final String FEATURE_NETWORK_GOVERNOR = "network_governor";
+    public static final String FEATURE_OVERLAY_MANAGER = "overlay_manager";
+    public static final String FEATURE_PACKAGE_GOVERNOR = "package_governor";
+    public static final String FEATURE_STATUS_BAR_GOVERNOR = "status_bar_governor";
+    public static final String FEATURE_WINDOW_MANAGER = "window_manager";
+    public static final String FEATURE_TASK_MANAGER = "task_manager";
+    public static final String FEATURE_STORAGE_PROXY = "storage_proxy";
+    public static final String FEATURE_APP_INSPECTOR = "app_inspector";
+    public static final String FEATURE_BACKUP_RESTORE = "backup_restore";
+    public static final String FEATURE_PRIVILEGED_DATA_SOURCE = "privileged_data_source";
+    public static final String FEATURE_AI_CORE = "ai_core";
+    public static final String FEATURE_CONTINUITY_BRIDGE = "continuity_bridge";
+    public static final String FEATURE_VIRTUAL_MACHINE_MANAGER = "virtual_machine_manager";
+    public static final String FEATURE_APK_PATCHER = "apk_patcher";
+
+    public static final String[] ALL_SERVICE_FEATURES = new String[]{
+            FEATURE_ACTIVITY_MANAGER,
+            FEATURE_DEVICE_CONTROL,
+            FEATURE_DISPLAY_TUNER,
+            FEATURE_NETWORK_GOVERNOR,
+            FEATURE_OVERLAY_MANAGER,
+            FEATURE_PACKAGE_GOVERNOR,
+            FEATURE_STATUS_BAR_GOVERNOR,
+            FEATURE_WINDOW_MANAGER,
+            FEATURE_TASK_MANAGER,
+            FEATURE_STORAGE_PROXY,
+            FEATURE_APP_INSPECTOR,
+            FEATURE_BACKUP_RESTORE,
+            FEATURE_PRIVILEGED_DATA_SOURCE,
+            FEATURE_AI_CORE,
+            FEATURE_CONTINUITY_BRIDGE,
+            FEATURE_VIRTUAL_MACHINE_MANAGER,
+            FEATURE_APK_PATCHER
+    };
 }

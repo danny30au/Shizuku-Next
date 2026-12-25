@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeveloperMode
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.Inventory2
@@ -116,6 +117,7 @@ import com.materialkolor.PaletteStyle
 import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.plus.ShizukuPlusControl
 import moe.shizuku.manager.settings.BugReportDialogActivity
 import moe.shizuku.manager.settings.SettingsBackup
 import moe.shizuku.manager.ui.Detail
@@ -235,6 +237,8 @@ fun SettingsScreen(
     var section by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
 
     var startOnBoot by remember { mutableStateOf(ShizukuSettings.getStartOnBoot(context)) }
+    var plusMasterEnabled by remember { mutableStateOf(ShizukuPlusControl.isMasterEnabled()) }
+    var plusEnabledCount by remember { mutableStateOf(ShizukuPlusControl.enabledServiceCount()) }
     var watchdog by remember { mutableStateOf(ShizukuSettings.getWatchdog()) }
     var autoDisableUsb by remember { mutableStateOf(ShizukuSettings.getAutoDisableUsbDebugging()) }
     var autoDisableUsbAfterStart by remember {
@@ -478,6 +482,10 @@ fun SettingsScreen(
                 ShizukuSettings.Keys.KEY_AUTO_DISABLE_WIRELESS_DEBUGGING ->
                     autoDisableWireless = ShizukuSettings.getAutoDisableWirelessDebugging()
                 ShizukuSettings.Keys.KEY_TCP_MODE -> tcpMode = ShizukuSettings.getTcpMode()
+                else -> if (key != null && key.startsWith("shizuku_plus_")) {
+                    plusMasterEnabled = ShizukuPlusControl.isMasterEnabled()
+                    plusEnabledCount = ShizukuPlusControl.enabledServiceCount()
+                }
             }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
@@ -559,6 +567,30 @@ fun SettingsScreen(
                                     onClick = { section = target }
                                 )
                             }
+                        }
+                        item {
+                            SegmentedListItem(
+                                modifier = Modifier.televisionReturnFocus(Detail.SHIZUKU_PLUS),
+                                centerSlots = true,
+                                leadingContent = { SettingsIcon(Icons.Outlined.Extension) },
+                                headlineContent = { Text("Shizuku+ API") },
+                                supportingContent = {
+                                    Text(
+                                        if (plusMasterEnabled) {
+                                            "Enabled · $plusEnabledCount/${ShizukuPlusControl.services.size} services"
+                                        } else {
+                                            "Disabled · tap to configure"
+                                        }
+                                    )
+                                },
+                                trailingContent = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = { onOpenDetail(Detail.SHIZUKU_PLUS) }
+                            )
                         }
                     }
                 }

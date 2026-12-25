@@ -21,6 +21,7 @@ import moe.shizuku.manager.manage.Hiding
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.manage.HidingGrants
 import moe.shizuku.manager.manage.LabsReapply
+import moe.shizuku.manager.plus.ShizukuPlusControl
 import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.start.applyAdbWithoutDeveloperOptions
 import moe.shizuku.manager.start.grantLocalHotspotPermissionIfNeeded
@@ -166,6 +167,7 @@ object ShizukuStateMachine {
                     // with, and the platform is asked what is still in place rather than a reboot
                     // being guessed at.
                     runCatching { LabsReapply.putBack() }
+                    runCatching { ShizukuPlusControl.syncToServer() }
                     // Remember how the server was launched so later background starts
                     // know whether to use root or wireless debugging (previously done by
                     // the removed HomeViewModel).

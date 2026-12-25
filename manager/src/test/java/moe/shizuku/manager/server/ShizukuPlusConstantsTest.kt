@@ -82,4 +82,15 @@ class ShizukuPlusConstantsTest {
         assertEquals(107, ShizukuPlusConstants.TRANSACTION_getVirtualMachineManager)
         assertEquals(130, ShizukuPlusConstants.TRANSACTION_getTaskManagerPlus)
     }
+
+    @Test
+    fun `UI service controls match every ShizukuPlus server feature key`() {
+        val uiKeys = moe.shizuku.manager.plus.ShizukuPlusControl.services.map { it.key }
+        val serverKeys = ShizukuPlusConstants.ALL_SERVICE_FEATURES.toList()
+
+        assertEquals(17, serverKeys.size)
+        assertEquals(serverKeys.size, serverKeys.toSet().size)
+        assertEquals(serverKeys.toSet(), uiKeys.toSet())
+        assertEquals(uiKeys.size, uiKeys.toSet().size)
+    }
 }

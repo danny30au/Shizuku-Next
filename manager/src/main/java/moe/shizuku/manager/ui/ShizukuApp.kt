@@ -155,6 +155,7 @@ import moe.shizuku.manager.ui.screen.PermissionsScreen
 import moe.shizuku.manager.ui.screen.PrivateDnsScreen
 import moe.shizuku.manager.ui.screen.SettingsScreen
 import moe.shizuku.manager.ui.screen.ShellScreen
+import moe.shizuku.manager.ui.screen.ShizukuPlusScreen
 import moe.shizuku.manager.ui.screen.ModulesScreen
 import moe.shizuku.manager.ui.screen.StealthScreen
 import moe.shizuku.manager.ui.screen.TerminalScreen
@@ -245,6 +246,9 @@ enum class Detail(
 
     /** Cellular network mode and the quick settings tile that cycles it, ported from NetToggle. */
     NETWORK_MODE,
+
+    /** Shizuku+ API master switch, per-service controls, and recent server activity. */
+    SHIZUKU_PLUS,
 
     /** The community's module index, shown here only when there was no browser to open it in. */
     MORE_APPS;
@@ -527,6 +531,10 @@ fun ShizukuApp(
                             Detail.TERMINAL -> TerminalScreen(onBack = { detail = null })
                             Detail.INTENTS -> IntentsScreen(onBack = { detail = null })
                             Detail.PERMISSIONS -> PermissionsScreen(onBack = { detail = null })
+                            Detail.SHIZUKU_PLUS -> ShizukuPlusScreen(
+                                bottomPadding = 0.dp,
+                                onBack = { detail = null }
+                            )
                             Detail.ACCESSIBILITY -> AccessibilityScreen(
                                 bottomPadding = 0.dp,
                                 onBack = { detail = null }

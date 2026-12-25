@@ -72,7 +72,8 @@ class WirelessPortHunt(
     private val promoteForHotspot: suspend () -> Unit = {},
     private val onForcing: () -> Unit = {},
     private val onWaitingForUnlock: () -> Unit = {},
-    private val failFastOnHotspot: Boolean = false
+    private val failFastOnHotspot: Boolean = false,
+    private val allowSystemPicker: Boolean = true
 ) {
 
     /**
@@ -178,7 +179,7 @@ class WirelessPortHunt(
         // the state the request is gated on.
         if (forced) promoteForHotspot()
 
-        val discovery = AdbMdns(appContext, AdbMdns.TLS_CONNECT) { p ->
+        val discovery = AdbMdns(appContext, AdbMdns.TLS_CONNECT, allowSystemPicker) { p ->
             if (p.second > 0) {
                 WirelessPortLog.resolved(p.second, StartTransport.PortSource.MDNS)
                 state.update { it.copy(port = p.second) }

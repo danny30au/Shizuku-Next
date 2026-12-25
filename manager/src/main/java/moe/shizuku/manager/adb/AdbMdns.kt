@@ -9,6 +9,8 @@ import androidx.annotation.RequiresApi
 import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import moe.shizuku.manager.start.hasPermission
+import moe.shizuku.manager.start.localNetworkPermission
 import java.io.IOException
 import java.net.BindException
 import java.net.InetSocketAddress
@@ -18,12 +20,28 @@ import java.util.ArrayDeque
 
 @RequiresApi(Build.VERSION_CODES.R)
 class AdbMdns(
-    context: Context, private val serviceType: String,
+    context: Context,
+    private val serviceType: String,
+    private val allowSystemPicker: Boolean,
     private val observer: Observer<Pair<String, Int>>
 ) {
 
+    constructor(
+        context: Context,
+        serviceType: String,
+        observer: Observer<Pair<String, Int>>
+    ) : this(context, serviceType, allowSystemPicker = true, observer = observer)
+
+    private val appContext = context.applicationContext
+
     @Volatile
     private var running = false
+
+    @Volatile
+    private var discoveryActive = false
+
+    @Volatile
+    private var usingSystemPicker = false
 
     @Volatile
     private var serviceName: String? = null
@@ -58,15 +76,42 @@ class AdbMdns(
     fun start() {
         if (running) return
         running = true
+        usingSystemPicker = false
+        discoveryActive = false
         lastNotified = null
         listener = DiscoveryListener(this)
+
+        val hasLocalNetworkPermission = localNetworkPermission()?.let {
+            appContext.hasPermission(it)
+        } ?: true
+        if (shouldUseSystemNsdPicker(
+                sdkInt = Build.VERSION.SDK_INT,
+                hasLocalNetworkPermission = hasLocalNetworkPermission,
+                allowSystemPicker = allowSystemPicker
+            )
+        ) {
+            val pickerResult = Android17NsdCompat.discoverWithSystemPicker(
+                nsdManager = nsdManager,
+                serviceType = serviceType,
+                executor = Dispatchers.IO.asExecutor(),
+                listener = listener
+            )
+            if (pickerResult == Android17NsdCompat.PickerDiscoveryResult.STARTED) {
+                usingSystemPicker = true
+                discoveryActive = true
+                return
+            }
+        }
+
         try {
+            discoveryActive = true
             nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
             // Discovery that could not be started is not discovery that is running: leaving
             // this set made every later start() in this instance return as if the search were
             // under way, and the start that needed it waited out its whole timeout.
             Log.w(TAG, "onStartDiscoveryFailed: $serviceType", e)
+            discoveryActive = false
             running = false
         }
     }
@@ -74,6 +119,9 @@ class AdbMdns(
     fun stop() {
         if (!running) return
         running = false
+        usingSystemPicker = false
+        val shouldStopDiscovery = discoveryActive
+        discoveryActive = false
         lastNotified = null
         // Anything still queued belongs to a search that is over, and resolving it would hand
         // a closed flow a port it can no longer use.
@@ -92,6 +140,7 @@ class AdbMdns(
                 unregisterServiceInfoCallbackApi34(cb)
             }
         }
+        if (!shouldStopDiscovery) return
         // Asked for whether or not the started callback has arrived yet: discovery can be
         // starting when this is called, and the request to stop it is what ends it either way.
         // The old check only stopped a search this class had been told had started, so a stop
@@ -201,7 +250,15 @@ class AdbMdns(
     }
 
     private fun onStartDiscoveryFailed() {
+        discoveryActive = false
         running = false
+    }
+
+    private fun onDiscoveryStopped() {
+        // FLAG_SHOW_PICKER auto-stops discovery once the user picks a service or dismisses the
+        // picker. Keep `running` true so any in-flight ServiceInfoCallback resolution still
+        // delivers the resolved port, while avoiding a redundant stopServiceDiscovery() call.
+        discoveryActive = false
     }
 
     private fun onServiceResolved(resolvedService: NsdServiceInfo) {
@@ -230,8 +287,15 @@ class AdbMdns(
     private fun notifyIfLocalAndListening(name: String?, candidates: List<String>, port: Int) {
         if (!running || candidates.isEmpty() || port !in 1..65535) return
         val localAddresses = collectLocalAddresses()
-        val host = findMatchingLocalHost(candidates, localAddresses) ?: return
-        if (!running || !isPortAvailable(host, port)) return
+        val loopbackBound = isAddressPortBound("127.0.0.1", port)
+        val host = resolveTargetHost(
+            candidateAddresses = candidates,
+            localAddresses = localAddresses,
+            usingSystemPicker = usingSystemPicker,
+            loopbackPortBound = loopbackBound
+        ) ?: return
+        val listening = loopbackBound || (host != "127.0.0.1" && isAddressPortBound(host, port))
+        if (!running || !listening) return
         val pair = host to port
         synchronized(notifyLock) {
             if (!running || pair == lastNotified) return
@@ -253,16 +317,8 @@ class AdbMdns(
         return addresses
     }
 
-    private fun isPortAvailable(host: String, port: Int): Boolean {
-        if (port !in 1..65535) return false
-        // Check loopback first: adbd listens on wildcard (0.0.0.0 / ::), and binding 127.0.0.1
-        // avoids Android 17 Local Network Protection (EACCES/EPERM) on LAN addresses.
-        if (isAddressPortBound("127.0.0.1", port)) return true
-        if (host == "127.0.0.1") return false
-        return isAddressPortBound(host, port)
-    }
-
     private fun isAddressPortBound(address: String, port: Int): Boolean {
+        if (port !in 1..65535) return false
         return try {
             ServerSocket().use {
                 it.bind(InetSocketAddress(address, port), 1)
@@ -285,6 +341,7 @@ class AdbMdns(
 
         override fun onDiscoveryStopped(serviceType: String) {
             Log.v(TAG, "onDiscoveryStopped: $serviceType")
+            adbMdns.onDiscoveryStopped()
         }
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -387,6 +444,25 @@ internal fun findMatchingLocalHost(
         }
     }
     return fallbackIpv6
+}
+
+/**
+ * Chooses the local host to report for a resolved mDNS service.
+ *
+ * Normally matches one of [candidateAddresses] against the device's own [localAddresses]. When
+ * discovery ran via Android 17's system picker and local interface enumeration was filtered or did
+ * not match, falls back to `127.0.0.1` ONLY if this device's own loopback port is confirmed bound
+ * (so a remote device picked from the LAN is still rejected).
+ */
+internal fun resolveTargetHost(
+    candidateAddresses: List<String>,
+    localAddresses: Set<String>,
+    usingSystemPicker: Boolean,
+    loopbackPortBound: Boolean
+): String? {
+    findMatchingLocalHost(candidateAddresses, localAddresses)?.let { return it }
+    if (usingSystemPicker && loopbackPortBound) return "127.0.0.1"
+    return null
 }
 
 /**

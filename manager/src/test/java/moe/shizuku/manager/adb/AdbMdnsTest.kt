@@ -46,4 +46,81 @@ class AdbMdnsTest {
         assertFalse(isPortInUseBindException(SocketException("bind failed: EACCES (Permission denied)")))
         assertFalse(isPortInUseBindException(SecurityException("Local network access denied")))
     }
+
+    @Test
+    fun `shouldUseSystemNsdPicker activates only on Android 17+ when permission is missing and picker is allowed`() {
+        assertTrue(
+            shouldUseSystemNsdPicker(
+                sdkInt = 37,
+                hasLocalNetworkPermission = false,
+                allowSystemPicker = true
+            )
+        )
+        assertTrue(
+            shouldUseSystemNsdPicker(
+                sdkInt = 38,
+                hasLocalNetworkPermission = false,
+                allowSystemPicker = true
+            )
+        )
+        assertFalse(
+            shouldUseSystemNsdPicker(
+                sdkInt = 37,
+                hasLocalNetworkPermission = true,
+                allowSystemPicker = true
+            )
+        )
+        assertFalse(
+            shouldUseSystemNsdPicker(
+                sdkInt = 37,
+                hasLocalNetworkPermission = false,
+                allowSystemPicker = false
+            )
+        )
+        assertFalse(
+            shouldUseSystemNsdPicker(
+                sdkInt = 36,
+                hasLocalNetworkPermission = false,
+                allowSystemPicker = true
+            )
+        )
+    }
+
+    @Test
+    fun `resolveTargetHost falls back to loopback under system picker only when local loopback port is bound`() {
+        assertEquals(
+            "192.168.1.42",
+            resolveTargetHost(
+                candidateAddresses = listOf("192.168.1.42"),
+                localAddresses = setOf("192.168.1.42"),
+                usingSystemPicker = true,
+                loopbackPortBound = true
+            )
+        )
+        assertEquals(
+            "127.0.0.1",
+            resolveTargetHost(
+                candidateAddresses = listOf("192.168.1.42"),
+                localAddresses = emptySet(),
+                usingSystemPicker = true,
+                loopbackPortBound = true
+            )
+        )
+        assertNull(
+            resolveTargetHost(
+                candidateAddresses = listOf("192.168.1.99"),
+                localAddresses = emptySet(),
+                usingSystemPicker = true,
+                loopbackPortBound = false
+            )
+        )
+        assertNull(
+            resolveTargetHost(
+                candidateAddresses = listOf("192.168.1.99"),
+                localAddresses = emptySet(),
+                usingSystemPicker = false,
+                loopbackPortBound = true
+            )
+        )
+    }
 }

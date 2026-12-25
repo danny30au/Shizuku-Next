@@ -531,7 +531,8 @@ class AdbStartRun(
                 promoteForHotspot = { promoteForHotspot() },
                 onForcing = { notify(WorkerState.FORCING_WIRELESS) },
                 onWaitingForUnlock = { waitForUnlockInForeground() },
-                failFastOnHotspot = lockedStart
+                failFastOnHotspot = lockedStart,
+                allowSystemPicker = !lockedStart
             )
             hunt = searchHunt
 

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.widget.Toast
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
@@ -58,7 +59,7 @@ import rikka.shizuku.Shizuku
  */
 enum class LabSwitch(
     @StringRes val label: Int,
-    val image: ImageVector,
+    @DrawableRes val iconRes: Int,
     /**
      * The platform setting this switch is, for the three that are a setting rather than this app's
      * own state. Null for everything else.
@@ -67,45 +68,68 @@ enum class LabSwitch(
 ) {
 
     /** The service itself: starting it, or stopping it the way the app's own stop does. */
-    SERVICE(R.string.lab_switch_service, Icons.Outlined.PowerSettingsNew),
+    SERVICE(R.string.lab_switch_service, R.drawable.ic_tile_service),
 
-    FIREWALL(R.string.firewall_tile_label, Icons.Outlined.Shield),
+    FIREWALL(R.string.firewall_tile_label, R.drawable.ic_tile_firewall),
 
-    AUTOSTART(R.string.tab_autostart, Icons.Outlined.RestartAlt),
+    AUTOSTART(R.string.tab_autostart, R.drawable.ic_tile_autostart),
 
     // The three settings themselves, on and off, which is not the same question as hiding them
     // from an app: these are the platform's own switches, and turning one off here turns it off.
     DEVELOPER_OPTIONS(
         R.string.lab_switch_developer_options,
-        Icons.Outlined.BugReport,
+        R.drawable.ic_tile_developer_options,
         "development_settings_enabled"
     ),
-    USB_DEBUGGING(R.string.lab_switch_usb_debugging, Icons.Outlined.Cable, "adb_enabled"),
+    USB_DEBUGGING(R.string.lab_switch_usb_debugging, R.drawable.ic_tile_usb_debugging, "adb_enabled"),
     WIRELESS_DEBUGGING(
         R.string.lab_switch_wireless_debugging,
-        Icons.Outlined.Wifi,
+        R.drawable.ic_tile_wireless_debugging,
         "adb_wifi_enabled"
     ),
 
     /** All six hiding settings at once, for a phone that should stop hiding everything. */
-    HIDING(R.string.lab_switch_hiding, Icons.Outlined.VisibilityOff),
+    HIDING(R.string.lab_switch_hiding, R.drawable.ic_tile_hiding),
 
     HIDE_DEVELOPER_OPTIONS(
         R.string.lab_switch_hide_developer_options,
-        Icons.Outlined.DeveloperMode
+        R.drawable.ic_tile_hide_developer_options
     ),
-    HIDE_USB_DEBUGGING(R.string.lab_switch_hide_usb_debugging, Icons.Outlined.Usb),
+    HIDE_USB_DEBUGGING(R.string.lab_switch_hide_usb_debugging, R.drawable.ic_tile_hide_usb_debugging),
     HIDE_WIRELESS_DEBUGGING(
         R.string.lab_switch_hide_wireless_debugging,
-        Icons.Outlined.WifiOff
+        R.drawable.ic_tile_hide_wireless_debugging
     ),
-    HIDE_ACCESSIBILITY(R.string.hiding_signal_accessibility, Icons.Outlined.AccessibilityNew),
-    HIDE_PRIVATE_DNS(R.string.tab_hide_private_dns, Icons.Outlined.Dns),
-    HIDE_VPN(R.string.hiding_signal_vpn, Icons.Outlined.VpnKey),
+    HIDE_ACCESSIBILITY(R.string.hiding_signal_accessibility, R.drawable.ic_tile_hide_accessibility),
+    HIDE_PRIVATE_DNS(R.string.tab_hide_private_dns, R.drawable.ic_tile_hide_private_dns),
+    HIDE_VPN(R.string.hiding_signal_vpn, R.drawable.ic_tile_hide_vpn),
 
-    FORCE_DARK(R.string.tab_force_dark, Icons.Outlined.DarkMode),
+    FORCE_DARK(R.string.tab_force_dark, R.drawable.ic_tile_force_dark),
 
-    WATCHDOG(R.string.lab_switch_watchdog, Icons.Outlined.MonitorHeart);
+    WATCHDOG(R.string.lab_switch_watchdog, R.drawable.ic_tile_watchdog);
+
+    /**
+     * Compose vector icon for the Labs UI, resolved lazily so headless wakes (startup widget
+     * refresh, tiles, and widgets) do not eagerly construct all 15 Compose [ImageVector] trees.
+     */
+    val image: ImageVector
+        get() = when (this) {
+            SERVICE -> Icons.Outlined.PowerSettingsNew
+            FIREWALL -> Icons.Outlined.Shield
+            AUTOSTART -> Icons.Outlined.RestartAlt
+            DEVELOPER_OPTIONS -> Icons.Outlined.BugReport
+            USB_DEBUGGING -> Icons.Outlined.Cable
+            WIRELESS_DEBUGGING -> Icons.Outlined.Wifi
+            HIDING -> Icons.Outlined.VisibilityOff
+            HIDE_DEVELOPER_OPTIONS -> Icons.Outlined.DeveloperMode
+            HIDE_USB_DEBUGGING -> Icons.Outlined.Usb
+            HIDE_WIRELESS_DEBUGGING -> Icons.Outlined.WifiOff
+            HIDE_ACCESSIBILITY -> Icons.Outlined.AccessibilityNew
+            HIDE_PRIVATE_DNS -> Icons.Outlined.Dns
+            HIDE_VPN -> Icons.Outlined.VpnKey
+            FORCE_DARK -> Icons.Outlined.DarkMode
+            WATCHDOG -> Icons.Outlined.MonitorHeart
+        }
 
     /**
      * The last write this process made to a redacted setting, or null before one.

@@ -15,6 +15,7 @@ import java.io.FileInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import moe.shizuku.manager.utils.MemoryCacheBudget
 import java.security.MessageDigest
 
 /**
@@ -33,9 +34,6 @@ internal object ContributorAvatars {
 
     private const val DISK_DIR = "contributor-avatars"
 
-    /** Enough for a screenful at the wall's closest zoom, and no more. */
-    private const val MEMORY_BYTES = 16 * 1024 * 1024
-
     /** Loading a wall is many small requests; this is what keeps it from being a flood. */
     private const val MAX_PARALLEL_FETCHES = 6
 
@@ -45,13 +43,22 @@ internal object ContributorAvatars {
     /** A picture is a few kilobytes. Anything this size is not one, and is not worth keeping. */
     private const val MAX_BYTES = 512 * 1024
 
-    private val memory = object : LruCache<String, ImageBitmap>(MEMORY_BYTES) {
-        override fun sizeOf(key: String, value: ImageBitmap) =
-            (value.width * value.height * 4).coerceAtLeast(1)
+    private val memoryLazy = lazy {
+        object : LruCache<String, ImageBitmap>(
+            MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.CONTRIBUTOR_AVATARS)
+        ) {
+            override fun sizeOf(key: String, value: ImageBitmap) =
+                MemoryCacheBudget.imageBitmapBytes(value)
+        }
     }
 
+    private val memory: LruCache<String, ImageBitmap>
+        get() = memoryLazy.value
+
     fun clearCache() {
-        memory.evictAll()
+        if (memoryLazy.isInitialized()) {
+            memoryLazy.value.evictAll()
+        }
     }
 
     private val fetches = Semaphore(MAX_PARALLEL_FETCHES)

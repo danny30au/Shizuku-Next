@@ -262,6 +262,7 @@ object Logcat {
             process = null
             outFile = null
             snapshotLines = ring.toList()
+            ring.clear()
             snapshotCrashes = crashes
             snapshotWritten = written
         }
@@ -284,6 +285,23 @@ object Logcat {
         // above does. Cancelled as well so a reader parked on a stream that never ends is not
         // left holding a coroutine.
         stopped.cancel()
+    }
+
+    /**
+     * Releases lines retained from an already-finished capture when the UI goes to the background
+     * or memory is trimmed. Active captures are untouched, and finished captures remain on disk in
+     * [sessions].
+     */
+    fun clearIdleBuffer() {
+        val shouldClear = synchronized(lock) {
+            if (job != null) return
+            val hadLines = ring.isNotEmpty() || _state.value.lines.isNotEmpty()
+            ring.clear()
+            hadLines
+        }
+        if (shouldClear) {
+            _state.value = _state.value.copy(lines = emptyList())
+        }
     }
 
     /** Forgets whatever the last capture had to say about stopping. */
@@ -410,14 +428,18 @@ object Logcat {
         val text = (line.raw.ifEmpty { line.text }) + "\n"
         runCatching { writer?.write(text) }
 
+        // The raw line is only needed for disk persistence above; dropping it from the in-memory
+        // ring avoids duplicating every parsed message in RAM.
+        val retained = if (line.raw.isEmpty()) line else line.copy(raw = "")
+
         val nowNanos = System.nanoTime()
         val currentWritten: Long
         val snapshotLines: List<Line>?
         val snapshotCrashes: Int
         synchronized(lock) {
-            ring.addLast(line)
+            ring.addLast(retained)
             while (ring.size > MAX_LINES) ring.removeFirst()
-            if (line.crash) crashes++
+            if (retained.crash) crashes++
             written += text.length
             currentWritten = written
             if (nowNanos - lastPublishNanos >= PUBLISH_NANOS) {
@@ -501,7 +523,9 @@ object Logcat {
                         first = false
                         if (raw.startsWith(MARK)) return@forEachLine
                     }
-                    lines.addLast(parse(raw, stampOf(raw, at, format, calendar, fallbackYear)).copy(id = ++id))
+                    lines.addLast(
+                        parse(raw, stampOf(raw, at, format, calendar, fallbackYear)).copy(id = ++id, raw = "")
+                    )
                     if (lines.size > cap) lines.removeFirst()
                 }
             }

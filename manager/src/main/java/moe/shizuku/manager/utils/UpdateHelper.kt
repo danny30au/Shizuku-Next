@@ -73,7 +73,8 @@ object UpdateHelper {
     private val app = ShizukuApplication.application
     private val appContext = ShizukuApplication.appContext
 
-    private val client = OkHttpClient()
+    private val client: OkHttpClient
+        get() = SharedHttpClient.base
     private val json = Json { ignoreUnknownKeys = true }
     private val updateLock = Mutex()
     private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

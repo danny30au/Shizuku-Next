@@ -1,5 +1,6 @@
 package moe.shizuku.manager.ui.screen
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import android.widget.Toast
@@ -113,6 +114,7 @@ import moe.shizuku.manager.module.AdbModuleManager
 import moe.shizuku.manager.module.ModuleAccessMode
 import moe.shizuku.manager.module.ModuleActionResult
 import moe.shizuku.manager.module.ModuleCatalog
+import moe.shizuku.manager.utils.MemoryCacheBudget
 import moe.shizuku.manager.module.ModuleCommandRequest
 import moe.shizuku.manager.module.ModuleInstallException
 import moe.shizuku.manager.module.ModuleInstallProblem
@@ -847,13 +849,20 @@ fun ModulesScreen(
     }
 }
 
-private val moduleBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap): Int =
-        (value.width * value.height * 4).coerceAtLeast(1)
+private val moduleBannerCacheLazy = lazy {
+    object : LruCache<String, ImageBitmap>(MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.MODULE_BANNERS)) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            MemoryCacheBudget.imageBitmapBytes(value)
+    }
 }
 
+private val moduleBannerCache: LruCache<String, ImageBitmap>
+    get() = moduleBannerCacheLazy.value
+
 internal fun clearModuleBannerCache() {
-    moduleBannerCache.evictAll()
+    if (moduleBannerCacheLazy.isInitialized()) {
+        moduleBannerCacheLazy.value.evictAll()
+    }
 }
 
 private fun decodeSampledBannerFile(path: String, targetPx: Int): ImageBitmap? {
@@ -865,7 +874,10 @@ private fun decodeSampledBannerFile(path: String, targetPx: Int): ImageBitmap? {
     while (bounds.outWidth / (sample * 2) >= safeTarget && bounds.outHeight / (sample * 2) >= safeTarget) {
         sample *= 2
     }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
     return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
 }
 

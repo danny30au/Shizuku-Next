@@ -57,6 +57,7 @@ import moe.shizuku.manager.R
 import moe.shizuku.manager.manage.FirewallKey
 import moe.shizuku.manager.manage.RemovedPackageInfo
 import moe.shizuku.manager.manage.firewallKey
+import moe.shizuku.manager.utils.MemoryCacheBudget
 import moe.shizuku.manager.utils.UserHandleCompat
 
 /**
@@ -521,13 +522,20 @@ fun CenteredMessage(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
-private val appIconCache = object : LruCache<String, ImageBitmap>(8 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap): Int =
-        (value.width * value.height * 4).coerceAtLeast(1)
+private val appIconCacheLazy = lazy {
+    object : LruCache<String, ImageBitmap>(MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.APP_ICONS)) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            MemoryCacheBudget.imageBitmapBytes(value)
+    }
 }
 
+private val appIconCache: LruCache<String, ImageBitmap>
+    get() = appIconCacheLazy.value
+
 internal fun clearAppIconCache() {
-    appIconCache.evictAll()
+    if (appIconCacheLazy.isInitialized()) {
+        appIconCacheLazy.value.evictAll()
+    }
 }
 
 @Composable

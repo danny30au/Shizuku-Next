@@ -1,5 +1,6 @@
 package moe.shizuku.manager.ui.screen
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import android.widget.Toast
@@ -86,6 +87,7 @@ import moe.shizuku.manager.module.ModuleSettings
 import moe.shizuku.manager.module.Release
 import moe.shizuku.manager.ui.component.cardOutline
 import moe.shizuku.manager.utils.CustomTabsHelper
+import moe.shizuku.manager.utils.MemoryCacheBudget
 
 /**
  * Where modules to install are found, drawn the way KernelSU-Next draws its Module Repo screen.
@@ -512,16 +514,23 @@ private fun ModuleRepoCard(
     }
 }
 
-private val repoBannerCache = object : LruCache<String, ImageBitmap>(6 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap): Int =
-        (value.width * value.height * 4).coerceAtLeast(1)
+private val repoBannerCacheLazy = lazy {
+    object : LruCache<String, ImageBitmap>(MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.REPO_BANNERS)) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            MemoryCacheBudget.imageBitmapBytes(value)
+    }
 }
+
+private val repoBannerCache: LruCache<String, ImageBitmap>
+    get() = repoBannerCacheLazy.value
 
 private val repoBannerFetches = Semaphore(6)
 private const val MAX_REPO_BANNER_BYTES = 4 * 1024 * 1024
 
 internal fun clearRepoBannerCache() {
-    repoBannerCache.evictAll()
+    if (repoBannerCacheLazy.isInitialized()) {
+        repoBannerCacheLazy.value.evictAll()
+    }
 }
 
 private fun decodeSampledBanner(bytes: ByteArray, targetPx: Int): ImageBitmap? {
@@ -533,7 +542,10 @@ private fun decodeSampledBanner(bytes: ByteArray, targetPx: Int): ImageBitmap? {
     while (bounds.outWidth / (sample * 2) >= safeTarget && bounds.outHeight / (sample * 2) >= safeTarget) {
         sample *= 2
     }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
     return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
 }
 

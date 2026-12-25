@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import moe.shizuku.manager.utils.SharedHttpClient
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -283,19 +284,23 @@ object ModuleCatalog {
             }
         }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
-    private val httpsClient = client.newBuilder().followSslRedirects(false).build()
-    private val appClient = httpsClient.newBuilder().callTimeout(8, TimeUnit.SECONDS)
-        .addNetworkInterceptor { chain ->
-            val url = chain.request().url
-            if (!url.isHttps || url.host != "api.github.com" || url.port != 443) {
-                throw IOException("Release lookup left the GitHub API")
-            }
-            chain.proceed(chain.request())
-        }.build()
+    private val client by lazy {
+        SharedHttpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+    private val httpsClient by lazy { client.newBuilder().followSslRedirects(false).build() }
+    private val appClient by lazy {
+        httpsClient.newBuilder().callTimeout(8, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val url = chain.request().url
+                if (!url.isHttps || url.host != "api.github.com" || url.port != 443) {
+                    throw IOException("Release lookup left the GitHub API")
+                }
+                chain.proceed(chain.request())
+            }.build()
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
     private val appReleaseJson = Json(json) { coerceInputValues = true }

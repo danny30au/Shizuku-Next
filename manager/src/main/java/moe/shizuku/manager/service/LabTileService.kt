@@ -23,7 +23,6 @@ import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.manage.LabSwitch
-import moe.shizuku.manager.manage.SwitchIcon
 
 /**
  * One whole-feature switch as a tile in the shade.
@@ -146,9 +145,8 @@ abstract class LabTileService(private val switch: LabSwitch) : TileService() {
                 LabSwitch.Look.UNKNOWN -> Tile.STATE_UNAVAILABLE
             }
             tile.label = getString(switch.label)
-            // The very icon the Labs screen draws, rasterized at the size a tile wants.
-            val size = (24 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
-            tile.icon = Icon.createWithBitmap(SwitchIcon.bitmap(switch.image, size))
+            // Vector resource avoids allocating an ARGB_8888 bitmap or loading Compose icons on tile wakes.
+            tile.icon = Icon.createWithResource(this@LabTileService, switch.iconRes)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 tile.subtitle = getString(look.label)
             }

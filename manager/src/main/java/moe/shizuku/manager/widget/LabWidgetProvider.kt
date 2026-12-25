@@ -7,7 +7,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
-import android.util.TypedValue
 import android.widget.RemoteViews
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -18,7 +17,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.shizuku.manager.R
 import moe.shizuku.manager.manage.LabSwitch
-import moe.shizuku.manager.manage.SwitchIcon
 
 /**
  * One whole-feature switch as a home screen widget.
@@ -177,14 +175,9 @@ abstract class LabWidgetProvider(private val switch: LabSwitch) : AppWidgetProvi
             views.setTextViewText(R.id.widget_state, context.getString(look.label))
         }
 
-        // The very icon the Labs screen draws, at the size the layout reserves for it.
-        val iconDp = if (compact) 28 else 26
-        val size = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP,
-            iconDp.toFloat(),
-            context.resources.displayMetrics
-        ).toInt().coerceAtLeast(1)
-        views.setImageViewBitmap(R.id.widget_icon, SwitchIcon.bitmap(switch.image, size))
+        // Vector resource rather than a rasterized bitmap: avoids allocating ARGB_8888 bitmaps and
+        // shipping them over Binder IPC to the launcher (keeping RemoteViews memory near zero).
+        views.setImageViewResource(R.id.widget_icon, switch.iconRes)
 
         // Drawn rather than described: the same icon, dimmed when the feature is off, so the two
         // states are told apart at a glance from across the room.

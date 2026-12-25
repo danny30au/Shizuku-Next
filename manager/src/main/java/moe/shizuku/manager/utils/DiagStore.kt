@@ -1,0 +1,167 @@
+package moe.shizuku.manager.utils
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStreamWriter
+
+/**
+ * Disk-backed rolling log store used by [Diag].
+ *
+ * Lines written after the user unlocks credential-encrypted storage are appended directly to disk
+ * instead of being mirrored in a permanent 4,000-entry in-memory ring. That keeps headless wakes
+ * (`WatchdogService`, `HidingWatchService`, `RingerLockService`, tiles, and widgets) from holding
+ * megabytes of log strings in RAM for the life of the process.
+ *
+ * Lines written before the first unlock (Direct Boot) are buffered in [pending] until storage is
+ * ready, then flushed to disk in chronological order.
+ */
+internal class DiagStore(
+    private val fileProvider: () -> File,
+    private val storageReady: () -> Boolean,
+    private val clock: () -> Long,
+    private val keepMillis: Long = Diag.KEEP_MILLIS,
+    private val maxLines: Int = Diag.MAX_LINES
+) {
+    private val lock = Any()
+    private val pending = ArrayDeque<Diag.Entry>()
+    private var appendedSinceCompact = 0
+
+    fun append(at: Long, level: Char, tag: String, clean: String) {
+        synchronized(lock) {
+            val entry = Diag.Entry(at, level, tag, clean)
+            if (!storageReady()) {
+                pending.addLast(entry)
+                while (pending.size > maxLines) pending.removeFirst()
+                return
+            }
+
+            val f = fileProvider()
+            val pendingCountBefore = pending.size
+            val appended = runCatching {
+                f.parentFile?.mkdirs()
+                OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8).buffered().use { writer ->
+                    for (queued in pending) {
+                        writer.write(queued.serialise())
+                        writer.newLine()
+                    }
+                    writer.write(entry.serialise())
+                    writer.newLine()
+                }
+            }.isSuccess
+
+            if (appended) {
+                pending.clear()
+                appendedSinceCompact += pendingCountBefore + 1
+                if (appendedSinceCompact >= maxLines) {
+                    compactLocked(f, clock() - keepMillis)
+                }
+            } else {
+                pending.addLast(entry)
+                while (pending.size > maxLines) pending.removeFirst()
+            }
+        }
+    }
+
+    fun entries(): List<Diag.Entry> = synchronized(lock) {
+        val cutoff = clock() - keepMillis
+        if (!storageReady()) {
+            while (pending.isNotEmpty() && pending.first().at < cutoff) {
+                pending.removeFirst()
+            }
+            return pending.toList()
+        }
+
+        val f = fileProvider()
+        val (window, pruned) = readWindowLocked(f, cutoff)
+        val hadPending = pending.isNotEmpty()
+        var pendingPruned = false
+        for (queued in pending) {
+            if (queued.at < cutoff) {
+                pendingPruned = true
+                continue
+            }
+            window.addLast(queued)
+            if (window.size > maxLines) {
+                window.removeFirst()
+                pendingPruned = true
+            }
+        }
+
+        if (pruned || pendingPruned || hadPending) {
+            if (runCatching { rewriteLocked(f, window) }.isSuccess) {
+                pending.clear()
+            }
+        }
+        window.toList()
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            pending.clear()
+            appendedSinceCompact = 0
+            runCatching { fileProvider().delete() }
+        }
+    }
+
+    internal fun pendingCount(): Int = synchronized(lock) { pending.size }
+
+    private fun compactLocked(file: File, cutoff: Long) {
+        val (window, _) = readWindowLocked(file, cutoff)
+        runCatching { rewriteLocked(file, window) }
+    }
+
+    private fun readWindowLocked(file: File, cutoff: Long): Pair<ArrayDeque<Diag.Entry>, Boolean> {
+        val window = ArrayDeque<Diag.Entry>()
+        var pruned = false
+        if (file.exists()) {
+            runCatching {
+                file.forEachLine(Charsets.UTF_8) { line ->
+                    val parts = line.split(Diag.SEP)
+                    if (parts.size < 4) {
+                        pruned = true
+                        return@forEachLine
+                    }
+                    val at = parts[0].toLongOrNull()
+                    if (at == null) {
+                        pruned = true
+                        return@forEachLine
+                    }
+                    if (at < cutoff) {
+                        pruned = true
+                        return@forEachLine
+                    }
+                    window.addLast(
+                        Diag.Entry(
+                            at = at,
+                            level = parts[1].firstOrNull() ?: 'I',
+                            tag = parts[2],
+                            message = parts.drop(3).joinToString("")
+                        )
+                    )
+                    if (window.size > maxLines) {
+                        window.removeFirst()
+                        pruned = true
+                    }
+                }
+            }
+        }
+        return window to pruned
+    }
+
+    private fun rewriteLocked(file: File, window: ArrayDeque<Diag.Entry>) {
+        appendedSinceCompact = 0
+        if (window.isEmpty()) {
+            file.delete()
+            return
+        }
+        file.parentFile?.mkdirs()
+        file.bufferedWriter(Charsets.UTF_8).use { writer ->
+            for (entry in window) {
+                writer.write(entry.serialise())
+                writer.newLine()
+            }
+        }
+    }
+
+    private fun Diag.Entry.serialise(): String = "$at${Diag.SEP}$level${Diag.SEP}$tag${Diag.SEP}$message"
+}

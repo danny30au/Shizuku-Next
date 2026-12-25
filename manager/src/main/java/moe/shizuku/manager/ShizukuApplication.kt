@@ -13,6 +13,7 @@ import moe.shizuku.manager.ktx.logd
 import moe.shizuku.manager.ktx.isUserUnlockedCompat
 import moe.shizuku.manager.manage.Activities
 import moe.shizuku.manager.manage.LabSwitch
+import moe.shizuku.manager.manage.Logcat
 import moe.shizuku.manager.manage.SwitchIcon
 import moe.shizuku.manager.receiver.UserUnlockedStarter
 import moe.shizuku.manager.receiver.WatchdogAlarmReceiver
@@ -29,9 +30,9 @@ import moe.shizuku.manager.utils.AppLocale
 import moe.shizuku.manager.utils.BootTimeline
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.MemoryTrimPolicy
+import moe.shizuku.manager.utils.SharedHttpClient
 import moe.shizuku.manager.worker.UpdateCheckWorker
 import org.lsposed.hiddenapibypass.HiddenApiBypass
-import rikka.core.util.BuildUtils.atLeast30
 import rikka.shizuku.Shizuku
 import kotlin.concurrent.thread
 
@@ -59,9 +60,8 @@ class ShizukuApplication : Application() {
                     )
                 }
             }
-            if (atLeast30) {
-                System.loadLibrary("adb")
-            }
+            // libadb.so (which statically links BoringSSL for SPAKE2+ pairing) is loaded lazily by
+            // AdbPairingClient so headless service wakes and root-only devices do not map it.
         }
 
         fun isHiddenApiBypassActive(): Boolean =
@@ -240,6 +240,8 @@ class ShizukuApplication : Application() {
         clearCatalogAvatarCache()
         SwitchIcon.clearCache()
         NetworkModeTileIcon.clearCache()
+        Logcat.clearIdleBuffer()
+        SharedHttpClient.evictIdleConnections()
     }
 
 }

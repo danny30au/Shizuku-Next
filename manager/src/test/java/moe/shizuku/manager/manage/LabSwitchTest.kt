@@ -39,10 +39,14 @@ class LabSwitchTest {
     @Test
     fun `every switch has a name and an icon of its own`() {
         val labels = LabSwitch.entries.map { it.label }
+        val iconResources = LabSwitch.entries.map { it.iconRes }
         val icons = LabSwitch.entries.map { it.image.name }
 
         assertTrue("a switch without a label", labels.none { it == 0 })
         assertEquals("two switches share a label", labels.size, labels.toSet().size)
+
+        assertTrue("a switch without a drawable resource", iconResources.none { it == 0 })
+        assertEquals("two switches share a drawable resource", iconResources.size, iconResources.toSet().size)
 
         // One mark per switch, named after the Material icon the Labs screen draws: a tile is found
         // by its icon in a grid of them, and six hiding settings that all showed the same eye were

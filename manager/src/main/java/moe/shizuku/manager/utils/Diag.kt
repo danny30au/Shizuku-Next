@@ -33,10 +33,10 @@ object Diag {
 
     /** How long a line is kept. A day is long enough to read yesterday's failure and short
      * enough that the file cannot grow without bound. */
-    private const val KEEP_MILLIS = 24 * 60 * 60 * 1000L
+    internal const val KEEP_MILLIS = 24 * 60 * 60 * 1000L
 
-    /** The most lines held in memory, whatever the file says. */
-    private const val MAX_LINES = 4000
+    /** The most lines held in the rolling window on disk and returned to callers. */
+    internal const val MAX_LINES = 4000
 
     private const val FILE_NAME = "shizuku-log.txt"
 
@@ -44,85 +44,19 @@ object Diag {
      * Field separator. A unit separator rather than a comma or a tab, because the message is
      * prose that may contain anything at all and only this character cannot appear in it.
      */
-    private const val SEP = '\u001F'
-
-    private val lock = Any()
-    private var loaded = false
-    private val entries = ArrayDeque<Entry>()
-    private var appendedSinceCompact = 0
+    internal const val SEP = '\u001F'
 
     private val stampFormat = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
 
-    private fun file(): File = File(ShizukuApplication.application.filesDir, FILE_NAME)
-
-    /**
-     * Reads the file once per process, dropping whatever is older than the window.
-     *
-     * Not before the first unlock: the file lives in credential-encrypted storage, which does not
-     * exist yet, and reading it then would find nothing and never look again. The lines said in
-     * the meantime are kept in memory and put after the file's own when it can finally be read.
-     */
-    private fun loadLocked() {
-        if (loaded || !storageReady()) return
-        loaded = true
-
-        val earlier = entries.toList()
-        entries.clear()
-
-        val cutoff = System.currentTimeMillis() - KEEP_MILLIS
-        var pruned = false
-        val f = file()
-        if (f.exists()) {
-            runCatching {
-                f.forEachLine { line ->
-                    val parts = line.split(SEP)
-                    if (parts.size < 4) return@forEachLine
-                    val at = parts[0].toLongOrNull() ?: return@forEachLine
-                    if (at < cutoff) {
-                        pruned = true
-                        return@forEachLine
-                    }
-                    entries.addLast(
-                        Entry(at, parts[1].firstOrNull() ?: 'I', parts[2], parts.drop(3).joinToString(""))
-                    )
-                    if (entries.size > MAX_LINES) {
-                        entries.removeFirst()
-                        pruned = true
-                    }
-                }
-            }
-        }
-        entries.addAll(earlier)
-        while (entries.size > MAX_LINES) {
-            entries.removeFirst()
-            pruned = true
-        }
-        // Rewritten rather than left, so a file holding nothing but yesterday is emptied when it
-        // is next opened instead of at some arbitrary point in its growth. Also what writes the
-        // lines from before the unlock, which had nowhere to go.
-        if (pruned || earlier.isNotEmpty()) runCatching { rewriteLocked() }
-    }
-
-    private fun storageReady(): Boolean = ShizukuApplication.application.isUserUnlockedCompat()
-
-    private fun rewriteLocked() {
-        appendedSinceCompact = 0
-        val f = file()
-        if (entries.isEmpty()) {
-            f.delete()
-            return
-        }
-        f.bufferedWriter().use { writer ->
-            for (entry in entries) {
-                writer.write(entry.serialise())
-                writer.newLine()
-            }
-        }
-    }
-
-    private fun Entry.serialise(): String = "$at$SEP$level$SEP$tag$SEP$message"
+    private val store = DiagStore(
+        fileProvider = { File(ShizukuApplication.application.filesDir, FILE_NAME) },
+        storageReady = { ShizukuApplication.application.isUserUnlockedCompat() },
+        clock = { System.currentTimeMillis() },
+        keepMillis = KEEP_MILLIS,
+        maxLines = MAX_LINES
+    )
 
     /**
      * Writes one line, to logcat as well as here.
@@ -159,7 +93,7 @@ object Diag {
             clean + (throwable?.let { "\n" + Log.getStackTraceString(it) } ?: "")
         )
 
-        append(at, level, tag, clean)
+        store.append(at, level, tag, clean)
     }
 
     /**
@@ -171,22 +105,7 @@ object Diag {
      * makes what has been pulled a question the cursor can answer.
      */
     fun store(at: Long, level: Char, tag: String, message: String) =
-        append(at, level, tag, message.replace(SEP, ' ').replace('\n', ' ').replace('\r', ' ').trim())
-
-    private fun append(at: Long, level: Char, tag: String, clean: String) {
-        synchronized(lock) {
-            loadLocked()
-            entries.addLast(Entry(at, level, tag, clean))
-            while (entries.size > MAX_LINES) entries.removeFirst()
-            if (loaded) {
-                if (++appendedSinceCompact >= MAX_LINES) {
-                    runCatching { rewriteLocked() }
-                } else {
-                    runCatching { file().appendText("$at$SEP$level$SEP$tag$SEP$clean\n") }
-                }
-            }
-        }
-    }
+        store.append(at, level, tag, message.replace(SEP, ' ').replace('\n', ' ').replace('\r', ' ').trim())
 
     fun info(tag: String, message: String, throwable: Throwable? = null) =
         log('I', tag, message, throwable)
@@ -203,20 +122,11 @@ object Diag {
     /**
      * The window, oldest first.
      *
-     * Pruned on the way out as well as on the way in: a screen left open across midnight should
-     * stop showing yesterday without waiting for the process to restart.
+     * Read from disk on demand rather than pinned in RAM for the life of the process: headless
+     * watchdog and tile wakes only append lines and never open the log screen, so avoiding a
+     * permanent 4,000-entry ring keeps long-lived background processes lean.
      */
-    fun entries(): List<Entry> = synchronized(lock) {
-        loadLocked()
-        val cutoff = System.currentTimeMillis() - KEEP_MILLIS
-        var dropped = false
-        while (entries.isNotEmpty() && entries.first().at < cutoff) {
-            entries.removeFirst()
-            dropped = true
-        }
-        if (dropped) runCatching { rewriteLocked() }
-        entries.toList()
-    }
+    fun entries(): List<Entry> = store.entries()
 
     /** The tags that have said something, most talkative first, for the screen's filters. */
     fun tags(): List<String> = entries()
@@ -227,12 +137,7 @@ object Diag {
         .map { it.key }
 
     fun clear() {
-        synchronized(lock) {
-            loaded = true
-            entries.clear()
-            appendedSinceCompact = 0
-            runCatching { file().delete() }
-        }
+        store.clear()
         Log.i("ShizukuManager", "the log was cleared")
     }
 

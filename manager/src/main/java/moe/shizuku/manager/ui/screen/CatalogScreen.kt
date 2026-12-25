@@ -84,6 +84,7 @@ import moe.shizuku.manager.ui.component.PillButtonQuiet
 import moe.shizuku.manager.ui.component.cardOutline
 import moe.shizuku.manager.utils.CustomTabsHelper
 import moe.shizuku.manager.utils.ExternalApkInstaller
+import moe.shizuku.manager.utils.MemoryCacheBudget
 
 /** What a catalog lists. */
 enum class CatalogKind {
@@ -633,16 +634,23 @@ fun CatalogScreen(
     }
 }
 
-private val catalogAvatarCache = object : LruCache<String, ImageBitmap>(4 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: ImageBitmap): Int =
-        (value.width * value.height * 4).coerceAtLeast(1)
+private val catalogAvatarCacheLazy = lazy {
+    object : LruCache<String, ImageBitmap>(MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.CATALOG_AVATARS)) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            MemoryCacheBudget.imageBitmapBytes(value)
+    }
 }
+
+private val catalogAvatarCache: LruCache<String, ImageBitmap>
+    get() = catalogAvatarCacheLazy.value
 
 private val catalogAvatarFetches = Semaphore(6)
 private const val MAX_CATALOG_AVATAR_BYTES = 2 * 1024 * 1024
 
 internal fun clearCatalogAvatarCache() {
-    catalogAvatarCache.evictAll()
+    if (catalogAvatarCacheLazy.isInitialized()) {
+        catalogAvatarCacheLazy.value.evictAll()
+    }
 }
 
 private fun decodeSampledAvatar(bytes: ByteArray, targetPx: Int): ImageBitmap? {

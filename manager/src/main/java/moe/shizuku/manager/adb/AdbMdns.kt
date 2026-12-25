@@ -10,6 +10,7 @@ import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import java.io.IOException
+import java.net.BindException
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -254,13 +255,21 @@ class AdbMdns(
 
     private fun isPortAvailable(host: String, port: Int): Boolean {
         if (port !in 1..65535) return false
+        // Check loopback first: adbd listens on wildcard (0.0.0.0 / ::), and binding 127.0.0.1
+        // avoids Android 17 Local Network Protection (EACCES/EPERM) on LAN addresses.
+        if (isAddressPortBound("127.0.0.1", port)) return true
+        if (host == "127.0.0.1") return false
+        return isAddressPortBound(host, port)
+    }
+
+    private fun isAddressPortBound(address: String, port: Int): Boolean {
         return try {
             ServerSocket().use {
-                it.bind(InetSocketAddress(host, port), 1)
+                it.bind(InetSocketAddress(address, port), 1)
                 false
             }
         } catch (e: IOException) {
-            true
+            isPortInUseBindException(e)
         }
     }
 
@@ -378,4 +387,20 @@ internal fun findMatchingLocalHost(
         }
     }
     return fallbackIpv6
+}
+
+/**
+ * Returns true when a bind failure indicates another socket is already listening on the port
+ * (`EADDRINUSE`), while rejecting permission denials (`EACCES`/`EPERM`) and vanished interfaces
+ * (`EADDRNOTAVAIL`) that can occur under Android 17 Local Network Protection or Wi-Fi handoffs.
+ */
+internal fun isPortInUseBindException(error: Throwable): Boolean {
+    if (error !is BindException) return false
+    val msg = error.message ?: return true
+    if (msg.contains("EADDRNOTAVAIL", ignoreCase = true) ||
+        msg.contains("Cannot assign requested address", ignoreCase = true)
+    ) {
+        return false
+    }
+    return true
 }

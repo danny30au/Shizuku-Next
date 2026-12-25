@@ -285,8 +285,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         val texts = mutableListOf<String>()
         collectText(root, texts)
         val port = texts.asSequence()
-            .mapNotNull { HOST_PORT_REGEX.find(it) }
-            .mapNotNull { it.groupValues[2].toIntOrNull() }
+            .mapNotNull { parseHostPortEndpoint(it)?.second }
             .firstOrNull { it in 1..65535 } ?: return
         val boot = EnvironmentUtils.getBootCount()
         if (ShizukuSettings.getLastAdbPort() == port &&
@@ -469,14 +468,14 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         val code = texts.firstNotNullOfOrNull { pairingCode(it) } ?: return null
 
         // Optional, and not a reason to walk away: see [PairingDialog].
-        val hostPort = texts.asSequence()
-            .mapNotNull { HOST_PORT_REGEX.find(it) }
+        val endpoint = texts.asSequence()
+            .mapNotNull { parseHostPortEndpoint(it) }
             .firstOrNull()
 
         return PairingDialog(
             code = code,
-            host = hostPort?.groupValues?.get(1),
-            port = hostPort?.groupValues?.get(2)?.toIntOrNull()
+            host = endpoint?.first,
+            port = endpoint?.second
         )
     }
 
@@ -573,7 +572,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
             val (host, port) = endpoint
 
             val key = try {
-                AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
+                AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
             } catch (e: Throwable) {
                 Diag.warn(TAG, "Failed to load adb key", e)
                 finish(getString(R.string.adb_error_key_store))
@@ -777,6 +776,42 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
         private val CODE_REGEX = Regex("""(?<!\d)\d{6}(?!\d)""")
         private val SPACED_CODE_REGEX = Regex("""(?<!\d)(\d{3})[ -]?(\d{3})(?!\d)""")
-        private val HOST_PORT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3})\s*:\s*(\d{2,5})""")
     }
+}
+
+private val IPV4_HOST_PORT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3})\s*:\s*(\d{2,5})""")
+private val IPV6_HOST_PORT_REGEX = Regex("""\[([0-9a-fA-F:]+(?:%[^\]\s]+)?)\]\s*:\s*(\d{2,5})""")
+private val MDNS_LOCAL_HOST_PORT_REGEX = Regex(
+    """([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.local\.?)\s*:\s*(\d{4,5})""",
+    RegexOption.IGNORE_CASE
+)
+
+/**
+ * Extracts a `(host, port)` endpoint from Wireless debugging / Pair with device UI text.
+ *
+ * Supports numeric IPv4 (`192.168.1.10:37123`), bracketed IPv6 (`[fe80::1%wlan0]:37123`), and
+ * Android 17's default `.local` mDNS hostname format (`Pixel-9.local:37123`), mapping `.local`
+ * endpoints directly to `127.0.0.1` so on-device pairing connects over loopback without waiting for
+ * mDNS resolution or triggering Android 17 Local Network Protection.
+ */
+internal fun parseHostPortEndpoint(text: String): Pair<String, Int>? {
+    IPV4_HOST_PORT_REGEX.find(text)?.let { match ->
+        val port = match.groupValues[2].toIntOrNull()
+        if (port != null && port in 1..65535) {
+            return match.groupValues[1] to port
+        }
+    }
+    IPV6_HOST_PORT_REGEX.find(text)?.let { match ->
+        val port = match.groupValues[2].toIntOrNull()
+        if (port != null && port in 1..65535) {
+            return match.groupValues[1].substringBefore('%') to port
+        }
+    }
+    MDNS_LOCAL_HOST_PORT_REGEX.find(text)?.let { match ->
+        val port = match.groupValues[2].toIntOrNull()
+        if (port != null && port in 1024..65535) {
+            return "127.0.0.1" to port
+        }
+    }
+    return null
 }

@@ -1,7 +1,11 @@
 package moe.shizuku.manager.adb
 
+import java.net.BindException
+import java.net.SocketException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AdbMdnsTest {
@@ -32,5 +36,14 @@ class AdbMdnsTest {
         assertNull(findMatchingLocalHost(listOf("192.168.1.99", "10.0.0.2"), local))
         assertNull(findMatchingLocalHost(emptyList(), local))
         assertNull(findMatchingLocalHost(listOf("192.168.1.42"), emptySet()))
+    }
+
+    @Test
+    fun `isPortInUseBindException accepts EADDRINUSE and rejects EADDRNOTAVAIL or permission errors`() {
+        assertTrue(isPortInUseBindException(BindException("bind failed: EADDRINUSE (Address already in use)")))
+        assertTrue(isPortInUseBindException(BindException()))
+        assertFalse(isPortInUseBindException(BindException("bind failed: EADDRNOTAVAIL (Cannot assign requested address)")))
+        assertFalse(isPortInUseBindException(SocketException("bind failed: EACCES (Permission denied)")))
+        assertFalse(isPortInUseBindException(SecurityException("Local network access denied")))
     }
 }

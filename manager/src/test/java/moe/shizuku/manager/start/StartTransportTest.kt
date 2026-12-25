@@ -337,4 +337,79 @@ class StartTransportTest {
             )
         )
     }
+
+    // -- Android 17+ offline / hotspot / permission rules ---------------------------------------
+
+    @Test
+    fun `forced wireless hotspot is only allowed below Android 17`() {
+        assertTrue(StartTransport.canUseForcedWirelessHotspot(withoutNetwork = true, adbWifiOverhauled = false))
+        assertFalse(StartTransport.canUseForcedWirelessHotspot(withoutNetwork = true, adbWifiOverhauled = true))
+        assertFalse(StartTransport.canUseForcedWirelessHotspot(withoutNetwork = false, adbWifiOverhauled = false))
+        assertFalse(StartTransport.canUseForcedWirelessHotspot(withoutNetwork = false, adbWifiOverhauled = true))
+    }
+
+    @Test
+    fun `Android 17 no-network start fails fast without Wi-Fi when no port is listening`() {
+        assertTrue(
+            StartTransport.needsWifiBeforeDiscovery(
+                usbMethod = false,
+                withoutNetwork = true,
+                adbWifiOverhauled = true,
+                isTelevision = false,
+                hasLivePort = false,
+                useClassicPort = false
+            )
+        )
+        // With a live classic or TLS port already listening, Wi-Fi is not needed.
+        assertFalse(
+            StartTransport.needsWifiBeforeDiscovery(
+                usbMethod = false,
+                withoutNetwork = true,
+                adbWifiOverhauled = true,
+                isTelevision = false,
+                hasLivePort = true,
+                useClassicPort = true
+            )
+        )
+        // Android 11-16 offline starts still use the hotspot route instead of waiting for Wi-Fi.
+        assertFalse(
+            StartTransport.needsWifiBeforeDiscovery(
+                usbMethod = false,
+                withoutNetwork = true,
+                adbWifiOverhauled = false,
+                isTelevision = false,
+                hasLivePort = false,
+                useClassicPort = false
+            )
+        )
+        // TV and USB starts are never gated on Wi-Fi here.
+        assertFalse(
+            StartTransport.needsWifiBeforeDiscovery(
+                usbMethod = false,
+                withoutNetwork = false,
+                adbWifiOverhauled = true,
+                isTelevision = true,
+                hasLivePort = false,
+                useClassicPort = false
+            )
+        )
+        assertFalse(
+            StartTransport.needsWifiBeforeDiscovery(
+                usbMethod = true,
+                withoutNetwork = false,
+                adbWifiOverhauled = true,
+                isTelevision = false,
+                hasLivePort = false,
+                useClassicPort = true
+            )
+        )
+    }
+
+    @Test
+    fun `localNetworkPermissionForSdk selects the right permission per Android release`() {
+        assertNull(localNetworkPermissionForSdk(35))
+        assertEquals("android.permission.NEARBY_WIFI_DEVICES", localNetworkPermissionForSdk(36))
+        assertEquals("android.permission.ACCESS_LOCAL_NETWORK", localNetworkPermissionForSdk(37))
+        assertEquals("android.permission.ACCESS_LOCAL_NETWORK", localNetworkPermissionForSdk(38))
+    }
 }

@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.util.Log
+import java.util.Locale
 import moe.shizuku.manager.adb.AdbPairingAccessibilityService
 import moe.shizuku.manager.service.WatchdogService
 
@@ -27,8 +28,8 @@ sealed class SettingsPage(
 
         object WirelessDebugging : Developer() {
             override fun buildIntent(context: Context): Intent {
-                if (Build.BRAND in setOf("xiaomi", "redmi", "poco")) {
-                    HighlightWirelessDebugging.buildIntent(context)
+                if (Build.BRAND.lowercase(Locale.ROOT) in setOf("xiaomi", "redmi", "poco")) {
+                    return HighlightWirelessDebugging.buildIntent(context)
                 }
 
                 return Intent(TileService.ACTION_QS_TILE_PREFERENCES).apply {

@@ -464,13 +464,16 @@ object AdbStarter {
         knownWirelessPortVerified: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
         // Wi-Fi is what keeps wireless debugging and with it the wireless port alive, and
-        // without it there is usually nothing to borrow. The no-network start is the
-        // exception, and the reason it exists: it brings up a local-only hotspot for that
-        // interface, so the discovery below is given its chance and says so if it finds
-        // nothing, rather than this refusing on the grounds that there is no Wi-Fi when the
-        // port was just reached over something else.
-        if (!EnvironmentUtils.isWifiConnected() &&
-            !ShizukuSettings.getForceWirelessDebugging()
+        // without it there is usually nothing to borrow. On Android 11-16, Start without Wi-Fi
+        // can raise a local-only hotspot for that interface; on Android 17, AdbWifiNetworkMonitor
+        // refuses to start adbwifi without a real Wi-Fi network, so fail fast when no wireless
+        // port is already known.
+        if (knownWirelessPort == null &&
+            !EnvironmentUtils.isWifiConnected() &&
+            !StartTransport.canUseForcedWirelessHotspot(
+                withoutNetwork = ShizukuSettings.getForceWirelessDebugging(),
+                adbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled()
+            )
         ) {
             Diag.info(TAG, "Not opening the ADB port: no Wi-Fi connection to borrow")
             return@withContext false

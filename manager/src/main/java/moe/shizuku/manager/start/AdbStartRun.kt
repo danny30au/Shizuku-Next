@@ -203,6 +203,7 @@ class AdbStartRun(
             // now, chosen on purpose, rather than being something a USB start slid into when
             // the network happened to be missing.
             val usbMethod = startMethod == ShizukuSettings.StartMethod.USB
+            val adbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled()
             var noNetworkClassicPort = false
 
             // Overlap AndroidKeyStore / RSA / X.509 / SSLContext initialization with settings
@@ -286,7 +287,6 @@ class AdbStartRun(
                 val displaces = ClientWifi.hotspotDisplacesClient(applicationContext)
                 val selinuxNotEnforced = AdbPortPersistence.selinuxNotEnforced()
                 val classicFallback = classicPortFallback(displaces, selinuxNotEnforced)
-                val adbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled()
                 noNetworkClassicPort = StartTransport.classicPortRequiredForNoNetwork(
                     adbWifiOverhauled = adbWifiOverhauled,
                     classicPortFallback = classicFallback
@@ -463,17 +463,27 @@ class AdbStartRun(
             ) || (noNetworkClassicPort && tcpPort > 0 && classicPortListening)
 
             // Wireless debugging only helps where a network exists for it to run on, and Android
-            // 17 refuses to start its server without one. With no port listening at all, the
-            // search below could only write the setting, which the framework answers with a
-            // protocol error, and then time out. Say what is needed instead. A start that asked
-            // for no network is the exception: its hotspot is the network.
-            val wifiConnected = if (!usbMethod && !withoutNetwork && liveFound == null && !useClassicPort) {
+            // 17 refuses to start its server without one (even with a local-only hotspot). With no
+            // port listening at all, fail fast to AWAITING_WIFI so the start retries as soon as
+            // Wi-Fi connects instead of wasting up to two minutes on an impossible hotspot hunt.
+            // On Android 11-16, Start without Wi-Fi still uses its local-only hotspot route.
+            val useForcedHotspot = StartTransport.canUseForcedWirelessHotspot(
+                withoutNetwork = withoutNetwork,
+                adbWifiOverhauled = adbWifiOverhauled
+            )
+            val wifiConnected = if (!usbMethod && !useForcedHotspot && liveFound == null && !useClassicPort) {
                 ClientWifi.isConnected(applicationContext)
             } else {
                 false
             }
-            if (!usbMethod && !withoutNetwork && !EnvironmentUtils.isTelevision() &&
-                liveFound == null && !useClassicPort && !wifiConnected
+            if (StartTransport.needsWifiBeforeDiscovery(
+                    usbMethod = usbMethod,
+                    withoutNetwork = withoutNetwork,
+                    adbWifiOverhauled = adbWifiOverhauled,
+                    isTelevision = EnvironmentUtils.isTelevision(),
+                    hasLivePort = liveFound != null,
+                    useClassicPort = useClassicPort
+                ) && !wifiConnected
             ) {
                 Diag.info(
                     AppConstants.TAG,
@@ -496,7 +506,7 @@ class AdbStartRun(
             // that while a live port was about to be used took that port down, and the restart
             // that pressed it failed. Ask for a fresh announcement only when nothing answered
             // and the search below is really going to run. Writing 1 again is a no-op otherwise.
-            if (wirelessAlreadyEnabled && !usbMethod && !withoutNetwork &&
+            if (wirelessAlreadyEnabled && !usbMethod && !useForcedHotspot &&
                 liveFound == null && !useClassicPort && wifiConnected
             ) {
                 if (applicationContext.writeGlobalSetting("adb_wifi_enabled", 0)) {
@@ -517,7 +527,7 @@ class AdbStartRun(
             // the connection is made, and in the `finally` for every other way out.
             val searchHunt = WirelessPortHunt(
                 applicationContext,
-                forced = withoutNetwork,
+                forced = useForcedHotspot,
                 promoteForHotspot = { promoteForHotspot() },
                 onForcing = { notify(WorkerState.FORCING_WIRELESS) },
                 onWaitingForUnlock = { waitForUnlockInForeground() },
@@ -554,7 +564,7 @@ class AdbStartRun(
                         // up in the first place. The clock starts when discovery does.
                         val deadline = when {
                             lockedStart -> LOCKED_DISCOVERY_TIMEOUT_MS
-                            withoutNetwork -> FORCED_DISCOVERY_TIMEOUT_MS
+                            useForcedHotspot -> FORCED_DISCOVERY_TIMEOUT_MS
                             else -> 15_000L
                         }
                         val discovered = searchHunt.fresh(emptySet(), deadline)

@@ -181,7 +181,7 @@ class AdbPairingService : Service() {
         }
         pairJob = pairScope.launch(Dispatchers.IO) {
             val key = try {
-                AdbKey(PreferenceAdbKeyStore(ShizukuSettings.getPreferences()), "shizuku")
+                AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

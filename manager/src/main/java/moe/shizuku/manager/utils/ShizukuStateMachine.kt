@@ -24,6 +24,7 @@ import moe.shizuku.manager.manage.LabsReapply
 import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.start.applyAdbWithoutDeveloperOptions
 import moe.shizuku.manager.start.grantLocalHotspotPermissionIfNeeded
+import moe.shizuku.manager.start.grantLocalNetworkPermissionIfNeeded
 import moe.shizuku.manager.start.grantWriteSecureSettingsIfNeeded
 import moe.shizuku.manager.start.writeGlobalSetting
 import rikka.shizuku.Shizuku
@@ -157,6 +158,7 @@ object ShizukuStateMachine {
                     // ungranted on a fresh install because its own ask is for a different
                     // permission there - see [localHotspotPermission].
                     runCatching { grantLocalHotspotPermissionIfNeeded() }
+                    runCatching { grantLocalNetworkPermissionIfNeeded() }
                     runCatching { grantHidingAccessIfListsAreInUse() }
                     // And whatever the platform has lost: a block is its state and goes with the
                     // framework - a full reboot or a soft one - while the list of what was blocked is
@@ -344,6 +346,7 @@ object ShizukuStateMachine {
         if (state == State.RUNNING) {
             grantWriteSecureSettingsIfNeeded()
             grantLocalHotspotPermissionIfNeeded()
+            grantLocalNetworkPermissionIfNeeded()
             grantHidingAccessIfListsAreInUse()
         }
         return state

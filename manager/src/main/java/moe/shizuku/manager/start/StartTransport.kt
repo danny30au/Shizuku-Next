@@ -49,6 +49,41 @@ object StartTransport {
     ): Boolean = classicPortRequiredForNoNetwork(adbWifiOverhauled, classicPortFallback)
 
     /**
+     * Whether a no-network start should raise a local-only hotspot and burst-write
+     * `adb_wifi_enabled`.
+     *
+     * Android 11 to 16 allow the hotspot workaround to keep wireless debugging alive offline.
+     * Android 17's `AdbWifiNetworkMonitor` strictly rejects local-only hotspots and refuses to
+     * enable `adbwifi` without a real wireless network, so raising a hotspot there only wastes
+     * up to two minutes (and can displace Wi-Fi when Wi-Fi is actually connected).
+     */
+    fun canUseForcedWirelessHotspot(
+        withoutNetwork: Boolean,
+        adbWifiOverhauled: Boolean
+    ): Boolean = withoutNetwork && !adbWifiOverhauled
+
+    /**
+     * Whether a start with no live port must wait for Wi-Fi before running mDNS discovery.
+     *
+     * Android 17 cannot bring up a wireless ADB port offline even when Start without Wi-Fi is
+     * selected: once the classic TCP port is gone (e.g. after a reboot), failing fast to
+     * `AWAITING_WIFI` lets the start retry immediately when Wi-Fi connects to reopen the classic
+     * port instead of spinning in a 130-second hotspot timeout.
+     */
+    fun needsWifiBeforeDiscovery(
+        usbMethod: Boolean,
+        withoutNetwork: Boolean,
+        adbWifiOverhauled: Boolean,
+        isTelevision: Boolean,
+        hasLivePort: Boolean,
+        useClassicPort: Boolean
+    ): Boolean = !usbMethod &&
+        !isTelevision &&
+        !hasLivePort &&
+        !useClassicPort &&
+        !canUseForcedWirelessHotspot(withoutNetwork, adbWifiOverhauled)
+
+    /**
      * Whether a start should go over the classic ADB port rather than look for a wireless one.
      *
      * The USB method is that port, and a platform without wireless debugging has no other; what is

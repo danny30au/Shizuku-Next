@@ -7,6 +7,7 @@ import com.android.org.conscrypt.Conscrypt
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -28,6 +29,8 @@ private const val kExportedKeySize = 64
 private const val kPairingPacketHeaderSize = 6
 
 private const val kSocketTimeoutMs = 30_000
+private const val kLoopbackConnectTimeoutMs = 2_000
+private const val kLoopbackHost = "127.0.0.1"
 
 private class PeerInfo(
         val type: Byte,
@@ -220,14 +223,13 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     }
 
     private fun setupTlsConnection() {
-        val rawSocket = Socket()
+        val (rawSocket, connectedHost) = connectRawSocket(pairingCandidateHosts(host), port)
         socket = rawSocket
-        rawSocket.connect(InetSocketAddress(host, port), kSocketTimeoutMs)
         rawSocket.soTimeout = kSocketTimeoutMs
         rawSocket.tcpNoDelay = true
 
         val sslContext = key.sslContext
-        val tlsSocket = sslContext.socketFactory.createSocket(rawSocket, host, port, true) as SSLSocket
+        val tlsSocket = sslContext.socketFactory.createSocket(rawSocket, connectedHost, port, true) as SSLSocket
         sslSocket = tlsSocket
         tlsSocket.soTimeout = kSocketTimeoutMs
         tlsSocket.startHandshake()
@@ -251,6 +253,34 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         }
         checkNotNull(pairingContext) { "Unable to create PairingContext." }
         this.pairingContext = pairingContext
+    }
+
+    /**
+     * Connects to the first reachable pairing host, trying local loopback before any LAN address
+     * so on-device pairing bypasses Android 17 Local Network Protection and VPN routing while
+     * still falling back to the resolved LAN host if an OEM adbd binds only to wlan0.
+     */
+    private fun connectRawSocket(candidates: List<String>, port: Int): Pair<Socket, String> {
+        var lastError: IOException? = null
+        for ((index, candidate) in candidates.withIndex()) {
+            val rawSocket = Socket()
+            val timeoutMs = if (candidate == kLoopbackHost && index < candidates.lastIndex) {
+                kLoopbackConnectTimeoutMs
+            } else {
+                kSocketTimeoutMs
+            }
+            try {
+                rawSocket.connect(InetSocketAddress(candidate, port), timeoutMs)
+                return rawSocket to candidate
+            } catch (e: IOException) {
+                runCatching { rawSocket.close() }
+                lastError = e
+                if (index < candidates.lastIndex) {
+                    Log.d(TAG, "Pairing connect to $candidate:$port failed (${e.message}); trying fallback")
+                }
+            }
+        }
+        throw lastError ?: IOException("No pairing host candidates for port $port")
     }
 
     private fun createHeader(type: PairingPacketHeader.Type, payloadSize: Int): PairingPacketHeader {
@@ -339,4 +369,19 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         @JvmStatic
         external fun available(): Boolean
     }
+}
+
+/**
+ * Returns the ordered hosts to try when connecting to a local ADB pairing port.
+ *
+ * Local loopback (`127.0.0.1`) is always tried first because same-profile loopback is exempt
+ * from Android 17 Local Network Protection (`ACCESS_LOCAL_NETWORK`) and VPN routing. A distinct
+ * resolved LAN address is kept as fallback for OEM builds where `adbd` binds only the Wi-Fi IP.
+ */
+internal fun pairingCandidateHosts(host: String): List<String> {
+    val trimmed = host.trim()
+    if (trimmed.isEmpty() || trimmed == kLoopbackHost || trimmed.equals("localhost", ignoreCase = true)) {
+        return listOf(kLoopbackHost)
+    }
+    return listOf(kLoopbackHost, trimmed)
 }

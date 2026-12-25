@@ -9,6 +9,7 @@ import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,9 +34,11 @@ import moe.shizuku.manager.utils.Diag
  * ACCESS_LOCAL_NETWORK. Without the grant the OS intercepts the pairing connection with
  * its own "choose a device" picker.
  */
-fun localNetworkPermission(): String? = when {
-    Build.VERSION.SDK_INT >= 37 -> "android.permission.ACCESS_LOCAL_NETWORK"
-    Build.VERSION.SDK_INT >= 36 -> Manifest.permission.NEARBY_WIFI_DEVICES
+fun localNetworkPermission(): String? = localNetworkPermissionForSdk(Build.VERSION.SDK_INT)
+
+internal fun localNetworkPermissionForSdk(sdkInt: Int): String? = when {
+    sdkInt >= 37 -> "android.permission.ACCESS_LOCAL_NETWORK"
+    sdkInt >= 36 -> Manifest.permission.NEARBY_WIFI_DEVICES
     else -> null
 }
 
@@ -208,7 +211,7 @@ private fun Context.readGlobalSetting(key: String): String? = runCatching {
 
 private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 private val grantingWriteSecure = AtomicBoolean(false)
-private val grantingLocalHotspot = AtomicBoolean(false)
+private val grantingRuntimePermissions = ConcurrentHashMap<String, AtomicBoolean>()
 
 /**
  * Grants us WRITE_SECURE_SETTINGS through the already running server.
@@ -287,10 +290,29 @@ fun Context.needsLocalHotspotPermissionFor(@ShizukuSettings.StartMethod method: 
  * Safe to call whenever a server is seen running: it returns at once when the permission is there.
  */
 fun grantLocalHotspotPermissionIfNeeded() {
-    val context = ShizukuApplication.appContext
     val permission = localHotspotPermission() ?: return
+    grantRuntimePermissionThroughServer(permission)
+}
+
+/**
+ * Grants Android 16/17+'s local-network discovery permission (`ACCESS_LOCAL_NETWORK` on Android 17,
+ * `NEARBY_WIFI_DEVICES` on Android 16) through the already running server.
+ *
+ * When Shizuku first starts via USB, PC ADB, Root, or a classic TCP port, no Activity prompt for
+ * `ACCESS_LOCAL_NETWORK` has been shown yet. Granting it once via `pm grant` keeps subsequent
+ * background, boot, and watchdog mDNS discoveries working without an interactive prompt.
+ */
+fun grantLocalNetworkPermissionIfNeeded() {
+    val permission = localNetworkPermission() ?: return
+    grantRuntimePermissionThroughServer(permission)
+}
+
+private fun grantRuntimePermissionThroughServer(permission: String) {
+    val context = ShizukuApplication.appContext
     if (context.hasPermission(permission)) return
-    if (!grantingLocalHotspot.compareAndSet(false, true)) return
+    val created = AtomicBoolean(false)
+    val guard = grantingRuntimePermissions.putIfAbsent(permission, created) ?: created
+    if (!guard.compareAndSet(false, true)) return
 
     scope.launch {
         try {
@@ -307,7 +329,7 @@ fun grantLocalHotspotPermissionIfNeeded() {
                 )
             }
         } finally {
-            grantingLocalHotspot.set(false)
+            guard.set(false)
         }
     }
 }

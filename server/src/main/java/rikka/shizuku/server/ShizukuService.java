@@ -923,7 +923,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     }
 
     private static void sendBinderToManager(Binder binder) {
-        List<Integer> userIds = UsersCompat.getUserIdsNoThrow();
+        Collection<Integer> userIds = UsersCompat.getUserIdsNoThrow();
         if (userIds.contains(0)) {
             sendBinderToManager(binder, 0);
         }

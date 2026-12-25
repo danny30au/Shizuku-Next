@@ -202,6 +202,7 @@ dependencies {
     implementation project(":rish")
     implementation project(":starter")
     implementation project(":api")
+    implementation project(":plus-api")
     implementation project(":provider")
 
     implementation libs.hidden.compat

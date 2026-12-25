@@ -158,7 +158,7 @@ public class BinderSender {
                     ShizukuService.sendBinderToManager(service, userId);
                     return;
                 }
-            } else if (ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+            } else if (ServerConstants.hasApiPermission(pi.requestedPermissions)) {
                 ShizukuService.sendBinderToUserApp(service, packageName, userId);
                 return;
             }

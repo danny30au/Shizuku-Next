@@ -11,7 +11,6 @@ import static rikka.shizuku.ShizukuApiConstants.BIND_APPLICATION_SERVER_VERSION;
 import static rikka.shizuku.ShizukuApiConstants.BIND_APPLICATION_SHOULD_SHOW_REQUEST_PERMISSION_RATIONALE;
 import static rikka.shizuku.ShizukuApiConstants.REQUEST_PERMISSION_REPLY_ALLOWED;
 import static rikka.shizuku.ShizukuApiConstants.REQUEST_PERMISSION_REPLY_IS_ONETIME;
-import static rikka.shizuku.server.ServerConstants.PERMISSION;
 
 import android.content.Context;
 import android.content.IContentProvider;
@@ -49,13 +48,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
-import kotlin.collections.ArraysKt;
 import moe.shizuku.api.BinderContainer;
 import moe.shizuku.common.util.BuildUtils;
 import moe.shizuku.common.util.OsUtils;
 import moe.shizuku.server.IShizukuApplication;
 import rikka.hidden.compat.ActivityManagerApis;
 import rikka.hidden.compat.DeviceIdleControllerApis;
+import rikka.shizuku.server.plus.ShizukuPlusDispatcher;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.parcelablelist.ParcelableListSlice;
 import rikka.rish.RishConfig;
@@ -161,6 +160,24 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     /** True while a watch that could not be registered is waiting to be retried. */
     private final AtomicBoolean managerApkRetryPending = new AtomicBoolean();
+
+    private final ShizukuPlusDispatcher plusDispatcher = new ShizukuPlusDispatcher(
+            new ShizukuPlusDispatcher.AuthGate() {
+                @Override
+                public void enforceCallingPermission(@NonNull String func) {
+                    ShizukuService.this.enforceCallingPermission(func);
+                }
+
+                @Override
+                public void enforceManagerPermission(@NonNull String func) {
+                    ShizukuService.this.enforceManagerPermission(func);
+                }
+
+                @Override
+                public boolean isManagerCaller(int callingUid) {
+                    return ShizukuService.this.isManagerAppId(callingUid);
+                }
+            });
 
     private static final long MANAGER_RECHECK_INTERVAL_MS = 2000;
 
@@ -410,14 +427,18 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     }
 
     private int checkCallingPermission() {
-        try {
-            return Android17Compat.checkPermission(ServerConstants.PERMISSION,
-                    Binder.getCallingPid(),
-                    Binder.getCallingUid());
-        } catch (Throwable tr) {
-            LOGGER.w(tr, "checkCallingPermission");
-            return PackageManager.PERMISSION_DENIED;
+        int pid = Binder.getCallingPid();
+        int uid = Binder.getCallingUid();
+        for (String perm : ServerConstants.API_PERMISSIONS) {
+            try {
+                if (Android17Compat.checkPermission(perm, pid, uid) == PackageManager.PERMISSION_GRANTED) {
+                    return PackageManager.PERMISSION_GRANTED;
+                }
+            } catch (Throwable tr) {
+                LOGGER.w(tr, "checkCallingPermission");
+            }
         }
+        return PackageManager.PERMISSION_DENIED;
     }
 
     @Override
@@ -608,20 +629,22 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             for (String packageName : Android17Compat.getPackagesForUidNoThrow(requestUid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || pi.requestedPermissions == null || !ServerConstants.hasApiPermission(pi.requestedPermissions)) {
                     continue;
                 }
 
-                int deviceId = 0;//Context.DEVICE_ID_DEFAULT
                 // The answer is reported rather than assumed: a permission that was asked for
                 // and never changed has to say so, or the app that asked is told it worked.
-                if (allowed) {
-                    if (!Android17Compat.grantRuntimePermission(packageName, PERMISSION, userId)) {
-                        LOGGER.w("could not grant %s to %s", PERMISSION, packageName);
-                    }
-                } else {
-                    if (!Android17Compat.revokeRuntimePermission(packageName, PERMISSION, userId)) {
-                        LOGGER.w("could not revoke %s from %s", PERMISSION, packageName);
+                for (String perm : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(perm)) continue;
+                    if (allowed) {
+                        if (!Android17Compat.grantRuntimePermission(packageName, perm, userId)) {
+                            LOGGER.w("could not grant %s to %s", perm, packageName);
+                        }
+                    } else {
+                        if (!Android17Compat.revokeRuntimePermission(packageName, perm, userId)) {
+                            LOGGER.w("could not revoke %s from %s", perm, packageName);
+                        }
                     }
                 }
             }
@@ -638,16 +661,19 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             int userId = UserHandleCompat.getUserId(uid);
             for (String packageName : Android17Compat.getPackagesForUidNoThrow(uid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || pi.requestedPermissions == null || !ServerConstants.hasApiPermission(pi.requestedPermissions)) {
                     continue;
                 }
 
-                try {
-                    if (Android17Compat.checkPermission(PERMISSION, uid) == PackageManager.PERMISSION_GRANTED) {
-                        return ConfigManager.FLAG_ALLOWED;
+                for (String perm : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(perm)) continue;
+                    try {
+                        if (Android17Compat.checkPermission(perm, uid) == PackageManager.PERMISSION_GRANTED) {
+                            return ConfigManager.FLAG_ALLOWED;
+                        }
+                    } catch (Throwable e) {
+                        LOGGER.w("getFlagsForUid");
                     }
-                } catch (Throwable e) {
-                    LOGGER.w("getFlagsForUid");
                 }
             }
         }
@@ -690,7 +716,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             for (String packageName : Android17Compat.getPackagesForUidNoThrow(uid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || pi.requestedPermissions == null || !ServerConstants.hasApiPermission(pi.requestedPermissions)) {
                     continue;
                 }
 
@@ -703,12 +729,15 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 // saying allowed while the platform never heard about it, which is a permission
                 // that is there until the next restart and gone after it, with nothing said
                 // either way.
-                if (allowed) {
-                    if (!Android17Compat.grantRuntimePermission(packageName, PERMISSION, userId)) {
-                        LOGGER.w("could not grant %s to %s", PERMISSION, packageName);
+                for (String perm : pi.requestedPermissions) {
+                    if (!ServerConstants.isApiPermission(perm)) continue;
+                    if (allowed) {
+                        if (!Android17Compat.grantRuntimePermission(packageName, perm, userId)) {
+                            LOGGER.w("could not grant %s to %s", perm, packageName);
+                        }
+                    } else if (!Android17Compat.revokeRuntimePermission(packageName, perm, userId)) {
+                        LOGGER.w("could not revoke %s from %s", perm, packageName);
                     }
-                } else if (!Android17Compat.revokeRuntimePermission(packageName, PERMISSION, userId)) {
-                    LOGGER.w("could not revoke %s from %s", PERMISSION, packageName);
                 }
 
                 // TODO kill user service using
@@ -746,9 +775,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 }
 
                 boolean client = pi.applicationInfo.metaData != null
-                        && pi.applicationInfo.metaData.getBoolean("moe.shizuku.client.V3_SUPPORT", false)
-                        && pi.requestedPermissions != null
-                        && ArraysKt.contains(pi.requestedPermissions, PERMISSION);
+                        && (pi.applicationInfo.metaData.getBoolean("moe.shizuku.client.V3_SUPPORT", false)
+                                || pi.applicationInfo.metaData.getBoolean("af.shizuku.client.V3_SUPPORT", false))
+                        && ServerConstants.hasApiPermission(pi.requestedPermissions);
 
                 // A record that does not name this package says nothing about it rather than
                 // "no": the record written when the manager grants an app is keyed by UID and
@@ -843,6 +872,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             reply.writeInt(stopped ? 1 : 0);
             return true;
         }
+        if (plusDispatcher.onTransact(code, data, reply, flags)) {
+            return true;
+        }
         return super.onTransact(code, data, reply, flags);
     }
 
@@ -873,8 +905,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                             PackageManager.GET_PERMISSIONS, userId);
             Stream<PackageInfo> packages = all
                 .stream()
-                .filter(pi -> pi != null && pi.requestedPermissions != null)
-                .filter(pi -> ArraysKt.contains(pi.requestedPermissions, PERMISSION))
+                .filter(pi -> pi != null && ServerConstants.hasApiPermission(pi.requestedPermissions))
                 .filter(pi -> isAppRunning(pi.packageName, userId));
 
             LOGGER.i("sending binders");
@@ -1014,6 +1045,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             Bundle extra = new Bundle();
             extra.putParcelable("moe.shizuku.privileged.api.intent.extra.BINDER", new BinderContainer(binder));
+            extra.putBinder("binder", binder);
 
             Bundle reply = IContentProviderUtils.callCompat(provider, null, name, "sendBinder", null, extra);
             if (reply != null) {

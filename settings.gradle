@@ -46,7 +46,7 @@ dependencyResolutionManagement {
     }
 }
 
-include ":server", ":starter", ":shell", ":stub", ":manager", ":common"
+include ":server", ":starter", ":shell", ":stub", ":manager", ":common", ":plus-api"
 
 def root = "api"
 

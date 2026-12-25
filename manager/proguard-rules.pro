@@ -98,5 +98,9 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
+-keep class af.shizuku.server.** { *; }
+-keep class rikka.shizuku.ShizukuPlusAPI { *; }
+-keep class rikka.shizuku.ShizukuPlusAPI$** { *; }
+
 -dontwarn androidx.window.extensions.**
 -dontwarn androidx.window.sidecar.**

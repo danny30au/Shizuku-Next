@@ -1,0 +1,18 @@
+plugins {
+    id "com.android.library"
+}
+
+android {
+    namespace = "af.shizuku.plus.api.sdk"
+    buildFeatures {
+        aidl = true
+        buildConfig = false
+    }
+}
+
+dependencies {
+    implementation "androidx.annotation:annotation:1.9.1"
+    compileOnly project(":aidl")
+    compileOnly project(":api")
+    compileOnly project(":shared")
+}

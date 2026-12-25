@@ -288,7 +288,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        filtered.sortedBy { appLabel(pm, it).lowercase() }
+        filtered.sortedForDisplay(SortOrder.ALPHABETICAL) { appLabel(pm, it) }
     }
 
     val shownActivities = remember(activities, query) {

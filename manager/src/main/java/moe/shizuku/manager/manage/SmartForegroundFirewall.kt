@@ -55,18 +55,37 @@ object SmartForegroundFirewall {
             true
         }
 
+    @Volatile
+    private var cachedJournal: Set<ExceptionRule>? = null
+
     internal fun exceptionKey(
         policies: Map<String, FirewallAppMode>,
         foregroundKey: String?,
         unlocked: Boolean
     ): String? = foregroundKey?.takeIf { unlocked && policies[it] == FirewallAppMode.FOREGROUND_ONLY }
 
-    private fun policies(context: Context, mode: FirewallMode): Map<String, FirewallAppMode> {
+    private fun hasForegroundOnlyPolicy(context: Context, mode: FirewallMode): Boolean {
         val selected = PackageTools.readFirewallBlocked(context)
         return when (mode) {
-            FirewallMode.DEFAULT -> emptyMap()
-            FirewallMode.SMART_FOREGROUND -> selected.associateWith { FirewallAppMode.FOREGROUND_ONLY }
-            FirewallMode.HYBRID -> selected.associateWith(::appMode)
+            FirewallMode.DEFAULT -> false
+            FirewallMode.SMART_FOREGROUND -> selected.isNotEmpty()
+            FirewallMode.HYBRID -> selected.any { appMode(it) == FirewallAppMode.FOREGROUND_ONLY }
+        }
+    }
+
+    private fun foregroundOnlyWantedKey(
+        context: Context,
+        mode: FirewallMode,
+        foregroundKey: String?,
+        unlocked: Boolean
+    ): String? {
+        if (!unlocked || foregroundKey == null || mode == FirewallMode.DEFAULT) return null
+        val selected = PackageTools.readFirewallBlocked(context)
+        if (foregroundKey !in selected) return null
+        return when (mode) {
+            FirewallMode.DEFAULT -> null
+            FirewallMode.SMART_FOREGROUND -> foregroundKey
+            FirewallMode.HYBRID -> foregroundKey.takeIf { appMode(it) == FirewallAppMode.FOREGROUND_ONLY }
         }
     }
 
@@ -104,7 +123,7 @@ object SmartForegroundFirewall {
         val chainOn = if (Shizuku.pingBinder()) FirewallApi.chainEnabled() else null
         val sampledAt = SystemClock.elapsedRealtime()
         val canSample = chainOn == true && mayAllow() && unlockedScreen(context) &&
-            FirewallAppMode.FOREGROUND_ONLY in policies(context, mode).values
+            hasForegroundOnlyPolicy(context, mode)
         val app = if (canSample) {
             foregroundApp(runShellCommand("dumpsys -t 1 activity top-resumed"))
         } else {
@@ -113,15 +132,14 @@ object SmartForegroundFirewall {
 
         return synchronized(PackageTools.firewallBlockedLock) {
             val journal = journal(context)
-            val previous = read(journal)
-            val currentPolicies = policies(context, mode)
+            val previous = readCached(journal)
             fun sampleIsFresh() = SystemClock.elapsedRealtime() - sampledAt < MAX_SAMPLE_AGE_MS
             fun canOpen() = mayAllow() && unlockedScreen(context)
             fun foregroundStillValid() = canOpen() && sampleIsFresh()
 
             val foregroundKey = app?.takeIf { sampleIsFresh() }
                 ?.let { FirewallKey.of(it.userId, it.packageName) }
-            val wanted = exceptionKey(currentPolicies, foregroundKey, chainOn == true && canOpen())
+            val wanted = foregroundOnlyWantedKey(context, mode, foregroundKey, chainOn == true && canOpen())
                 ?.let { key ->
                     eligibleUid(context, key)?.let {
                         ExceptionRule(key, it, PackageTools.firewallChain(context, key))
@@ -161,12 +179,15 @@ object SmartForegroundFirewall {
     }
 
     /** True while a recorded exception may still be open, or when the record cannot be read. */
-    fun hasOpenException(context: Context): Boolean = try {
-        read(journal(context)).isNotEmpty()
-    } catch (e: IOException) {
-        Diag.warn("Firewall", "Could not read the firewall recovery record", e)
-        true
-    }
+    fun hasOpenException(context: Context): Boolean =
+        cachedJournal?.isNotEmpty() ?: synchronized(PackageTools.firewallBlockedLock) {
+            try {
+                readCached(journal(context)).isNotEmpty()
+            } catch (e: IOException) {
+                Diag.warn("Firewall", "Could not read the firewall recovery record", e)
+                true
+            }
+        }
 
     /** Must be called under the firewall lock when invoked immediately before a static edit. */
     fun restoreBlock(context: Context, key: String? = null): Boolean =
@@ -174,7 +195,7 @@ object SmartForegroundFirewall {
             if (!context.isUserUnlockedCompat()) return@synchronized true
             val journal = journal(context)
             try {
-                val rules = read(journal)
+                val rules = readCached(journal)
                 val keep = if (key == null) emptySet() else rules.filterTo(mutableSetOf()) { it.key != key }
                 restoreRules(context, journal, rules, keep)
             } catch (e: IOException) {
@@ -212,7 +233,14 @@ object SmartForegroundFirewall {
     private fun journal(context: Context) =
         AtomicFile(File(context.noBackupFilesDir, "smart_foreground_firewall"))
 
-    private fun read(journal: AtomicFile): Set<ExceptionRule> {
+    private fun readCached(journal: AtomicFile): Set<ExceptionRule> {
+        cachedJournal?.let { return it }
+        val loaded = readFromDisk(journal)
+        cachedJournal = loaded
+        return loaded
+    }
+
+    private fun readFromDisk(journal: AtomicFile): Set<ExceptionRule> {
         val fields = try {
             journal.openRead().bufferedReader().use { it.readLines() }
         } catch (_: FileNotFoundException) {
@@ -246,9 +274,12 @@ object SmartForegroundFirewall {
     }
 
     private fun write(journal: AtomicFile, rules: Set<ExceptionRule>): Boolean {
+        cachedJournal = null
         if (rules.isEmpty()) {
             journal.delete()
-            return read(journal).isEmpty()
+            val verified = readFromDisk(journal)
+            cachedJournal = verified
+            return verified.isEmpty()
         }
         val stream = runCatching { journal.startWrite() }.getOrNull() ?: return false
         try {
@@ -261,6 +292,8 @@ object SmartForegroundFirewall {
             journal.failWrite(stream)
             return false
         }
-        return read(journal) == rules
+        val verified = readFromDisk(journal)
+        cachedJournal = verified
+        return verified == rules
     }
 }

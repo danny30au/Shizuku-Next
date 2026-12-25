@@ -26,6 +26,7 @@ import rikka.shizuku.Shizuku
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.EnvironmentUtils
 import moe.shizuku.manager.utils.ShizukuSystemApis
+import moe.shizuku.manager.utils.TtlMemo
 import moe.shizuku.manager.utils.UserHandleCompat
 import java.util.concurrent.atomic.AtomicReference
 
@@ -427,33 +428,47 @@ object Hiding {
 
     // ---- the rule ----------------------------------------------------------------
 
+    private const val USAGE_ACCESS_CACHE_TTL_MS = 10_000L
+    private const val OTHER_USER_CACHE_TTL_MS = 60_000L
+
+    private val usageAccessCache = TtlMemo<Boolean>(
+        ttlMs = USAGE_ACCESS_CACHE_TTL_MS,
+        // Cache grants for 10s to skip per-pass AppOps IPCs; never cache false so granting
+        // usage access takes effect immediately on the next check.
+        cacheIf = { it }
+    )
+
+    private val otherUserCache = TtlMemo<Boolean>(ttlMs = OTHER_USER_CACHE_TTL_MS)
+
     /**
      * Whether the platform will say which app is in front.
      *
      * The grant is an AppOp, so it cannot be asked for with a dialog and is not something the
      * app can give itself: it comes from the usage-access page in Settings, or from Shizuku once.
      */
-    fun hasUsageAccess(): Boolean = runCatching {
-        val appOps = ShizukuApplication.application.getSystemService(AppOpsManager::class.java)
-            ?: return false
-        // `unsafeCheckOpNoThrow` arrived with Android 10 (API 29); `checkOpNoThrow` is the same
-        // question asked the way the older platforms understand it.
-        @Suppress("DEPRECATION")
-        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            appOps.unsafeCheckOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                ShizukuApplication.application.packageName
-            )
-        } else {
-            appOps.checkOpNoThrow(
-                AppOpsManager.OPSTR_GET_USAGE_STATS,
-                Process.myUid(),
-                ShizukuApplication.application.packageName
-            )
-        }
-        mode == AppOpsManager.MODE_ALLOWED
-    }.getOrDefault(false)
+    fun hasUsageAccess(): Boolean = usageAccessCache.getOrCompute {
+        runCatching {
+            val appOps = ShizukuApplication.application.getSystemService(AppOpsManager::class.java)
+                ?: return@runCatching false
+            // `unsafeCheckOpNoThrow` arrived with Android 10 (API 29); `checkOpNoThrow` is the same
+            // question asked the way the older platforms understand it.
+            @Suppress("DEPRECATION")
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    ShizukuApplication.application.packageName
+                )
+            } else {
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    ShizukuApplication.application.packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        }.getOrDefault(false)
+    }
 
     /**
      * The app in the foreground, or null.
@@ -485,8 +500,9 @@ object Hiding {
     }
 
     /** Whether another Android user, such as a work profile, holds apps. */
-    private fun hasOtherUser(): Boolean =
+    private fun hasOtherUser(): Boolean = otherUserCache.getOrCompute {
         ShizukuSystemApis.getUsers().any { it.id != UserHandleCompat.myUserId() }
+    }
 
     /** The Android user of the app in front, as far as the last read could tell. */
     fun foregroundUser(): Int = cachedForegroundUser ?: UserHandleCompat.myUserId()

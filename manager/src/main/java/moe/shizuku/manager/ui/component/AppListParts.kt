@@ -59,6 +59,7 @@ import moe.shizuku.manager.manage.RemovedPackageInfo
 import moe.shizuku.manager.manage.firewallKey
 import moe.shizuku.manager.utils.MemoryCacheBudget
 import moe.shizuku.manager.utils.UserHandleCompat
+import java.util.Locale
 
 /**
  * The pictures the two app screens share: a filter chip that carries its own count, the
@@ -67,12 +68,39 @@ import moe.shizuku.manager.utils.UserHandleCompat
  * the same list about different questions, and they should not drift apart.
  */
 
+private const val MAX_APP_LABEL_CACHE_ENTRIES = 512
+
+private val appLabelCacheLock = Any()
+@Volatile
+private var appLabelCacheLocale: Locale? = null
+private val appLabelCacheLazy = lazy {
+    LruCache<String, String>(MAX_APP_LABEL_CACHE_ENTRIES)
+}
+
 /** The label, or the package name when there is no application record to read one from. */
-fun appLabel(pm: PackageManager, pi: PackageInfo): String =
-    runCatching { pi.applicationInfo?.loadLabel(pm)?.toString() }
+fun appLabel(pm: PackageManager, pi: PackageInfo): String {
+    val ai = pi.applicationInfo ?: return pi.packageName
+    val currentLocale = Locale.getDefault()
+    if (appLabelCacheLocale != currentLocale) {
+        synchronized(appLabelCacheLock) {
+            if (appLabelCacheLocale != currentLocale) {
+                if (appLabelCacheLazy.isInitialized()) {
+                    appLabelCacheLazy.value.evictAll()
+                }
+                appLabelCacheLocale = currentLocale
+            }
+        }
+    }
+    val key = "${pi.packageName}:${pi.lastUpdateTime}:${ai.labelRes}:${ai.nonLocalizedLabel ?: ""}"
+    appLabelCacheLazy.value.get(key)?.let { return it }
+
+    val resolved = runCatching { ai.loadLabel(pm).toString() }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
         ?: pi.packageName
+    appLabelCacheLazy.value.put(key, resolved)
+    return resolved
+}
 
 /**
  * One filter, sized to its share of the row rather than to its label, with its label and how
@@ -535,6 +563,9 @@ private val appIconCache: LruCache<String, ImageBitmap>
 internal fun clearAppIconCache() {
     if (appIconCacheLazy.isInitialized()) {
         appIconCacheLazy.value.evictAll()
+    }
+    if (appLabelCacheLazy.isInitialized()) {
+        appLabelCacheLazy.value.evictAll()
     }
 }
 

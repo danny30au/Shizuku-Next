@@ -84,6 +84,9 @@ class HidingWatchService : Service() {
          */
         private const val START_RETRY_MS = 20_000L
 
+        /** Minimum interval between steady-state diagnostic log scans when foreground/hold is unchanged. */
+        private const val LOG_RECHECK_MS = 30_000L
+
         /**
          * Called after a list changes: starts the watch when anything is on a list and stops it,
          * putting everything back, when nothing is.
@@ -201,6 +204,9 @@ class HidingWatchService : Service() {
      * every second.
      */
     private var lastLoggedState: String? = null
+    private var lastLoggedHidingFor: String? = null
+    private var lastLoggedForegroundKey: String? = null
+    private var lastLogCheckAt: Long = 0L
 
     /**
      * The app this watch has already restarted, so one launch is restarted once.
@@ -418,7 +424,7 @@ class HidingWatchService : Service() {
 
             val forcingDark = ForceDark.isApplied()
             notify(notification(hidingFor, paused = false, forcingDark = forcingDark))
-            logState(hidingFor, foregroundUser)
+            logState(hidingFor, foregroundKey, foregroundUser)
             askForTheServerBack(hidingFor)
             awaitNextPass(
                 BackgroundPollPolicy.hidingWatchWaitMs(
@@ -448,9 +454,19 @@ class HidingWatchService : Service() {
      *
      * Deliberately one line per change and not per pass: this runs every 1.2 seconds, and a log
      * that has to be read through a window of a few minutes is worth nothing if it is a hundred
-     * lines of the same thing.
+     * lines of the same thing. Skips reading every signal's settings provider in steady state
+     * when neither the foreground app nor the active hold has changed recently.
      */
-    private fun logState(hidingFor: String?, foregroundUser: Int) {
+    private fun logState(hidingFor: String?, foregroundKey: String?, foregroundUser: Int) {
+        val now = SystemClock.elapsedRealtime()
+        val changed = lastLoggedState == null ||
+            hidingFor != lastLoggedHidingFor ||
+            foregroundKey != lastLoggedForegroundKey
+        if (!changed && now - lastLogCheckAt < LOG_RECHECK_MS) return
+        lastLogCheckAt = now
+        lastLoggedHidingFor = hidingFor
+        lastLoggedForegroundKey = foregroundKey
+
         val state = Signal.entries.joinToString(" ") { signal ->
             when {
                 !Hiding.isSignalEnabled(signal) -> "${signal.name}=off"

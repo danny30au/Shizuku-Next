@@ -1,5 +1,6 @@
 package moe.shizuku.manager.manage
 
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.annotation.StringRes
 import moe.shizuku.manager.R
@@ -77,7 +78,31 @@ object RotationOverride {
     /** The forced mode currently holding the display, if any. */
     data class Applied(val packageName: String, val userId: Int, val mode: RotationMode)
 
+    private val cacheLock = Any()
+    @Volatile
+    private var cachedModes: Map<String, RotationMode>? = null
+    @Volatile
+    private var cachedHasForceWork = false
+    @Volatile
+    private var listeningPrefs: SharedPreferences? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == PREF_MODES) {
+            cachedModes = null
+        }
+    }
+
     private fun prefs() = ShizukuSettings.getPreferences()
+
+    private fun ensureListening(preferences: SharedPreferences) {
+        if (listeningPrefs === preferences) return
+        synchronized(cacheLock) {
+            if (listeningPrefs === preferences) return
+            listeningPrefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
+            preferences.registerOnSharedPreferenceChangeListener(prefListener)
+            listeningPrefs = preferences
+            cachedModes = null
+        }
+    }
 
     /** The forced display lock arrived with Android 16's rotation behaviour. */
     fun isSupported(): Boolean = Build.VERSION.SDK_INT >= 36
@@ -92,21 +117,32 @@ object RotationOverride {
      * Every app with a mode other than Off, keyed the way an app is keyed everywhere else: the
      * bare package for the user holding the phone, and user:package for a work profile copy.
      */
-    fun modes(): Map<String, RotationMode> =
-        prefs().getStringSet(PREF_MODES, emptySet()).orEmpty()
+    fun modes(): Map<String, RotationMode> {
+        val preferences = prefs()
+        ensureListening(preferences)
+        cachedModes?.let { return it }
+        val parsed = preferences.getStringSet(PREF_MODES, emptySet()).orEmpty()
             .mapNotNull { entry ->
                 val key = entry.substringBefore('=')
                 val mode = RotationMode.from(entry.substringAfter('=', ""))
                 key.takeIf { it.isNotEmpty() && mode != RotationMode.OFF }?.let { it to mode }
             }
             .toMap()
+        cachedHasForceWork = parsed.values.any { it.forced }
+        cachedModes = parsed
+        return parsed
+    }
 
     fun modeFor(userId: Int, packageName: String): RotationMode =
         modes()[FirewallKey.of(userId, packageName)] ?: RotationMode.OFF
 
     fun hasWorkToDo(): Boolean = isEnabled() && modes().isNotEmpty()
 
-    fun hasForceWork(): Boolean = isEnabled() && modes().values.any { it.forced }
+    fun hasForceWork(): Boolean {
+        if (!isEnabled()) return false
+        modes()
+        return cachedHasForceWork
+    }
 
     /**
      * Turns the whole feature on or off.
@@ -184,6 +220,7 @@ object RotationOverride {
         entries.removeAll { it.substringBefore('=') == key }
         if (mode != RotationMode.OFF) entries.add("$key=${mode.name}")
         prefs().edit().putStringSet(PREF_MODES, entries).apply()
+        cachedModes = null
         return modeFor(userId, packageName) == mode
     }
 

@@ -22,7 +22,17 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class BinderCompat {
 
     private static final String TAG = "ShizukuBinderCompat";
-    private static final ConcurrentHashMap<String, List<Method>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, List<CachedMethod>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+
+    private static final class CachedMethod {
+        final Method method;
+        final Class<?>[] paramTypes;
+
+        CachedMethod(Method method) {
+            this.method = method;
+            this.paramTypes = method.getParameterTypes();
+        }
+    }
 
     private BinderCompat() {
     }
@@ -58,24 +68,36 @@ public final class BinderCompat {
      * nested classes.
      */
     public static List<Method> overloads(Object target, String methodName) {
+        List<CachedMethod> cached = cachedOverloads(target, methodName);
+        if (cached.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Method> result = new ArrayList<>(cached.size());
+        for (CachedMethod entry : cached) {
+            result.add(entry.method);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    private static List<CachedMethod> cachedOverloads(Object target, String methodName) {
         if (target == null || methodName == null) {
             return Collections.emptyList();
         }
         Class<?> cls = target.getClass();
         String key = cls.getName() + "#" + methodName;
-        List<Method> cached = OVERLOAD_CACHE.get(key);
+        List<CachedMethod> cached = OVERLOAD_CACHE.get(key);
         if (cached != null) {
             return cached;
         }
 
-        List<Method> found = new ArrayList<>();
+        List<CachedMethod> found = new ArrayList<>();
         for (Class<?> iface : cls.getInterfaces()) {
             if (!Modifier.isPublic(iface.getModifiers())) {
                 continue;
             }
             for (Method method : iface.getMethods()) {
                 if (methodName.equals(method.getName())) {
-                    found.add(method);
+                    found.add(new CachedMethod(method));
                 }
             }
         }
@@ -88,12 +110,12 @@ public final class BinderCompat {
                         } catch (Throwable ignored) {
                         }
                     }
-                    found.add(method);
+                    found.add(new CachedMethod(method));
                 }
             }
         }
-        List<Method> immutable = Collections.unmodifiableList(found);
-        List<Method> existing = OVERLOAD_CACHE.putIfAbsent(key, immutable);
+        List<CachedMethod> immutable = Collections.unmodifiableList(found);
+        List<CachedMethod> existing = OVERLOAD_CACHE.putIfAbsent(key, immutable);
         return existing != null ? existing : immutable;
     }
 
@@ -109,7 +131,7 @@ public final class BinderCompat {
         if (target == null || methodName == null || candidates == null || candidates.length == 0) {
             return Invocation.unmatched();
         }
-        List<Method> methods = overloads(target, methodName);
+        List<CachedMethod> methods = cachedOverloads(target, methodName);
         if (methods.isEmpty()) {
             return Invocation.unmatched();
         }
@@ -118,12 +140,12 @@ public final class BinderCompat {
             if (args == null) {
                 continue;
             }
-            for (Method method : methods) {
-                if (!matchesParameters(method.getParameterTypes(), args)) {
+            for (CachedMethod entry : methods) {
+                if (!matchesParameters(entry.paramTypes, args)) {
                     continue;
                 }
                 try {
-                    return Invocation.succeeded(method.invoke(target, args));
+                    return Invocation.succeeded(entry.method.invoke(target, args));
                 } catch (IllegalArgumentException ignored) {
                     // Shape mismatch: continue checking remaining overloads/candidates.
                 } catch (InvocationTargetException ex) {

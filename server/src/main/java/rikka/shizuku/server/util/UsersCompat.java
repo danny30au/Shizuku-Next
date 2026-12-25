@@ -54,7 +54,17 @@ public final class UsersCompat {
     private static volatile boolean sUserManagerFailed;
     private static volatile Method sIsUserUnlockedMethod;
     private static volatile boolean sIsUserUnlockedResolved;
-    private static final ConcurrentHashMap<String, List<Method>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, List<CachedMethod>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+
+    private static final class CachedMethod {
+        final Method method;
+        final int paramCount;
+
+        CachedMethod(Method method) {
+            this.method = method;
+            this.paramCount = method.getParameterTypes().length;
+        }
+    }
 
     private UsersCompat() {
     }
@@ -91,7 +101,7 @@ public final class UsersCompat {
             return Collections.singletonList(0);
         }
 
-        for (Method method : overloads(um, "getUsers")) {
+        for (CachedMethod method : overloads(um, "getUsers")) {
             Invocation outcome = invokeFirst(method, um, THREE_BOOLEANS, ONE_BOOLEAN);
             if (!outcome.ran) {
                 continue;
@@ -207,11 +217,11 @@ public final class UsersCompat {
     }
 
     /** Every overload of [name], whatever its parameters: the shapes are tried, not guessed. */
-    private static List<Method> overloads(Object target, String name) {
+    private static List<CachedMethod> overloads(Object target, String name) {
         Class<?> cls = target.getClass();
         String key = cls.getName() + "#" + name;
         return OVERLOAD_CACHE.computeIfAbsent(key, k -> {
-            List<Method> found = new ArrayList<>();
+            List<CachedMethod> found = new ArrayList<>();
             // Binder proxies ($Stub$Proxy) are private nested classes; invoking methods declared
             // on them directly fails with IllegalAccessException unless resolved on the public
             // interface they implement.
@@ -221,7 +231,7 @@ public final class UsersCompat {
                 }
                 for (Method method : iface.getMethods()) {
                     if (name.equals(method.getName())) {
-                        found.add(method);
+                        found.add(new CachedMethod(method));
                     }
                 }
             }
@@ -234,7 +244,7 @@ public final class UsersCompat {
                             } catch (Throwable ignored) {
                             }
                         }
-                        found.add(method);
+                        found.add(new CachedMethod(method));
                     }
                 }
             }
@@ -261,9 +271,10 @@ public final class UsersCompat {
      * call reached the platform and the platform refused it, which is an answer rather than a
      * wrong guess, so it is not retried as one.
      */
-    private static Invocation invokeFirst(Method method, Object target, Object[]... candidates) {
+    private static Invocation invokeFirst(CachedMethod entry, Object target, Object[]... candidates) {
         Invocation outcome = new Invocation();
-        int paramCount = method.getParameterTypes().length;
+        int paramCount = entry.paramCount;
+        Method method = entry.method;
 
         for (Object[] args : candidates) {
             if (paramCount != args.length) {

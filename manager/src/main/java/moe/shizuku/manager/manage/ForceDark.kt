@@ -1,5 +1,6 @@
 package moe.shizuku.manager.manage
 
+import android.content.SharedPreferences
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.runShellCommand
@@ -48,7 +49,29 @@ object ForceDark {
     private const val PREF_SYSTEM_THEME = "force_dark_system_theme"
     private const val PREF_SAVED_NIGHT_MODE = "force_dark_saved_night_mode"
 
+    private val cacheLock = Any()
+    @Volatile
+    private var cachedApps: Set<String>? = null
+    @Volatile
+    private var listeningPrefs: SharedPreferences? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == PREF_APPS) {
+            cachedApps = null
+        }
+    }
+
     private fun prefs() = ShizukuSettings.getPreferences()
+
+    private fun ensureListening(preferences: SharedPreferences) {
+        if (listeningPrefs === preferences) return
+        synchronized(cacheLock) {
+            if (listeningPrefs === preferences) return
+            listeningPrefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
+            preferences.registerOnSharedPreferenceChangeListener(prefListener)
+            listeningPrefs = preferences
+            cachedApps = null
+        }
+    }
 
     /** Whether the whole feature is switched on. */
     fun isEnabled(): Boolean = prefs().getBoolean(PREF_ENABLED, false)
@@ -64,7 +87,14 @@ object ForceDark {
      * were keyed this way, so an existing list still reads. A work copy is its own entry: two
      * copies of an app have different settings and can be forced apart.
      */
-    fun apps(): Set<String> = prefs().getStringSet(PREF_APPS, emptySet()).orEmpty().toSet()
+    fun apps(): Set<String> {
+        val preferences = prefs()
+        ensureListening(preferences)
+        cachedApps?.let { return it }
+        val loaded = preferences.getStringSet(PREF_APPS, emptySet()).orEmpty().toSet()
+        cachedApps = loaded
+        return loaded
+    }
 
     fun isForced(userId: Int, packageName: String): Boolean =
         FirewallKey.of(userId, packageName) in apps()
@@ -75,6 +105,7 @@ object ForceDark {
         val apps = apps().toMutableSet()
         if (forced) apps.add(key) else apps.remove(key)
         prefs().edit().putStringSet(PREF_APPS, apps).apply()
+        cachedApps = null
     }
 
     /** Whether the feature is on and names an app - the only state a watch has anything to do in. */

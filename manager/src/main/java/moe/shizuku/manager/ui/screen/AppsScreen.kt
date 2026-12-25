@@ -266,7 +266,9 @@ fun AppsScreen(
             .filterNot { it in permanentGrantedKeys }
             .toSet()
     }
-    val grantedKeys = permanentGrantedKeys + oneTimeKeys
+    val grantedKeys = remember(permanentGrantedKeys, oneTimeKeys) {
+        permanentGrantedKeys + oneTimeKeys
+    }
 
     LaunchedEffect(grantedKeys.size) { onGrantedCount(grantedKeys.size) }
 
@@ -316,8 +318,8 @@ fun AppsScreen(
             byFilter
         } else {
             byFilter.filter {
-                val label = runCatching { it.applicationInfo?.loadLabel(pm)?.toString() ?: "" }.getOrDefault("")
-                label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true)
+                appLabel(pm, it).contains(q, ignoreCase = true) ||
+                    it.packageName.contains(q, ignoreCase = true)
             }
         }
         // The two timestamps the package manager keeps: when it was installed, and when the

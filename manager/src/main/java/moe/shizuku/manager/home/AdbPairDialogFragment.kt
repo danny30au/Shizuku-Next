@@ -23,7 +23,11 @@ import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
@@ -183,19 +187,30 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
 
             val key = try {
                 AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 e.printStackTrace()
                 _result.postValue(AdbKeyException(e))
                 return@launch
             }
 
-            runCatching {
-                AdbPairingClient(host, port, password, key).use { it.start() }
-            }.onFailure {
+            val client = AdbPairingClient(host, port, password, key)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) client.closeSocket()
+            }
+            val pairResult = try {
+                runCatching { client.use { it.start() } }
+            } finally {
+                cancelHandle?.dispose()
+            }
+            pairResult.onFailure {
+                if (it is CancellationException) throw it
+                if (!isActive) return@launch
                 _result.postValue(it)
                 it.printStackTrace()
             }.onSuccess {
-                if (!it) return@onSuccess
+                if (!it || !isActive) return@onSuccess
 
                 // The device accepted this app's key, so a pairing there is no longer offered.
                 ShizukuSettings.setAdbPaired(true)

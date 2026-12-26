@@ -197,8 +197,12 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         Stopped
     }
 
+    @Volatile
     private var socket: Socket? = null
+    @Volatile
     private var sslSocket: SSLSocket? = null
+    @Volatile
+    private var closed = false
     private lateinit var inputStream: DataInputStream
     private lateinit var outputStream: DataOutputStream
 
@@ -238,6 +242,9 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
             val sslContext = key.sslContext
             val tlsSocket = sslContext.socketFactory.createSocket(rawSocket, connectedHost, port, true) as SSLSocket
             sslSocket = tlsSocket
+            if (closed) {
+                throw IOException("Pairing cancelled")
+            }
             tlsSocket.soTimeout = kSocketTimeoutMs
             tlsSocket.startHandshake()
             Log.d(TAG, "Handshake succeeded.")
@@ -274,7 +281,14 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     private fun connectRawSocket(candidates: List<String>, port: Int): Pair<Socket, String> {
         var lastError: IOException? = null
         for ((index, candidate) in candidates.withIndex()) {
+            if (closed) throw IOException("Pairing cancelled")
             val rawSocket = Socket()
+            socket = rawSocket
+            if (closed) {
+                runCatching { rawSocket.close() }
+                socket = null
+                throw IOException("Pairing cancelled")
+            }
             val timeoutMs = if (candidate == kLoopbackHost && index < candidates.lastIndex) {
                 kLoopbackConnectTimeoutMs
             } else {
@@ -282,13 +296,24 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
             }
             try {
                 rawSocket.connect(InetSocketAddress(candidate, port), timeoutMs)
+                if (closed) {
+                    runCatching { rawSocket.close() }
+                    socket = null
+                    throw IOException("Pairing cancelled")
+                }
                 return rawSocket to candidate
             } catch (e: IOException) {
                 runCatching { rawSocket.close() }
+                if (socket === rawSocket) socket = null
+                if (closed) throw e
                 lastError = e
                 if (index < candidates.lastIndex) {
                     Log.d(TAG, "Pairing connect to $candidate:$port failed (${e.message}); trying fallback")
                 }
+            } catch (t: Throwable) {
+                runCatching { rawSocket.close() }
+                if (socket === rawSocket) socket = null
+                throw t
             }
         }
         throw lastError ?: IOException("No pairing host candidates for port $port")
@@ -356,7 +381,19 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         return true
     }
 
+    /**
+     * Interrupts any in-flight connect, TLS handshake, or blocking read/write from another thread
+     * without touching native [pairingContext] state (which is destroyed by [close] on the owning
+     * thread).
+     */
+    internal fun closeSocket() {
+        closed = true
+        runCatching { sslSocket?.close() }
+        runCatching { socket?.close() }
+    }
+
     override fun close() {
+        closed = true
         state = State.Stopped
         if (::inputStream.isInitialized) {
             runCatching { inputStream.close() }

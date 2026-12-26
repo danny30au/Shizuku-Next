@@ -16,6 +16,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.MainActivity
@@ -192,11 +194,19 @@ class AdbPairingService : Service() {
                 return@launch
             }
 
-            val result = runCatching {
-                AdbPairingClient(host, port, code, key).use { it.start() }
-            }.onFailure {
+            val client = AdbPairingClient(host, port, code, key)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) client.closeSocket()
+            }
+            val result = try {
+                runCatching { client.use { it.start() } }
+            } finally {
+                cancelHandle?.dispose()
+            }
+            result.onFailure {
                 if (it is CancellationException) throw it
             }
+            if (!isActive) return@launch
             withContext(Dispatchers.Main) {
                 result.onFailure {
                     handleResult(false, it)

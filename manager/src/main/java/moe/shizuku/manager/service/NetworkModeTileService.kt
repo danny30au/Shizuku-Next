@@ -74,7 +74,7 @@ class NetworkModeTileService : TileService() {
 
         if (!switching.compareAndSet(false, true)) return
 
-        scope.launch {
+        val switchJob = scope.launch {
             try {
                 if (!awaitShizuku()) {
                     showUnavailableAndOpenApp()
@@ -112,10 +112,9 @@ class NetworkModeTileService : TileService() {
                     toast(R.string.network_mode_apply_failed)
                     refresh()
                 }
-            } finally {
-                switching.set(false)
             }
         }
+        switchJob.invokeOnCompletion { switching.set(false) }
     }
 
     override fun onDestroy() {

@@ -10,6 +10,7 @@ import java.util.zip.ZipInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -210,6 +211,14 @@ object AppInstall {
     internal suspend fun installStream(apk: File, command: String, args: List<String> = emptyList()): Outcome {
         val size = apk.length()
         val process = newShellProcess("$command 2>&1") ?: return Outcome.Failed("Shizuku is unavailable")
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { process.destroy() }
+                runCatching { process.outputStream.close() }
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
+            }
+        }
         try {
             val output = coroutineScope {
                 val outputReader = async(Dispatchers.IO) {
@@ -240,12 +249,14 @@ object AppInstall {
                 }
                 outputReader.await()
             }
+            currentCoroutineContext().ensureActive()
             return if (process.waitFor() == 0 && output.lineSequence().any { it.trimStart().startsWith("Success") }) {
                 Outcome.Done(output, args)
             } else {
                 Outcome.Failed(output.trim().ifEmpty { "Installation failed" }, output, args)
             }
         } finally {
+            cancelHandle?.dispose()
             runCatching { process.destroy() }
             runCatching { process.outputStream.close() }
             runCatching { process.inputStream.close() }

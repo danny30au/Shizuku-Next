@@ -50,6 +50,7 @@ private const val DEX_NAME = "rish_shizuku.dex"
 fun TerminalScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isMiui = remember { runCatching { DeviceCompatibility.isMiui() }.getOrDefault(false) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if (tree != null) {
@@ -144,7 +145,6 @@ fun TerminalScreen(onBack: () -> Unit) {
                 }
             }
 
-            val isMiui = remember { runCatching { DeviceCompatibility.isMiui() }.getOrDefault(false) }
             if (isMiui) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

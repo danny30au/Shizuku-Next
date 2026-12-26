@@ -19,6 +19,13 @@ public final class InstalledPackagesCompat {
 
     private static volatile Object sPackageManagerServiceHolder;
     private static volatile Method sPackageManagerGetMethod;
+    private static volatile Method sPmGetInstalledPackagesAsUser;
+    private static volatile Class<?> sActivityThreadClass;
+    private static volatile Method sCurrentActivityThreadMethod;
+    private static volatile Method sGetApplicationMethod;
+    private static volatile Method sContextGetPackageManagerMethod;
+    private static volatile Class<?> sLastListSliceClass;
+    private static volatile Method sListSliceGetListMethod;
 
     private InstalledPackagesCompat() {
     }
@@ -86,10 +93,14 @@ public final class InstalledPackagesCompat {
             throws ReflectiveOperationException {
         Method method;
         if (android.content.pm.PackageManager.class.isInstance(packageManager)) {
-            try {
-                method = android.content.pm.PackageManager.class.getMethod("getInstalledPackagesAsUser", int.class, int.class);
-            } catch (NoSuchMethodException e) {
-                method = packageManager.getClass().getMethod("getInstalledPackagesAsUser", int.class, int.class);
+            method = sPmGetInstalledPackagesAsUser;
+            if (method == null) {
+                try {
+                    method = android.content.pm.PackageManager.class.getMethod("getInstalledPackagesAsUser", int.class, int.class);
+                } catch (NoSuchMethodException e) {
+                    method = packageManager.getClass().getMethod("getInstalledPackagesAsUser", int.class, int.class);
+                }
+                sPmGetInstalledPackagesAsUser = method;
             }
         } else {
             method = packageManager.getClass().getMethod("getInstalledPackagesAsUser", int.class, int.class);
@@ -147,9 +158,16 @@ public final class InstalledPackagesCompat {
             return (List<PackageInfo>) result;
         }
 
-        String resultClassName = result.getClass().getName();
+        Class<?> resultClass = result.getClass();
+        String resultClassName = resultClass.getName();
         if (resultClassName.startsWith(PARCELED_LIST_SLICE) || resultClassName.contains("PackageInfoList")) {
-            Object list = invoke(result.getClass().getMethod("getList"), result);
+            Method getList = (resultClass == sLastListSliceClass) ? sListSliceGetListMethod : null;
+            if (getList == null) {
+                getList = resultClass.getMethod("getList");
+                sListSliceGetListMethod = getList;
+                sLastListSliceClass = resultClass;
+            }
+            Object list = invoke(getList, result);
             return list == null ? Collections.emptyList() : (List<PackageInfo>) list;
         }
 
@@ -183,14 +201,38 @@ public final class InstalledPackagesCompat {
         return invoke(getMethod, service);
     }
 
+    private static Class<?> activityThreadClass() throws ReflectiveOperationException {
+        Class<?> cls = sActivityThreadClass;
+        if (cls == null) {
+            cls = Class.forName("android.app.ActivityThread");
+            sActivityThreadClass = cls;
+        }
+        return cls;
+    }
+
     /** The package manager of the Application this process has, or null when it has none. */
     private static Object applicationPackageManagerOrNull() throws ReflectiveOperationException {
-        Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
-        Object activityThread = activityThreadClass.getMethod("currentActivityThread").invoke(null);
+        Class<?> activityThreadClass = activityThreadClass();
+        Method currentMethod = sCurrentActivityThreadMethod;
+        if (currentMethod == null) {
+            currentMethod = activityThreadClass.getMethod("currentActivityThread");
+            sCurrentActivityThreadMethod = currentMethod;
+        }
+        Object activityThread = currentMethod.invoke(null);
         if (activityThread != null) {
-            Object application = invoke(activityThreadClass.getMethod("getApplication"), activityThread);
+            Method getAppMethod = sGetApplicationMethod;
+            if (getAppMethod == null) {
+                getAppMethod = activityThreadClass.getMethod("getApplication");
+                sGetApplicationMethod = getAppMethod;
+            }
+            Object application = invoke(getAppMethod, activityThread);
             if (application != null) {
-                return invoke(Context.class.getMethod("getPackageManager"), application);
+                Method getPmMethod = sContextGetPackageManagerMethod;
+                if (getPmMethod == null) {
+                    getPmMethod = Context.class.getMethod("getPackageManager");
+                    sContextGetPackageManagerMethod = getPmMethod;
+                }
+                return invoke(getPmMethod, application);
             }
         }
         return null;
@@ -198,10 +240,15 @@ public final class InstalledPackagesCompat {
 
     /** The package manager of a system context, which has to be built: the expensive way. */
     private static Object getSystemContextPackageManager() throws ReflectiveOperationException {
-        Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+        Class<?> activityThreadClass = activityThreadClass();
         Object activityThread = activityThreadClass.getMethod("systemMain").invoke(null);
         Object systemContext = invoke(activityThreadClass.getMethod("getSystemContext"), activityThread);
-        return invoke(Context.class.getMethod("getPackageManager"), systemContext);
+        Method getPmMethod = sContextGetPackageManagerMethod;
+        if (getPmMethod == null) {
+            getPmMethod = Context.class.getMethod("getPackageManager");
+            sContextGetPackageManagerMethod = getPmMethod;
+        }
+        return invoke(getPmMethod, systemContext);
     }
 
     private static Object invoke(Method method, Object receiver, Object... args) throws ReflectiveOperationException {

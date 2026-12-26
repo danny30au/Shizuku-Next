@@ -477,6 +477,16 @@ private fun CaptureTab(bottomPadding: Dp) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
+        val (problemCount, crashCount) = remember(state.lines) {
+            var problems = 0
+            var crashes = 0
+            for (line in state.lines) {
+                if (line.level == 'W' || line.level == 'E') problems++
+                if (line.crash) crashes++
+            }
+            problems to crashes
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -493,14 +503,14 @@ private fun CaptureTab(bottomPadding: Dp) {
             )
             AppFilterChip(
                 label = stringResource(R.string.log_filter_problems),
-                count = state.lines.count { it.level == 'W' || it.level == 'E' },
+                count = problemCount,
                 selected = filter == LogFilter.PROBLEMS,
                 fill = false,
                 onClick = { filter = LogFilter.PROBLEMS }
             )
             AppFilterChip(
                 label = stringResource(R.string.log_filter_crashes),
-                count = state.lines.count { it.crash },
+                count = crashCount,
                 selected = filter == LogFilter.CRASHES,
                 fill = false,
                 onClick = { filter = LogFilter.CRASHES }
@@ -701,7 +711,7 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (Logcat.Scope.App) ->
         apps = withContext(Dispatchers.IO) {
             InstalledPackages.all(context, 0)
                 .map { it to appLabel(pm, it) }
-                .sortedBy { it.second.lowercase() }
+                .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.second })
         }
     }
 
@@ -967,15 +977,20 @@ private fun LogLine(line: Logcat.Line, query: String) {
         Modifier
     }
 
-    Text(
-        text = buildAnnotatedString {
-            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val formattedText = remember(line.id, query, mutedColor) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = mutedColor)) {
                 append("${Diag.stamp(line.at)}  ")
             }
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.tag) }
             append("  ")
             if (query.isBlank()) append(line.message) else appendMarked(line.message, query)
-        },
+        }
+    }
+
+    Text(
+        text = formattedText,
         fontFamily = FontFamily.Monospace,
         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
         color = tone,

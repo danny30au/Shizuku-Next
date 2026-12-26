@@ -87,6 +87,7 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
     var focused by remember { mutableStateOf<Rect?>(null) }
     val color = MaterialTheme.colorScheme.primary
     val cardShape = MaterialTheme.shapes.large
+    val reusablePath = remember { Path() }
 
     Box(
         modifier = Modifier
@@ -128,25 +129,23 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
                     // distance from the item all the way round instead of pinching at the
                     // corners.
                     fun corner(radius: Float) = CornerRadius(radius + gap)
-                    val path = Path().apply {
-                        addRoundRect(
-                            RoundRect(
-                                rect = outer,
-                                topLeft = corner(shape.topStart.toPx(bounds.size, this@drawWithContent)),
-                                topRight = corner(shape.topEnd.toPx(bounds.size, this@drawWithContent)),
-                                bottomRight = corner(shape.bottomEnd.toPx(bounds.size, this@drawWithContent)),
-                                bottomLeft = corner(shape.bottomStart.toPx(bounds.size, this@drawWithContent))
-                            )
+                    reusablePath.reset()
+                    reusablePath.addRoundRect(
+                        RoundRect(
+                            rect = outer,
+                            topLeft = corner(shape.topStart.toPx(bounds.size, this@drawWithContent)),
+                            topRight = corner(shape.topEnd.toPx(bounds.size, this@drawWithContent)),
+                            bottomRight = corner(shape.bottomEnd.toPx(bounds.size, this@drawWithContent)),
+                            bottomLeft = corner(shape.bottomStart.toPx(bounds.size, this@drawWithContent))
                         )
-                    }
-                    drawPath(path, color, style = stroke)
+                    )
+                    drawPath(reusablePath, color, style = stroke)
                 } else {
                     val outline = shape.createOutline(outer.size, layoutDirection, this)
-                    val path = Path().apply {
-                        addOutline(outline)
-                        translate(outer.topLeft)
-                    }
-                    drawPath(path, color, style = stroke)
+                    reusablePath.reset()
+                    reusablePath.addOutline(outline)
+                    reusablePath.translate(outer.topLeft)
+                    drawPath(reusablePath, color, style = stroke)
                 }
             }
     ) {

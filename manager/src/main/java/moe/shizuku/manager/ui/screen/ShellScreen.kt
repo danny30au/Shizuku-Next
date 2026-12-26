@@ -1132,10 +1132,12 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
 
     if (sheetOpen) {
         ModalBottomSheet(onDismissRequest = { sheetOpen = false }) {
-            val ordered = if (sortByName) {
-                bookmarks.sortedBy { it.name.lowercase() }
-            } else {
-                bookmarks.sortedByDescending { it.addedAt }
+            val ordered = remember(bookmarks, sortByName) {
+                if (sortByName) {
+                    bookmarks.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+                } else {
+                    bookmarks.sortedByDescending { it.addedAt }
+                }
             }
 
             Row(
@@ -1311,16 +1313,18 @@ private fun OutputLineText(line: ShellLine, query: String, current: Boolean) {
         MaterialTheme.colorScheme.onPrimaryContainer
     }
 
-    val marked = buildAnnotatedString {
-        var cursor = 0
-        ShellOutput.matchRangesOf(line.text, query).forEach { range ->
-            if (range.first > cursor) append(line.text.substring(cursor, range.first))
-            withStyle(SpanStyle(background = mark, color = onMark)) {
-                append(line.text.substring(range.first, range.last + 1))
+    val marked = remember(line.id, line.text, query, mark, onMark) {
+        buildAnnotatedString {
+            var cursor = 0
+            ShellOutput.matchRangesOf(line.text, query).forEach { range ->
+                if (range.first > cursor) append(line.text.substring(cursor, range.first))
+                withStyle(SpanStyle(background = mark, color = onMark)) {
+                    append(line.text.substring(range.first, range.last + 1))
+                }
+                cursor = range.last + 1
             }
-            cursor = range.last + 1
+            if (cursor < line.text.length) append(line.text.substring(cursor))
         }
-        if (cursor < line.text.length) append(line.text.substring(cursor))
     }
 
     Text(
@@ -1414,7 +1418,8 @@ private fun PackagePickerDialog(
     var query by remember { mutableStateOf("") }
     val loading = installed.isEmpty()
     val apps = remember(installed) {
-        installed.map { it to appLabel(pm, it) }.sortedBy { it.second.lowercase() }
+        installed.map { it to appLabel(pm, it) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.second })
     }
 
     val shown = remember(apps, query) {

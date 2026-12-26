@@ -344,8 +344,8 @@ object FileOperations {
 
         var scale = Scale(0, 0)
         runCatching {
-            PrivilegedFiles.list(path).forEach { child ->
-                if (cancelled()) return@forEach
+            for (child in PrivilegedFiles.list(path)) {
+                if (cancelled()) break
                 scale += weigh(join(path, child.name), cancelled, child, depth + 1)
             }
         }
@@ -366,8 +366,8 @@ object FileOperations {
         if (!entry.directory) return
 
         runCatching {
-            PrivilegedFiles.list(path).forEach { child ->
-                if (cancelled()) return@forEach
+            for (child in PrivilegedFiles.list(path)) {
+                if (cancelled()) break
                 collect(join(path, child.name), cancelled, child, depth + 1, onEach)
             }
         }

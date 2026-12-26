@@ -1,5 +1,6 @@
 package moe.shizuku.manager.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -94,6 +95,18 @@ class RingerLockService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private val audioManager by lazy { getSystemService(AudioManager::class.java) }
+    private val keyguardManager by lazy { getSystemService(KeyguardManager::class.java) }
+    private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
+    private val openIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
     private var watching: Job? = null
 
     /** The mode the notification currently describes, so it is not posted on every pass. */
@@ -160,7 +173,7 @@ class RingerLockService : Service() {
 
     private suspend fun watch() {
         var held = ShizukuSettings.getRingerLockMode()
-        var lastUnlocked = RingerLock.currentMode(this)
+        var lastUnlocked = currentRingerMode()
 
         while (scope.isActive) {
             try {
@@ -170,8 +183,8 @@ class RingerLockService : Service() {
                     return
                 }
 
-                val locked = RingerLock.locked(this)
-                val current = RingerLock.currentMode(this)
+                val locked = keyguardManager?.isKeyguardLocked == true
+                val current = currentRingerMode()
                 val interactive = isInteractive()
 
                 if (!locked) {
@@ -230,8 +243,11 @@ class RingerLockService : Service() {
         }
     }
 
+    private fun currentRingerMode(): Int =
+        audioManager?.ringerMode ?: RingerLock.NO_MODE
+
     private fun isInteractive(): Boolean =
-        getSystemService(PowerManager::class.java)?.isInteractive != false
+        powerManager?.isInteractive != false
 
     private suspend fun awaitNextPass(waitMs: Long) {
         if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
@@ -242,7 +258,7 @@ class RingerLockService : Service() {
     }
 
     private fun channel() {
-        getSystemService(NotificationManager::class.java)?.createChannelCompat(
+        notificationManager?.createChannelCompat(
             CHANNEL_ID,
             getString(R.string.ringer_lock_notification_channel),
             NotificationManager.IMPORTANCE_LOW,
@@ -254,19 +270,11 @@ class RingerLockService : Service() {
         if (mode == shownMode) return
         shownMode = mode
         runCatching {
-            getSystemService(NotificationManager::class.java)
-                ?.notify(NOTIFICATION_ID, notification(mode))
+            notificationManager?.notify(NOTIFICATION_ID, notification(mode))
         }
     }
 
     private fun notification(mode: Int): Notification {
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         val text = if (mode == RingerLock.NO_MODE) {
             getString(R.string.ringer_lock_notification_watching)
         } else {
@@ -277,7 +285,7 @@ class RingerLockService : Service() {
             .setSmallIcon(R.drawable.ic_system_icon)
             .setContentTitle(getString(R.string.ringer_lock_notification_title))
             .setContentText(text)
-            .setContentIntent(open)
+            .setContentIntent(openIntent)
             .setOngoing(true)
             .setSilent(true)
             .build()

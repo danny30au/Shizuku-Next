@@ -277,7 +277,7 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
     val shown = remember(entries, sort, descending, showHidden) {
         val visible = entries.orEmpty().filter { showHidden || !it.name.startsWith(".") }
         val by = when (sort) {
-            Sort.NAME -> compareBy<PrivilegedFiles.Entry> { it.name.lowercase() }
+            Sort.NAME -> compareBy<PrivilegedFiles.Entry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
             Sort.SIZE -> compareBy { it.size }
             Sort.MODIFIED -> compareBy { it.modified }
         }

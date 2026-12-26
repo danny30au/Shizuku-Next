@@ -933,17 +933,23 @@ private fun PhoneTabBar(
     )
     val tabSize = 48.dp
     val width = tabSize * tabs.size + tabSpacing * (tabs.size - 1) + horizontalPadding * 2
-    val tint = Brush.verticalGradient(
-        0f to lerp(colors.surfaceContainerHigh, colors.primary, 0.08f)
-            .copy(alpha = if (backdrop != null) 0.68f else 0.84f),
-        1f to colors.surfaceContainer.copy(alpha = if (backdrop != null) 0.78f else 0.92f)
-    )
-    val rim = Brush.verticalGradient(
-        0f to lerp(colors.surfaceBright, Color.White, 0.6f).copy(alpha = 0.72f),
-        // AMOLED loses the tonal elevation that separates the glass from the background, so keep
-        // the rim stronger there instead of letting the bar dissolve into black.
-        1f to colors.outlineVariant.copy(alpha = if (LocalAmoledTheme.current) 0.9f else 0.66f)
-    )
+    val hasBackdrop = backdrop != null
+    val isAmoled = LocalAmoledTheme.current
+    val tint = remember(colors, hasBackdrop) {
+        Brush.verticalGradient(
+            0f to lerp(colors.surfaceContainerHigh, colors.primary, 0.08f)
+                .copy(alpha = if (hasBackdrop) 0.68f else 0.84f),
+            1f to colors.surfaceContainer.copy(alpha = if (hasBackdrop) 0.78f else 0.92f)
+        )
+    }
+    val rim = remember(colors, isAmoled) {
+        Brush.verticalGradient(
+            0f to lerp(colors.surfaceBright, Color.White, 0.6f).copy(alpha = 0.72f),
+            // AMOLED loses the tonal elevation that separates the glass from the background, so keep
+            // the rim stronger there instead of letting the bar dissolve into black.
+            1f to colors.outlineVariant.copy(alpha = if (isAmoled) 0.9f else 0.66f)
+        )
+    }
 
     LaunchedEffect(selectedTab) {
         pillPosition.animateTo(
@@ -962,10 +968,12 @@ private fun PhoneTabBar(
         pillPosition.snapTo(selectedTab.toFloat())
     }
 
-    val pillBrush = Brush.verticalGradient(
-        0f to colors.secondaryContainer,
-        1f to lerp(colors.secondaryContainer, colors.secondary, 0.12f)
-    )
+    val pillBrush = remember(colors) {
+        Brush.verticalGradient(
+            0f to colors.secondaryContainer,
+            1f to lerp(colors.secondaryContainer, colors.secondary, 0.12f)
+        )
+    }
     Row(
         modifier = Modifier
             .width(width)
@@ -998,7 +1006,9 @@ private fun PhoneTabBar(
         horizontalArrangement = Arrangement.spacedBy(tabSpacing),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val visualSelected = pillPosition.value.roundToInt().coerceIn(0, tabs.lastIndex)
+        val visualSelected by remember(pillPosition) {
+            derivedStateOf { pillPosition.value.roundToInt().coerceIn(0, tabs.lastIndex) }
+        }
         tabs.forEachIndexed { index, tab ->
             val selected = selectedTab == index
             val iconSelected = visualSelected == index

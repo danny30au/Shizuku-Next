@@ -78,6 +78,8 @@ class AccessibilityKeepAliveService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val heartbeatWake = Channel<Unit>(Channel.CONFLATED)
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
     private var heartbeat: Job? = null
     private val pendingCheck = AtomicReference<Job?>(null)
     private var observer: ContentObserver? = null
@@ -150,7 +152,7 @@ class AccessibilityKeepAliveService : Service() {
         if (heartbeat?.isActive == true) return
         heartbeat = scope.launch {
             while (isActive) {
-                val interactive = getSystemService(PowerManager::class.java)?.isInteractive != false
+                val interactive = powerManager?.isInteractive != false
                 val waitMs = BackgroundPollPolicy.accessibilityHeartbeatWaitMs(interactive)
                 if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
                     heartbeatWake.receive()
@@ -180,21 +182,20 @@ class AccessibilityKeepAliveService : Service() {
             if (lastCheck.compareAndSet(prev, now)) break
         }
 
-        if (!AccessibilityKeepAlive.isEnabled(this) ||
-            AccessibilityKeepAlive.pinned(this).isEmpty()
-        ) {
+        val pinned = AccessibilityKeepAlive.pinned(this)
+        if (!AccessibilityKeepAlive.isEnabled(this) || pinned.isEmpty()) {
             stopSelf()
             return
         }
 
-        val restored = runCatching { AccessibilitySettings.restoreMissing(this) }
+        val restored = runCatching { AccessibilitySettings.restoreMissing(this, pinned) }
             .onFailure { Log.w(TAG, "Accessibility check failed", it) }
             .getOrDefault(false)
         if (restored) Log.i(TAG, "Restored a pinned accessibility service")
     }
 
     private fun channel() {
-        getSystemService(NotificationManager::class.java)?.createChannelCompat(
+        notificationManager?.createChannelCompat(
             CHANNEL_ID,
             getString(R.string.accessibility_notification_channel),
             NotificationManager.IMPORTANCE_LOW,

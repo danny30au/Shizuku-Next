@@ -36,24 +36,25 @@ public class MultiLocaleEntity extends LinkedHashMap<String, String> {
             String region = locale.getCountry();
 
             // fully match
-            locale = new Locale(language, region);
+            String fullLocale = new Locale(language, region).toString();
             for (String l : keySet()) {
-                if (locale.toString().equals(l.replace('-', '_'))) {
+                String normalized = l.indexOf('-') >= 0 ? l.replace('-', '_') : l;
+                if (fullLocale.equals(normalized)) {
                     return get(l);
                 }
             }
 
             // match language only keys
-            locale = new Locale(language);
+            String langOnly = new Locale(language).toString();
             for (String l : keySet()) {
-                if (locale.toString().equals(l)) {
+                if (langOnly.equals(l)) {
                     return get(l);
                 }
             }
 
             // match a language_region with only language
             for (String l : keySet()) {
-                if (l.startsWith(locale.toString())) {
+                if (l.startsWith(langOnly)) {
                     return get(l);
                 }
             }

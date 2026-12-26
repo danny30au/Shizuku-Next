@@ -10,6 +10,7 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.ktx.isUserUnlockedCompat
 import moe.shizuku.manager.utils.Diag
@@ -110,15 +111,25 @@ object SmartForegroundFirewall {
         return ForegroundApp(userId, packageName)
     }
 
+    private val keyguardManager by lazy {
+        ShizukuApplication.application.getSystemService(KeyguardManager::class.java)
+    }
+    private val powerManager by lazy {
+        ShizukuApplication.application.getSystemService(PowerManager::class.java)
+    }
+    private val userManager by lazy {
+        ShizukuApplication.application.getSystemService(UserManager::class.java)
+    }
+
     private fun unlockedScreen(context: Context): Boolean {
-        val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return false
-        return context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+        val keyguard = keyguardManager ?: return false
+        return powerManager?.isInteractive == true &&
             !keyguard.isKeyguardLocked && !keyguard.isDeviceLocked
     }
 
     @Suppress("DEPRECATION")
     private fun eligibleUid(context: Context, key: String): Int? {
-        val users = context.getSystemService(UserManager::class.java) ?: return null
+        val users = userManager ?: return null
         val userId = FirewallKey.userIdOf(key)
         val info = ShizukuSystemApis.getPackageInfoAsShell(FirewallKey.packageOf(key), 0L, userId)
             ?: return null

@@ -25,6 +25,7 @@ internal class DiagStore(
     private val lock = Any()
     private val pending = ArrayDeque<Diag.Entry>()
     private var appendedSinceCompact = 0
+    private var ensuredParent: File? = null
 
     fun append(at: Long, level: Char, tag: String, clean: String) {
         synchronized(lock) {
@@ -38,10 +39,14 @@ internal class DiagStore(
             val f = fileProvider()
             val pendingCountBefore = pending.size
             val appended = runCatching {
-                f.parentFile?.mkdirs()
+                val parent = f.parentFile
+                if (parent != null && ensuredParent != parent) {
+                    parent.mkdirs()
+                    ensuredParent = parent
+                }
                 if (pendingCountBefore == 0) {
                     FileOutputStream(f, true).use { fos ->
-                        fos.write((entry.serialise() + "\n").toByteArray(Charsets.UTF_8))
+                        fos.write(entry.serialiseLine().toByteArray(Charsets.UTF_8))
                     }
                 } else {
                     OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8).buffered().use { writer ->
@@ -62,6 +67,7 @@ internal class DiagStore(
                     compactLocked(f, clock() - keepMillis)
                 }
             } else {
+                ensuredParent = null
                 pending.addLast(entry)
                 while (pending.size > maxLines) pending.removeFirst()
             }
@@ -105,6 +111,7 @@ internal class DiagStore(
         synchronized(lock) {
             pending.clear()
             appendedSinceCompact = 0
+            ensuredParent = null
             runCatching { fileProvider().delete() }
         }
     }
@@ -147,7 +154,7 @@ internal class DiagStore(
                     val level = if (p2 > p1 + 1) line[p1 + 1] else 'I'
                     val tag = line.substring(p2 + 1, p3)
                     val rawMsg = line.substring(p3 + 1)
-                    val message = if (rawMsg.contains(Diag.SEP)) rawMsg.replace(Diag.SEP.toString(), "") else rawMsg
+                    val message = if (rawMsg.indexOf(Diag.SEP) >= 0) rawMsg.replace(Diag.SEP.toString(), "") else rawMsg
 
                     window.addLast(
                         Diag.Entry(
@@ -183,4 +190,16 @@ internal class DiagStore(
     }
 
     private fun Diag.Entry.serialise(): String = "$at${Diag.SEP}$level${Diag.SEP}$tag${Diag.SEP}$message"
+
+    private fun Diag.Entry.serialiseLine(): String =
+        StringBuilder(tag.length + message.length + 24)
+            .append(at)
+            .append(Diag.SEP)
+            .append(level)
+            .append(Diag.SEP)
+            .append(tag)
+            .append(Diag.SEP)
+            .append(message)
+            .append('\n')
+            .toString()
 }

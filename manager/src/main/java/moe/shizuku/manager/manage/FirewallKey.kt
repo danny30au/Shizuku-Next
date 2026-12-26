@@ -21,17 +21,39 @@ object FirewallKey {
     fun userIdOf(key: String): Int {
         val separator = key.indexOf(':')
         if (separator <= 0) return UserHandleCompat.myUserId()
-        return key.substring(0, separator).toIntOrNull() ?: UserHandleCompat.myUserId()
+        return parseUserIdPrefix(key, separator) ?: UserHandleCompat.myUserId()
     }
 
     fun packageOf(key: String): String {
         val separator = key.indexOf(':')
         if (separator <= 0) return key
-        return if (key.substring(0, separator).toIntOrNull() == null) {
+        return if (parseUserIdPrefix(key, separator) == null) {
             key
         } else {
             key.substring(separator + 1)
         }
+    }
+
+    private fun parseUserIdPrefix(key: String, end: Int): Int? {
+        var i = 0
+        val negative = key[0] == '-'
+        if (negative) {
+            i = 1
+            if (i >= end) return null
+        } else if (key[0] == '+') {
+            i = 1
+            if (i >= end) return null
+        }
+        var acc = 0L
+        while (i < end) {
+            val d = key[i] - '0'
+            if (d !in 0..9) return null
+            acc = acc * 10 + d
+            if (acc > Int.MAX_VALUE.toLong() + 1L) return null
+            i++
+        }
+        val value = if (negative) -acc else acc
+        return if (value in Int.MIN_VALUE..Int.MAX_VALUE) value.toInt() else null
     }
 }
 

@@ -54,7 +54,9 @@ public final class UsersCompat {
     private static volatile boolean sUserManagerFailed;
     private static volatile Method sIsUserUnlockedMethod;
     private static volatile boolean sIsUserUnlockedResolved;
-    private static final ConcurrentHashMap<String, List<CachedMethod>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+    private static volatile boolean sGetUserInfoFallback;
+    private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, List<CachedMethod>>> OVERLOAD_CACHE =
+            new ConcurrentHashMap<>();
 
     private static final class CachedMethod {
         final Method method;
@@ -136,9 +138,17 @@ public final class UsersCompat {
      * hidden-compat signature of `UserManagerApis.getUserInfo`.
      */
     public static UserInfo getUserInfoNoThrow(int userId) {
+        if (!sGetUserInfoFallback) {
+            try {
+                return UserManagerApis.getUserInfo(userId);
+            } catch (NoSuchMethodError e) {
+                sGetUserInfoFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "could not read user info for user " + userId, tr);
+                return null;
+            }
+        }
         try {
-            return UserManagerApis.getUserInfo(userId);
-        } catch (NoSuchMethodError e) {
             Object um = userManager();
             if (um != null) {
                 BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
@@ -219,8 +229,9 @@ public final class UsersCompat {
     /** Every overload of [name], whatever its parameters: the shapes are tried, not guessed. */
     private static List<CachedMethod> overloads(Object target, String name) {
         Class<?> cls = target.getClass();
-        String key = cls.getName() + "#" + name;
-        return OVERLOAD_CACHE.computeIfAbsent(key, k -> {
+        ConcurrentHashMap<String, List<CachedMethod>> byMethod = OVERLOAD_CACHE.computeIfAbsent(
+                cls, k -> new ConcurrentHashMap<>());
+        return byMethod.computeIfAbsent(name, k -> {
             List<CachedMethod> found = new ArrayList<>();
             // Binder proxies ($Stub$Proxy) are private nested classes; invoking methods declared
             // on them directly fails with IllegalAccessException unless resolved on the public

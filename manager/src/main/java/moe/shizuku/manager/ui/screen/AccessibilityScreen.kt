@@ -152,7 +152,17 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
         // On first, then by name, like the other lists: what somebody opens this screen for is
         // what is already switched on.
-        searched.sortedWith(compareBy({ it.id !in enabled }, { it.label.lowercase() }))
+        val (active, inactive) = searched.partition { it.id in enabled }
+        if (active.isEmpty()) {
+            inactive.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+        } else if (inactive.isEmpty()) {
+            active.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+        } else {
+            ArrayList(active.size + inactive.size).apply {
+                addAll(active.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }))
+                addAll(inactive.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }))
+            }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

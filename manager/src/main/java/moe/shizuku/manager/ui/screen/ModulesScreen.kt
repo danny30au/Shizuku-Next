@@ -993,26 +993,28 @@ private fun ModuleCard(
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             bitmap?.let { image ->
+                val surfaceColor = MaterialTheme.colorScheme.surface
+                val scrimBrush = remember(surfaceColor) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            surfaceColor.copy(alpha = 0f),
+                            surfaceColor.copy(alpha = 0.85f)
+                        )
+                    )
+                }
                 Image(
                     bitmap = image,
                     contentDescription = null,
                     modifier = Modifier
                         .matchParentSize()
-                        .background(MaterialTheme.colorScheme.surface),
+                        .background(surfaceColor),
                     contentScale = ContentScale.Crop,
                     alpha = 0.18f
                 )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                                )
-                            )
-                        )
+                        .background(scrimBrush)
                 )
             }
 
@@ -1320,11 +1322,11 @@ private data class ModuleSort(
     val webUiFirst: Boolean = false,
 ) {
     fun order(disabledIds: Set<String> = emptySet()): Comparator<AdbModule> {
-        val byDirection = when {
-            zToA -> compareByDescending<AdbModule> { it.name.lowercase() }
+        val byDirection: Comparator<AdbModule> = when {
+            zToA -> Comparator { a, b -> b.name.compareTo(a.name, ignoreCase = true) }
             sizeLowToHigh -> compareBy { it.sizeBytes }
             sizeHighToLow -> compareByDescending { it.sizeBytes }
-            else -> compareBy { it.name.lowercase() }
+            else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
 
         return compareByDescending<AdbModule> { enabledFirst && it.id !in disabledIds }

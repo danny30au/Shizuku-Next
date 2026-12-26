@@ -22,7 +22,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class BinderCompat {
 
     private static final String TAG = "ShizukuBinderCompat";
-    private static final ConcurrentHashMap<String, List<CachedMethod>> OVERLOAD_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, List<CachedMethod>>> OVERLOAD_CACHE =
+            new ConcurrentHashMap<>();
 
     private static final class CachedMethod {
         final Method method;
@@ -84,8 +85,15 @@ public final class BinderCompat {
             return Collections.emptyList();
         }
         Class<?> cls = target.getClass();
-        String key = cls.getName() + "#" + methodName;
-        List<CachedMethod> cached = OVERLOAD_CACHE.get(key);
+        ConcurrentHashMap<String, List<CachedMethod>> byMethod = OVERLOAD_CACHE.get(cls);
+        if (byMethod == null) {
+            byMethod = new ConcurrentHashMap<>();
+            ConcurrentHashMap<String, List<CachedMethod>> existingMap = OVERLOAD_CACHE.putIfAbsent(cls, byMethod);
+            if (existingMap != null) {
+                byMethod = existingMap;
+            }
+        }
+        List<CachedMethod> cached = byMethod.get(methodName);
         if (cached != null) {
             return cached;
         }
@@ -115,7 +123,7 @@ public final class BinderCompat {
             }
         }
         List<CachedMethod> immutable = Collections.unmodifiableList(found);
-        List<CachedMethod> existing = OVERLOAD_CACHE.putIfAbsent(key, immutable);
+        List<CachedMethod> existing = byMethod.putIfAbsent(methodName, immutable);
         return existing != null ? existing : immutable;
     }
 

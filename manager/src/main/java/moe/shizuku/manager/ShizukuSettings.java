@@ -457,10 +457,17 @@ public class ShizukuSettings {
      */
     public static void updateBootReceiver(Context context) {
         boolean needed = getStartOnBoot(context) || getAdbWithoutDeveloperOptions();
+        int desiredState = needed
+            ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
+        PackageManager pm = context.getPackageManager();
         ComponentName bootCompleteReceiver = new ComponentName(context.getPackageName(), BootCompleteReceiver.class.getName());
-        context.getPackageManager().setComponentEnabledSetting(
+        if (pm.getComponentEnabledSetting(bootCompleteReceiver) == desiredState) {
+            return;
+        }
+        pm.setComponentEnabledSetting(
             bootCompleteReceiver,
-            needed ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            desiredState,
             PackageManager.DONT_KILL_APP
         );
     }

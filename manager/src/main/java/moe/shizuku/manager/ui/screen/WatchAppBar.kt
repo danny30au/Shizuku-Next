@@ -16,12 +16,9 @@ import moe.shizuku.manager.ui.theme.LocalWatch
  * surface still reaches the screen edges and only what it draws moves into the circle. The
  * inset is only on the app bar; the page below it keeps its width.
  */
+private val WatchAppBarInsets = WindowInsets(56.dp, 24.dp, 56.dp, 0.dp)
+private val EmptyAppBarInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp)
+
 @Composable
 fun watchTopAppBarInsets(): WindowInsets =
-    if (LocalWatch.current) {
-        // 56dp at the sides clears the curve at the height the row of icons sits at, and 24dp
-        // at the top moves that row down to where the circle is wide enough for both ends.
-        WindowInsets(56.dp, 24.dp, 56.dp, 0.dp)
-    } else {
-        WindowInsets(0.dp, 0.dp, 0.dp, 0.dp)
-    }
+    if (LocalWatch.current) WatchAppBarInsets else EmptyAppBarInsets

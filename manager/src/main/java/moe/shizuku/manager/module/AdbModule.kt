@@ -114,5 +114,5 @@ fun installedModules(root: File): List<AdbModule> =
                 .getOrNull()
                 ?.let { prop -> AdbModule(prop, directory) }
         }
-        ?.sortedBy { it.name.lowercase() }
+        ?.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
         ?: emptyList()

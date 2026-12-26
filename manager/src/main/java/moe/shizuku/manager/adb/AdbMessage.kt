@@ -48,19 +48,18 @@ class AdbMessage(
     }
 
     fun toByteArray(): ByteArray {
-        val length = HEADER_LENGTH + (data?.size ?: 0)
-        return ByteBuffer.allocate(length).apply {
-            order(ByteOrder.LITTLE_ENDIAN)
-            putInt(command)
-            putInt(arg0)
-            putInt(arg1)
-            putInt(data_length)
-            putInt(data_crc32)
-            putInt(magic)
-            if (data != null) {
-                put(data)
-            }
-        }.array()
+        val dataSize = data?.size ?: 0
+        val out = ByteArray(HEADER_LENGTH + dataSize)
+        writeIntLE(out, 0, command)
+        writeIntLE(out, 4, arg0)
+        writeIntLE(out, 8, arg1)
+        writeIntLE(out, 12, data_length)
+        writeIntLE(out, 16, data_crc32)
+        writeIntLE(out, 20, magic)
+        if (data != null && dataSize > 0) {
+            System.arraycopy(data, 0, out, HEADER_LENGTH, dataSize)
+        }
+        return out
     }
 
     override fun equals(other: Any?): Boolean {
@@ -118,14 +117,18 @@ class AdbMessage(
         const val HEADER_LENGTH = 24
 
 
+        private fun writeIntLE(dst: ByteArray, offset: Int, value: Int) {
+            dst[offset] = value.toByte()
+            dst[offset + 1] = (value ushr 8).toByte()
+            dst[offset + 2] = (value ushr 16).toByte()
+            dst[offset + 3] = (value ushr 24).toByte()
+        }
+
         private fun crc32(data: ByteArray?): Int {
             if (data == null) return 0
             var res = 0
             for (b in data) {
-                if (b >= 0)
-                    res += b
-                else
-                    res += b + 256
+                res += b.toInt() and 0xFF
             }
             return res
         }

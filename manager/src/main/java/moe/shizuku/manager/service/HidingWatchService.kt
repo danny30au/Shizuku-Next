@@ -180,6 +180,18 @@ class HidingWatchService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
+    private val openIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+    private val restoreIntent by lazy { broadcast(Hiding.ACTION_RESTORE_HIDING, 0) }
+    private val resumeIntent by lazy { broadcast(Hiding.ACTION_RESUME_HIDING, 1) }
     @Volatile
     private var watching: Job? = null
     @Volatile
@@ -291,7 +303,10 @@ class HidingWatchService : Service() {
         var paused = false
 
         while (scope.isActive) {
-            if (!isArmed()) {
+            val hidingWork = Hiding.hasWorkToDo()
+            val forceDarkWork = ForceDark.hasWorkToDo()
+            val rotationForceWork = RotationOverride.hasForceWork()
+            if (!hidingWork && !forceDarkWork && !rotationForceWork) {
                 holding.set(null)
                 Hiding.restoreAll()
                 ForceDark.restore()
@@ -340,7 +355,7 @@ class HidingWatchService : Service() {
             val foregroundUser = Hiding.foregroundUser()
 
             runCatching {
-                if (RotationOverride.hasForceWork()) {
+                if (rotationForceWork) {
                     RotationOverride.applyFor(foreground, foregroundUser)
                 } else {
                     RotationOverride.restore()
@@ -348,7 +363,7 @@ class HidingWatchService : Service() {
             }.onFailure { Diag.warn(TAG, "the rotation pass failed", it) }
 
             runCatching {
-                if (ForceDark.hasWorkToDo()) ForceDark.applyFor(foreground, foregroundUser)
+                if (forceDarkWork) ForceDark.applyFor(foreground, foregroundUser)
                 else ForceDark.restore()
             }.onFailure { Diag.warn(TAG, "the force dark pass failed", it) }
 
@@ -358,7 +373,14 @@ class HidingWatchService : Service() {
                 if (!paused) {
                     holding.set(null)
                     Hiding.restoreAll()
-                    notify(notification(hidingFor = null, paused = true))
+                    notify(
+                        notification(
+                            hidingFor = null,
+                            paused = true,
+                            rotationWaiting = rotationForceWork,
+                            darkWaiting = forceDarkWork
+                        )
+                    )
                     paused = true
                 }
                 awaitNextPass(
@@ -367,7 +389,7 @@ class HidingWatchService : Service() {
                         paused = true,
                         holdingSomething = ForceDark.isApplied() || RotationOverride.applied() != null,
                         waitingToRestore = Hiding.waitingToRestore(),
-                        hasOtherForegroundRules = ForceDark.hasWorkToDo() || RotationOverride.hasForceWork()
+                        hasOtherForegroundRules = forceDarkWork || rotationForceWork
                     )
                 )
                 continue
@@ -425,7 +447,15 @@ class HidingWatchService : Service() {
             }
 
             val forcingDark = ForceDark.isApplied()
-            notify(notification(hidingFor, paused = false, forcingDark = forcingDark))
+            notify(
+                notification(
+                    hidingFor,
+                    paused = false,
+                    forcingDark = forcingDark,
+                    rotationWaiting = rotationForceWork,
+                    darkWaiting = forceDarkWork
+                )
+            )
             logState(hidingFor, foregroundKey, foregroundUser)
             askForTheServerBack(hidingFor)
             awaitNextPass(
@@ -434,14 +464,14 @@ class HidingWatchService : Service() {
                     paused = false,
                     holdingSomething = hidingFor != null || forcingDark || RotationOverride.applied() != null,
                     waitingToRestore = Hiding.waitingToRestore(),
-                    hasOtherForegroundRules = ForceDark.hasWorkToDo() || RotationOverride.hasForceWork()
+                    hasOtherForegroundRules = forceDarkWork || rotationForceWork
                 )
             )
         }
     }
 
     private fun isInteractive(): Boolean =
-        getSystemService(PowerManager::class.java)?.isInteractive != false
+        powerManager?.isInteractive != false
 
     private suspend fun awaitNextPass(waitMs: Long) {
         if (waitMs == BackgroundPollPolicy.WAIT_INDEFINITE) {
@@ -525,7 +555,7 @@ class HidingWatchService : Service() {
         val change = state.changeFrom(foregroundChannel)
         if (change == Change.UPDATE && state == lastShown) return
 
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = notificationManager
         val channel = state.channel
         val notification = buildNotification(state)
 
@@ -565,7 +595,7 @@ class HidingWatchService : Service() {
     }
 
     private fun createChannels() {
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = notificationManager
         manager.createChannelCompat(
             HidingChannel.HIDING.id,
             getString(R.string.hiding_notification_channel),
@@ -584,7 +614,9 @@ class HidingWatchService : Service() {
         hidingFor: String?,
         paused: Boolean,
         unavailable: Boolean = false,
-        forcingDark: Boolean = false
+        forcingDark: Boolean = false,
+        rotationWaiting: Boolean = RotationOverride.hasForceWork(),
+        darkWaiting: Boolean = ForceDark.hasWorkToDo()
     ) = HidingNotification(
         sdk = Build.VERSION.SDK_INT,
         hidingFor = hidingFor,
@@ -592,22 +624,15 @@ class HidingWatchService : Service() {
         unavailable = unavailable,
         hiding = Hiding.isActive(),
         rotatingFor = RotationOverride.applied()?.packageName,
-        rotationWaiting = RotationOverride.hasForceWork(),
+        rotationWaiting = rotationWaiting,
         forcingDark = forcingDark,
-        darkWaiting = ForceDark.hasWorkToDo()
+        darkWaiting = darkWaiting
     )
 
     private fun buildNotification(state: HidingNotification): Notification {
-        val open = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         val builder = NotificationCompat.Builder(this, state.channel.id)
             .setSmallIcon(R.drawable.ic_system_icon)
-            .setContentIntent(open)
+            .setContentIntent(openIntent)
             .setOngoing(true)
 
         if (state.unavailable) {
@@ -620,7 +645,7 @@ class HidingWatchService : Service() {
                 .addAction(
                     0,
                     getString(R.string.hiding_start_again),
-                    broadcast(Hiding.ACTION_RESUME_HIDING, 1)
+                    resumeIntent
                 )
             return builder.build()
         }
@@ -632,7 +657,7 @@ class HidingWatchService : Service() {
                 .addAction(
                     0,
                     getString(R.string.hiding_resume),
-                    broadcast(Hiding.ACTION_RESUME_HIDING, 1)
+                    resumeIntent
                 )
             return builder.build()
         }
@@ -673,7 +698,7 @@ class HidingWatchService : Service() {
             .addAction(
                 0,
                 getString(R.string.hiding_restore),
-                broadcast(Hiding.ACTION_RESTORE_HIDING, 0)
+                restoreIntent
             )
 
         return builder.build()

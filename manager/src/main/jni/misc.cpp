@@ -77,7 +77,6 @@ int is_shizuku_server(int pid, const char *target_name) {
                 if (buf[i] == '\0') buf[i] = ' ';
             }
             if (strstr(buf, "rikka.shizuku.server.ShizukuService") != nullptr ||
-                strstr(buf, "--nice-name=shizuku_server") != nullptr ||
                 strstr(buf, "shizuku_server") != nullptr ||
                 (target_name && strstr(buf, target_name) != nullptr)) {
                 return 1;
@@ -195,8 +194,6 @@ uintptr_t memsearch(const uintptr_t start, const uintptr_t end, const void *valu
 int switch_mnt_ns(int pid) {
     char mnt[32];
     snprintf(mnt, sizeof(mnt), "/proc/%d/ns/mnt", pid);
-    if (access(mnt, R_OK) == -1) return -1;
-
     int fd = open(mnt, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
 

@@ -66,6 +66,10 @@ class AdbPairingService : Service() {
         }
     }
 
+    private val notificationManager by unsafeLazy {
+        getSystemService(NotificationManager::class.java)
+    }
+
     private var adbMdns: AdbMdns? = null
     private var pairJob: Job? = null
 
@@ -77,7 +81,7 @@ class AdbPairingService : Service() {
         // we need to put the host and port into Intent
         val notification = createInputNotification(host, port)
 
-        getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+        notificationManager?.notify(NOTIFICATION_ID, notification)
     }
 
     private var started = false
@@ -85,7 +89,7 @@ class AdbPairingService : Service() {
     override fun onCreate() {
         super.onCreate()
 
-        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+        notificationManager?.createNotificationChannel(
             NotificationChannel(
                 NOTIFICATION_CHANNEL,
                 getString(R.string.notification_channel_adb_pairing),
@@ -140,7 +144,7 @@ class AdbPairingService : Service() {
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                     && e is ForegroundServiceStartNotAllowedException) {
-                    getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
+                    notificationManager?.notify(NOTIFICATION_ID, notification)
                 }
             }
         }
@@ -268,7 +272,7 @@ class AdbPairingService : Service() {
             }
         }
 
-        getSystemService(NotificationManager::class.java)?.notify(
+        notificationManager?.notify(
             NOTIFICATION_ID,
             Notification.Builder(this, NOTIFICATION_CHANNEL)
                 .setColor(getColor(R.color.notification))

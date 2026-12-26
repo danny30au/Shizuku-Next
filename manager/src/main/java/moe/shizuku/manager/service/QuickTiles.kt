@@ -53,7 +53,7 @@ object QuickTiles {
                     enabled = isEnabled(pm, component)
                 )
             }
-            .sortedBy { it.label.lowercase() }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
     /**

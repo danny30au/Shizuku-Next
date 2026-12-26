@@ -128,14 +128,21 @@ object PrivateDns {
     internal fun isReservedId(id: String): Boolean = id in PREDEFINED
 
     /** The list order both the app and the picker show: built-ins first, then by name. */
-    fun sortedProfiles(profiles: List<Profile>): List<Profile> = profiles.sortedWith(
-        compareBy(
-            { !it.isPredefined },
-            { it.name.trim().lowercase(Locale.ROOT) },
-            { it.hostname.lowercase(Locale.ROOT) },
-            { it.id }
-        )
-    )
+    fun sortedProfiles(profiles: List<Profile>): List<Profile> {
+        if (profiles.size <= 1) return profiles.toList()
+        class SortItem(val profile: Profile, val nameKey: String, val hostKey: String)
+        return profiles.map {
+            SortItem(it, it.name.trim().lowercase(Locale.ROOT), it.hostname.lowercase(Locale.ROOT))
+        }.sortedWith { a, b ->
+            var c = (!a.profile.isPredefined).compareTo(!b.profile.isPredefined)
+            if (c != 0) return@sortedWith c
+            c = a.nameKey.compareTo(b.nameKey)
+            if (c != 0) return@sortedWith c
+            c = a.hostKey.compareTo(b.hostKey)
+            if (c != 0) return@sortedWith c
+            a.profile.id.compareTo(b.profile.id)
+        }.map { it.profile }
+    }
 
     /**
      * Changes the phone's Private DNS mode, or sets a custom hostname.
@@ -389,14 +396,22 @@ object PrivateDns {
     }
 
     private fun isValidHostnameShape(value: String): Boolean {
-        if (value.length !in 1..MAX_HOSTNAME_LENGTH) return false
-        if (value.startsWith('.') || value.endsWith('.')) return false
-        return value.split('.').all { label ->
-            label.length in 1..MAX_LABEL_LENGTH &&
-                isAsciiAlnum(label.first()) &&
-                isAsciiAlnum(label.last()) &&
-                label.all { isAsciiAlnum(it) || it == '-' }
+        val len = value.length
+        if (len !in 1..MAX_HOSTNAME_LENGTH) return false
+        if (value[0] == '.' || value[len - 1] == '.') return false
+        var start = 0
+        while (start < len) {
+            val dot = value.indexOf('.', start).let { if (it < 0) len else it }
+            val labelLen = dot - start
+            if (labelLen !in 1..MAX_LABEL_LENGTH) return false
+            if (!isAsciiAlnum(value[start]) || !isAsciiAlnum(value[dot - 1])) return false
+            for (i in start + 1 until dot - 1) {
+                val c = value[i]
+                if (!isAsciiAlnum(c) && c != '-') return false
+            }
+            start = dot + 1
         }
+        return true
     }
 
     private fun isAsciiAlnum(char: Char): Boolean =
@@ -404,10 +419,20 @@ object PrivateDns {
 
     private fun isIpLiteral(value: String): Boolean {
         if (value.contains(':')) return true
-        val labels = value.split('.')
-        return labels.isNotEmpty() && labels.all { label ->
-            label.isNotEmpty() && label.all { it.isDigit() }
+        if (value.isEmpty()) return false
+        var hasDigitInLabel = false
+        for (i in 0 until value.length) {
+            val c = value[i]
+            if (c == '.') {
+                if (!hasDigitInLabel) return false
+                hasDigitInLabel = false
+            } else if (c.isDigit()) {
+                hasDigitInLabel = true
+            } else {
+                return false
+            }
         }
+        return hasDigitInLabel
     }
 
     private fun matches(current: State?, wanted: State): Boolean {

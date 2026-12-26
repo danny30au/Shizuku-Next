@@ -94,18 +94,26 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
         // the app is not sorting several hundred records it just paid a binder call for.
         val sorted = entries
             .map { entry -> entry to entry.isDirectory }
-            .sortedWith(
-                compareByDescending<Pair<File, Boolean>> { it.second }
-                    .thenBy { it.first.name.lowercase() }
-            )
+            .sortedWith { a, b ->
+                val dirCmp = b.second.compareTo(a.second)
+                if (dirCmp != 0) dirCmp
+                else String.CASE_INSENSITIVE_ORDER.compare(a.first.name, b.first.name)
+            }
 
-        return sorted.joinToString("\n") { (entry, isDir) ->
+        val sb = StringBuilder(sorted.size * 48)
+        for (i in sorted.indices) {
+            if (i > 0) sb.append('\n')
+            val (entry, isDir) = sorted[i]
             val size = if (isDir) 0L else runCatching { entry.length() }.getOrDefault(0L)
-            escape(entry.name) + '\t' +
-                (if (isDir) 'd' else 'f') + '\t' +
-                size + '\t' +
-                entry.lastModified()
+            sb.append(escape(entry.name))
+                .append('\t')
+                .append(if (isDir) 'd' else 'f')
+                .append('\t')
+                .append(size)
+                .append('\t')
+                .append(entry.lastModified())
         }
+        return sb.toString()
     }
 
     override fun exists(path: String): Boolean = File(path).exists()
@@ -168,10 +176,27 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
          * Backslash first, or the escapes added for tab, carriage return and newline would be
          * escaped again.
          */
-        fun escape(name: String): String = name
-            .replace("\\", "\\\\")
-            .replace("\t", "\\t")
-            .replace("\r", "\\r")
-            .replace("\n", "\\n")
+        fun escape(name: String): String {
+            var needsEscape = false
+            for (i in 0 until name.length) {
+                val c = name[i]
+                if (c == '\\' || c == '\t' || c == '\r' || c == '\n') {
+                    needsEscape = true
+                    break
+                }
+            }
+            if (!needsEscape) return name
+            val out = StringBuilder(name.length + 4)
+            for (i in 0 until name.length) {
+                when (val c = name[i]) {
+                    '\\' -> out.append("\\\\")
+                    '\t' -> out.append("\\t")
+                    '\r' -> out.append("\\r")
+                    '\n' -> out.append("\\n")
+                    else -> out.append(c)
+                }
+            }
+            return out.toString()
+        }
     }
 }

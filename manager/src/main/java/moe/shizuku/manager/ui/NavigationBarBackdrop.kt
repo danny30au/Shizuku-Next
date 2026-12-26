@@ -59,6 +59,18 @@ internal class NavigationBarBackdrop(
         null
     }
 
+    private var fallbackBlurRadius = Float.NaN
+    private var fallbackBlur: BlurEffect? = null
+
+    private fun blurEffect(radius: Float): BlurEffect {
+        val cached = fallbackBlur
+        if (cached != null && radius == fallbackBlurRadius) return cached
+        return BlurEffect(radius, radius, TileMode.Clamp).also {
+            fallbackBlurRadius = radius
+            fallbackBlur = it
+        }
+    }
+
     fun source(): Modifier = Modifier
         .onGloballyPositioned { pagerOrigin = it.positionInRoot() }
         .drawWithContent {
@@ -89,7 +101,7 @@ internal class NavigationBarBackdrop(
                     refraction?.effect(bufferSize, size.height / 2f, radius)
                 } else {
                     null
-                } ?: BlurEffect(radius, radius, TileMode.Clamp)
+                } ?: blurEffect(radius)
                 sample.record(
                     density = this,
                     layoutDirection = layoutDirection,
@@ -134,14 +146,30 @@ private class GlassRefraction {
         """.trimIndent()
     )
 
-    fun effect(buffer: IntSize, radius: Float, blur: Float): RenderEffect? = runCatching {
-        // The rounded edge bends the backdrop while the center stays readable.
-        shader.setFloatUniform("extent", buffer.width.toFloat(), buffer.height.toFloat())
-        shader.setFloatUniform("radius", radius)
-        shader.setFloatUniform("edgeWidth", blur)
-        shader.setFloatUniform("displacement", blur * 0.65f)
-        val frosted = AndroidRenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
-        val curved = AndroidRenderEffect.createRuntimeShaderEffect(shader, "backdrop")
-        AndroidRenderEffect.createChainEffect(curved, frosted).asComposeRenderEffect()
-    }.getOrNull()
+    private var lastBuffer = IntSize.Zero
+    private var lastRadius = Float.NaN
+    private var lastBlur = Float.NaN
+    private var lastEffect: RenderEffect? = null
+
+    fun effect(buffer: IntSize, radius: Float, blur: Float): RenderEffect? {
+        val cached = lastEffect
+        if (cached != null && buffer == lastBuffer && radius == lastRadius && blur == lastBlur) {
+            return cached
+        }
+        return runCatching {
+            // The rounded edge bends the backdrop while the center stays readable.
+            shader.setFloatUniform("extent", buffer.width.toFloat(), buffer.height.toFloat())
+            shader.setFloatUniform("radius", radius)
+            shader.setFloatUniform("edgeWidth", blur)
+            shader.setFloatUniform("displacement", blur * 0.65f)
+            val frosted = AndroidRenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
+            val curved = AndroidRenderEffect.createRuntimeShaderEffect(shader, "backdrop")
+            AndroidRenderEffect.createChainEffect(curved, frosted).asComposeRenderEffect()
+        }.getOrNull()?.also {
+            lastBuffer = buffer
+            lastRadius = radius
+            lastBlur = blur
+            lastEffect = it
+        }
+    }
 }

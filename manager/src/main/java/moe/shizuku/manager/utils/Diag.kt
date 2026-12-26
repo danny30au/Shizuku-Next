@@ -76,7 +76,7 @@ object Diag {
             "$message | ${throwable.javaClass.simpleName}: ${throwable.message}"
         }
         // One line each, because the file is one line each.
-        val clean = said.replace(SEP, ' ').replace('\n', ' ').replace('\r', ' ').trim()
+        val clean = sanitizeMessage(said)
 
         Log.println(
             when (level) {
@@ -90,7 +90,7 @@ object Diag {
             // The stack goes to logcat and not into the stored line, which is one line by
             // definition: whoever is reading the file on a phone wants the class and the message,
             // and whoever is watching logcat wants the frames.
-            clean + (throwable?.let { "\n" + Log.getStackTraceString(it) } ?: "")
+            if (throwable == null) clean else "$clean\n${Log.getStackTraceString(throwable)}"
         )
 
         store.append(at, level, tag, clean)
@@ -105,7 +105,25 @@ object Diag {
      * makes what has been pulled a question the cursor can answer.
      */
     fun store(at: Long, level: Char, tag: String, message: String) =
-        store.append(at, level, tag, message.replace(SEP, ' ').replace('\n', ' ').replace('\r', ' ').trim())
+        store.append(at, level, tag, sanitizeMessage(message))
+
+    private fun sanitizeMessage(raw: String): String {
+        var dirty = false
+        for (i in 0 until raw.length) {
+            val c = raw[i]
+            if (c == SEP || c == '\n' || c == '\r') {
+                dirty = true
+                break
+            }
+        }
+        if (!dirty) return raw.trim()
+        val sb = StringBuilder(raw.length)
+        for (i in 0 until raw.length) {
+            val c = raw[i]
+            sb.append(if (c == SEP || c == '\n' || c == '\r') ' ' else c)
+        }
+        return sb.toString().trim()
+    }
 
     fun info(tag: String, message: String, throwable: Throwable? = null) =
         log('I', tag, message, throwable)

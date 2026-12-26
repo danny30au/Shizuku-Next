@@ -283,34 +283,25 @@ fun AppsScreen(
 
     // What kind of app it is, which needs no server: the flags and the record are on the app
     // already, so these are worked out from the list the package manager just handed over.
-    val (systemPackages, userPackages) = remember(all) {
+    val (systemPackages, userPackages, disabledPackages, personalCount) = remember(all) {
         val system = HashSet<String>()
         val user = HashSet<String>()
+        val disabled = HashSet<String>()
+        var personal = 0
         for (pi in all) {
+            if (pi.isPersonalProfile()) personal++
             val ai = pi.applicationInfo ?: continue
             if ((ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0) {
                 system.add(pi.packageName)
             } else {
                 user.add(pi.packageName)
             }
-        }
-        system to user
-    }
-    // Keyed per user as well as per package: a work copy disabled on its own is not the same
-    // fact about the personal copy.
-    val disabledPackages = remember(all) {
-        val result = HashSet<String>()
-        for (it in all) {
-            val ai = it.applicationInfo ?: continue
             if (!ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0) {
-                result.add(it.firewallKey())
+                disabled.add(pi.firewallKey())
             }
         }
-        result
+        AppsIndex(system, user, disabled, personal)
     }
-    // A work profile is another Android user, so the uid says which side of the profile
-    // filter a row belongs to.
-    val personalCount = remember(all) { all.count { it.isPersonalProfile() } }
     val hasWork = personalCount < all.size
 
     val shown = remember(
@@ -911,14 +902,7 @@ fun AppsScreen(
                                 }
                             ),
                             leadingContent = { AppIcon(pi) },
-                            headlineContent = {
-                                Text(
-                                    runCatching { pi.applicationInfo?.loadLabel(pm)?.toString() }
-                                        .getOrNull()
-                                        ?.takeIf { it.isNotEmpty() }
-                                        ?: pi.packageName
-                                )
-                            },
+                            headlineContent = { Text(appLabel(pm, pi)) },
                             // The name has the whole first line now, so a long one no longer wraps to
                             // make room for the chip and the switch: they moved to the line under it,
                             // with the package name giving way instead.
@@ -1124,7 +1108,7 @@ fun AppsScreen(
 
     pendingStopProcess?.let { process ->
         val label = all.firstOrNull { it.applicationInfo?.uid == process.uid }
-            ?.let { runCatching { it.applicationInfo?.loadLabel(pm)?.toString() }.getOrNull() }
+            ?.let { appLabel(pm, it).takeIf(String::isNotBlank) }
             ?: process.packageName.ifBlank { "uid ${process.uid}" }
         AppAlertDialog(
             onDismissRequest = { pendingStopProcess = null },
@@ -1143,3 +1127,10 @@ fun AppsScreen(
         )
     }
 }
+
+private data class AppsIndex(
+    val system: Set<String>,
+    val user: Set<String>,
+    val disabled: Set<String>,
+    val personalCount: Int
+)

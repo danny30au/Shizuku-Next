@@ -113,10 +113,12 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
     // ShizukuTheme is wrapped around the setup screen and again around the main app. Scaling the
     // second one too would make the watch UI 0.56x instead of 0.75x, so LocalWatch doubles as the
     // marker that this tree has already been scaled.
-    val density = if (densityScale == 1f) {
-        inheritedDensity
-    } else {
-        Density(inheritedDensity.density * densityScale, inheritedDensity.fontScale)
+    val density = remember(inheritedDensity, densityScale) {
+        if (densityScale == 1f) {
+            inheritedDensity
+        } else {
+            Density(inheritedDensity.density * densityScale, inheritedDensity.fontScale)
+        }
     }
     val prefs = ShizukuSettings.getPreferences()
 
@@ -160,7 +162,9 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
     // override - exactly the parts a ColorBlendr theme sets. Reading the roles themselves is
     // what makes the app match the colours the user picked rather than merely resemble them.
     val baseScheme = if (useSystemColor) {
-        if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        remember(darkTheme, configuration, ThemeState.version) {
+            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        }
     } else {
         // The brand seed, for when the system palette is not wanted: a fixed seed avoids a
         // washed-out grey palette on a desaturated wallpaper.
@@ -180,21 +184,23 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
     // roles that the cards and the navigation bar actually use kept the standard
     // dark greys a black page with grey cards. Spread the black across every
     // surface role; row dividers keep the list readable without the card shape.
-    val colorScheme = when {
-        amoledBackgroundOnly -> baseScheme.copy(background = Color.Black)
-        amoled -> baseScheme.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceDim = Color.Black,
-            surfaceBright = Color.Black,
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color.Black,
-            surfaceContainer = Color.Black,
-            surfaceContainerHigh = Color.Black,
-            surfaceContainerHighest = Color.Black,
-        )
-        else -> baseScheme
-    }.let { if (highContrast) it.withHighContrast(darkTheme) else it }
+    val colorScheme = remember(baseScheme, amoledBackgroundOnly, amoled, highContrast, darkTheme) {
+        when {
+            amoledBackgroundOnly -> baseScheme.copy(background = Color.Black)
+            amoled -> baseScheme.copy(
+                background = Color.Black,
+                surface = Color.Black,
+                surfaceDim = Color.Black,
+                surfaceBright = Color.Black,
+                surfaceContainerLowest = Color.Black,
+                surfaceContainerLow = Color.Black,
+                surfaceContainer = Color.Black,
+                surfaceContainerHigh = Color.Black,
+                surfaceContainerHighest = Color.Black,
+            )
+            else -> baseScheme
+        }.let { if (highContrast) it.withHighContrast(darkTheme) else it }
+    }
 
     // Match the status/navigation bar icons to the app's theme, not the system's;
     // otherwise a white in-app theme gets light icons on a white bar (invisible).

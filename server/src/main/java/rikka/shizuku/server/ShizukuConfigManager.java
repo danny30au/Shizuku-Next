@@ -304,13 +304,14 @@ public class ShizukuConfigManager extends ConfigManager {
                 }
 
                 final int rawSize = entry.packages.size();
-                Set<String> s = new LinkedHashSet<>(entry.packages);
-                entry.packages.clear();
-                entry.packages.addAll(s);
-                final int shrunkSize = entry.packages.size();
-                if (shrunkSize < rawSize) {
-                    LOGGER.w("entry.packages has duplicate! Shrunk. (%d -> %d)", rawSize, shrunkSize);
-                    changed = true;
+                if (rawSize > 1) {
+                    Set<String> s = new LinkedHashSet<>(entry.packages);
+                    if (s.size() < rawSize) {
+                        LOGGER.w("entry.packages has duplicate! Shrunk. (%d -> %d)", rawSize, s.size());
+                        entry.packages.clear();
+                        entry.packages.addAll(s);
+                        changed = true;
+                    }
                 }
 
                 if (packagesChanged) {

@@ -98,7 +98,7 @@ enum class CatalogKind {
 /** Their order options, in their order, each with the comparison it means. */
 private enum class CatalogSort(val label: Int, val order: Comparator<ModuleRepo>) {
     STARS(R.string.catalog_sort_stars, compareByDescending { it.stars }),
-    NAME(R.string.catalog_sort_name, compareBy { it.name.lowercase() }),
+    NAME(R.string.catalog_sort_name, compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }),
     RELEASED(R.string.catalog_sort_released, latestFirst { it.releasedAt }),
     ADDED(R.string.catalog_sort_added, latestFirst { it.addedAt }),
 }
@@ -249,10 +249,7 @@ fun CatalogScreen(
     // Every category the list carries, which is what the site's own category menu offers. The
     // few languages this screen used to filter by were this app's invention, not the site's.
     val categories = remember(all) {
-        all.map { it.category }
-            .filter { it.isNotBlank() }
-            .distinct()
-            .sorted()
+        all.mapNotNullTo(HashSet()) { it.category.takeIf(String::isNotBlank) }.sorted()
     }
 
     val matches = remember(all, query, category) {
@@ -271,10 +268,18 @@ fun CatalogScreen(
         }
     }
     val shown = remember(matches, sort, updatedWithin, releaseChecks, refreshRequest, filterVersion) {
-        val now = System.currentTimeMillis()
-        matches.map { repo ->
-            repo.copy(release = ModuleCatalog.effectiveAppRelease(repo, releaseChecks[repo.fullName.lowercase()]))
-        }.filter { withinDays(it.releasedAt, updatedWithin.days, now) }.sortedWith(sort.order)
+        val days = updatedWithin.days
+        val now = if (days > 0) System.currentTimeMillis() else 0L
+        val filtered = ArrayList<ModuleRepo>(matches.size)
+        for (repo in matches) {
+            val effective = repo.copy(
+                release = ModuleCatalog.effectiveAppRelease(repo, releaseChecks[repo.fullName.lowercase()])
+            )
+            if (days <= 0 || withinDays(effective.releasedAt, days, now)) {
+                filtered.add(effective)
+            }
+        }
+        filtered.sortedWith(sort.order)
     }
 
     LaunchedEffect(refreshRequest) {

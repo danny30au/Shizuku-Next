@@ -143,7 +143,8 @@ fun TerminalScreen(onBack: () -> Unit) {
                 }
             }
 
-            if (runCatching { DeviceCompatibility.isMiui() }.getOrDefault(false)) {
+            val isMiui = remember { runCatching { DeviceCompatibility.isMiui() }.getOrDefault(false) }
+            if (isMiui) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(

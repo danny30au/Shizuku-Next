@@ -44,49 +44,55 @@ internal object WifiNetworkWriter {
             .getOrDefault(false)
     }
 
+    private val PARAM_THREE = arrayOf<Class<*>>(
+        WifiConfiguration::class.java,
+        String::class.java,
+        Bundle::class.java
+    )
+    private val PARAM_TWO = arrayOf<Class<*>>(
+        WifiConfiguration::class.java,
+        String::class.java
+    )
+    private val PARAM_ONE = arrayOf<Class<*>>(WifiConfiguration::class.java)
+
+    private val wifiStubClass: Class<*> by lazy { Class.forName(IWIFI_MANAGER_STUB) }
+
+    @Volatile
+    private var cachedSignatureIndex: Int = -1
+
     @RequiresApi(Build.VERSION_CODES.P)
     private fun addAsShell(network: WifiBackup.Network): Boolean {
         val config = configuration(network) ?: return false
         val service = service()
         val extras = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) extras() else null
 
-        val attempts = mutableListOf<Pair<Array<out Class<*>>, Array<Any?>>>()
-        // The three argument shape arrived with Android 13. The two argument shape is what came
-        // before it, and the one argument shape before that; asking which is declared is more
-        // reliable than deciding from the SDK level.
-        attempts.add(
-            arrayOf<Class<*>>(
-                WifiConfiguration::class.java,
-                String::class.java,
-                Bundle::class.java
-            ) to arrayOf<Any?>(config, SHELL_PACKAGE, extras ?: Bundle())
-        )
-        attempts.add(
-            arrayOf<Class<*>>(
-                WifiConfiguration::class.java,
-                String::class.java
-            ) to arrayOf<Any?>(config, SHELL_PACKAGE)
-        )
-        attempts.add(
-            arrayOf<Class<*>>(WifiConfiguration::class.java) to arrayOf<Any?>(config)
-        )
+        val startIdx = cachedSignatureIndex
+        val indices = if (startIdx in 0..2) intArrayOf(startIdx) else intArrayOf(0, 1, 2)
+        for (idx in indices) {
+            val parameters = when (idx) {
+                0 -> PARAM_THREE
+                1 -> PARAM_TWO
+                else -> PARAM_ONE
+            }
+            if (startIdx != idx) {
+                val declared = runCatching {
+                    HiddenApiBypass.getDeclaredMethod(service.javaClass, ADD_OR_UPDATE, *parameters)
+                }.isSuccess
+                if (!declared) continue
+                cachedSignatureIndex = idx
+            }
 
-        for ((parameters, arguments) in attempts) {
-            val declared = runCatching {
-                HiddenApiBypass.getDeclaredMethod(
-                    service.javaClass,
-                    ADD_OR_UPDATE,
-                    *parameters
+            val result = when (idx) {
+                0 -> HiddenApiBypass.invoke(
+                    service.javaClass, service, ADD_OR_UPDATE, config, SHELL_PACKAGE, extras ?: Bundle()
                 )
-            }.isSuccess
-            if (!declared) continue
-
-            val result = HiddenApiBypass.invoke(
-                service.javaClass,
-                service,
-                ADD_OR_UPDATE,
-                *arguments
-            )
+                1 -> HiddenApiBypass.invoke(
+                    service.javaClass, service, ADD_OR_UPDATE, config, SHELL_PACKAGE
+                )
+                else -> HiddenApiBypass.invoke(
+                    service.javaClass, service, ADD_OR_UPDATE, config
+                )
+            }
             val id = result as? Int ?: return false
             Diag.info(TAG, "adding ${network.ssid} through the wifi service answered $id")
             return id != -1
@@ -202,8 +208,7 @@ internal object WifiNetworkWriter {
             "the wifi service has no binder"
         }
         val binder = ShizukuBinderWrapper(rawBinder)
-        val stub = Class.forName(IWIFI_MANAGER_STUB)
-        return requireNotNull(HiddenApiBypass.invoke(stub, null, "asInterface", binder)) {
+        return requireNotNull(HiddenApiBypass.invoke(wifiStubClass, null, "asInterface", binder)) {
             "the wifi service has no binder"
         }
     }

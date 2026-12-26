@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
@@ -135,79 +136,78 @@ fun LabsScreen(bottomPadding: Dp, onOpenDetail: (Detail) -> Unit) {
         }
         active = withContext(Dispatchers.IO) { activeFeatures(context) }
     }
-    // Every feature there is, in no particular order. The order is worked out below.
-    val entries = listOfNotNull(
-        LabEntry(R.string.tab_manage, Icons.Outlined.AdminPanelSettings, Detail.APP_OPS),
-        LabEntry(R.string.tab_shell, Icons.Outlined.Terminal, Detail.SHELL),
-        // Chain 3 exists from Android 11, but not every older ROM exposes it. The row is shown
-        // only after the device answers, because a row whose switches cannot do anything is
-        // worse than no row.
-        if (firewallAvailable) {
+    val configuration = LocalConfiguration.current
+    val rows = remember(firewallAvailable, configuration) {
+        // Every feature there is, in no particular order. Sorted once per config/availability
+        // change instead of rebuilding and re-sorting on every refresh or scroll recomposition.
+        val entries = listOfNotNull(
+            LabEntry(R.string.tab_manage, Icons.Outlined.AdminPanelSettings, Detail.APP_OPS),
+            LabEntry(R.string.tab_shell, Icons.Outlined.Terminal, Detail.SHELL),
+            // Chain 3 exists from Android 11, but not every older ROM exposes it. The row is shown
+            // only after the device answers, because a row whose switches cannot do anything is
+            // worse than no row.
+            if (firewallAvailable) {
+                LabEntry(
+                    AppToggleFeature.FIREWALL.titleRes,
+                    AppToggleFeature.FIREWALL.icon,
+                    Detail.FIREWALL
+                )
+            } else {
+                null
+            },
             LabEntry(
-                AppToggleFeature.FIREWALL.titleRes,
-                AppToggleFeature.FIREWALL.icon,
-                Detail.FIREWALL
-            )
-        } else {
-            null
-        },
-        LabEntry(
-            AppToggleFeature.AUTOSTART.titleRes,
-            AppToggleFeature.AUTOSTART.icon,
-            Detail.AUTOSTART
-        ),
-        // The six hiding modes are one row rather than six: they are the same list with a
-        // different setting behind it, and six rows of the same shape was most of the list.
-        LabEntry(R.string.tab_hiding, Icons.Outlined.VisibilityOff, Detail.HIDING),
-        LabEntry(R.string.tab_log, Icons.AutoMirrored.Outlined.ReceiptLong, Detail.LOG),
-        LabEntry(R.string.tab_permission_history, Icons.Outlined.History, Detail.PERMISSION_HISTORY),
-        LabEntry(R.string.tab_device_info, Icons.Outlined.PhoneAndroid, Detail.DEVICE_INFO),
-        LabEntry(R.string.tab_force_dark, Icons.Outlined.DarkMode, Detail.FORCE_DARK),
-        // The audio service's own `set-ringer-mode` command arrived with Android 15; before it
-        // there is nothing this could hold the mode with, so the row is not offered.
-        if (RingerLock.isSupported()) {
-            LabEntry(R.string.tab_sound_lock, Icons.Outlined.Lock, Detail.RINGER_LOCK)
-        } else {
-            null
-        },
-        LabEntry(R.string.tab_accessibility, Icons.Outlined.AccessibilityNew, Detail.ACCESSIBILITY),
-        LabEntry(R.string.tab_activities, Icons.Outlined.Widgets, Detail.ACTIVITIES),
-        LabEntry(R.string.labs_quick_tiles, Icons.Outlined.Tune, Detail.QUICK_TILES),
-        LabEntry(R.string.tab_power, Icons.Outlined.PowerSettingsNew, Detail.POWER),
-        LabEntry(R.string.tab_display, Icons.Outlined.AspectRatio, Detail.DISPLAY),
-        // The platform added this change with Android 16. On an older device the command has
-        // nothing to apply, so a row whose switches could only fail is not offered.
-        if (RotationOverride.isSupported()) {
-            LabEntry(R.string.tab_rotation, Icons.Outlined.ScreenRotation, Detail.ROTATION)
-        } else {
-            null
-        },
-        // Private DNS is a system setting from Android 9 (API 28). On an older phone the
-        // row would only open a screen that cannot change anything.
-        if (PrivateDns.isSupported()) {
-            LabEntry(R.string.tab_private_dns, Icons.Outlined.Dns, Detail.PRIVATE_DNS)
-        } else {
-            null
-        },
-        LabEntry(
-            R.string.tab_network_mode,
-            Icons.Outlined.SignalCellularAlt,
-            Detail.NETWORK_MODE
-        ),
-        LabEntry(R.string.tab_wifi_passwords, Icons.Outlined.Wifi, Detail.WIFI_PASSWORDS),
-        LabEntry(R.string.tab_files, Icons.Outlined.FolderOpen, Detail.FILES),
-        LabEntry(R.string.tab_install, Icons.Outlined.Android, Detail.INSTALL),
-        LabEntry(R.string.lab_more_apps, Icons.Outlined.Extension, Detail.MORE_APPS)
-    )
+                AppToggleFeature.AUTOSTART.titleRes,
+                AppToggleFeature.AUTOSTART.icon,
+                Detail.AUTOSTART
+            ),
+            // The six hiding modes are one row rather than six: they are the same list with a
+            // different setting behind it, and six rows of the same shape was most of the list.
+            LabEntry(R.string.tab_hiding, Icons.Outlined.VisibilityOff, Detail.HIDING),
+            LabEntry(R.string.tab_log, Icons.AutoMirrored.Outlined.ReceiptLong, Detail.LOG),
+            LabEntry(R.string.tab_permission_history, Icons.Outlined.History, Detail.PERMISSION_HISTORY),
+            LabEntry(R.string.tab_device_info, Icons.Outlined.PhoneAndroid, Detail.DEVICE_INFO),
+            LabEntry(R.string.tab_force_dark, Icons.Outlined.DarkMode, Detail.FORCE_DARK),
+            // The audio service's own `set-ringer-mode` command arrived with Android 15; before it
+            // there is nothing this could hold the mode with, so the row is not offered.
+            if (RingerLock.isSupported()) {
+                LabEntry(R.string.tab_sound_lock, Icons.Outlined.Lock, Detail.RINGER_LOCK)
+            } else {
+                null
+            },
+            LabEntry(R.string.tab_accessibility, Icons.Outlined.AccessibilityNew, Detail.ACCESSIBILITY),
+            LabEntry(R.string.tab_activities, Icons.Outlined.Widgets, Detail.ACTIVITIES),
+            LabEntry(R.string.labs_quick_tiles, Icons.Outlined.Tune, Detail.QUICK_TILES),
+            LabEntry(R.string.tab_power, Icons.Outlined.PowerSettingsNew, Detail.POWER),
+            LabEntry(R.string.tab_display, Icons.Outlined.AspectRatio, Detail.DISPLAY),
+            // The platform added this change with Android 16. On an older device the command has
+            // nothing to apply, so a row whose switches could only fail is not offered.
+            if (RotationOverride.isSupported()) {
+                LabEntry(R.string.tab_rotation, Icons.Outlined.ScreenRotation, Detail.ROTATION)
+            } else {
+                null
+            },
+            // Private DNS is a system setting from Android 9 (API 28). On an older phone the
+            // row would only open a screen that cannot change anything.
+            if (PrivateDns.isSupported()) {
+                LabEntry(R.string.tab_private_dns, Icons.Outlined.Dns, Detail.PRIVATE_DNS)
+            } else {
+                null
+            },
+            LabEntry(
+                R.string.tab_network_mode,
+                Icons.Outlined.SignalCellularAlt,
+                Detail.NETWORK_MODE
+            ),
+            LabEntry(R.string.tab_wifi_passwords, Icons.Outlined.Wifi, Detail.WIFI_PASSWORDS),
+            LabEntry(R.string.tab_files, Icons.Outlined.FolderOpen, Detail.FILES),
+            LabEntry(R.string.tab_install, Icons.Outlined.Android, Detail.INSTALL),
+            LabEntry(R.string.lab_more_apps, Icons.Outlined.Extension, Detail.MORE_APPS)
+        )
 
-    // By name, not by the order these features arrived in. A list is read by looking something up:
-    // the order they were built in put the six hiding lists after the two that need a running
-    // server, so finding one meant reading the whole list. Sorted here rather than written out in
-    // order above, so a row added later cannot land in the wrong place - it goes wherever its name
-    // goes.
-    val rows = entries
-        .map { entry -> entry to stringResource(entry.labelRes) }
-        .sortedBy { (_, label) -> label.lowercase() }
+        entries
+            .map { entry -> entry to context.getString(entry.labelRes) }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.second })
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(

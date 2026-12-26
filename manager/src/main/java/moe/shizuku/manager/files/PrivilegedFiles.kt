@@ -413,6 +413,7 @@ object PrivilegedFiles {
      * tab would be taken as the start of another escape.
      */
     private fun unescape(name: String): String {
+        if (name.indexOf('\\') < 0) return name
         val out = StringBuilder(name.length)
         var index = 0
         while (index < name.length) {

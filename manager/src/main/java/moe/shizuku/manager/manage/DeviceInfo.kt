@@ -16,6 +16,7 @@ import moe.shizuku.manager.utils.runShellCommand
 import rikka.shizuku.Shizuku
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -193,21 +194,24 @@ object DeviceInfo {
     fun drain(dumpText: String? = null): List<Pair<String, Double>> {
         val dump = dumpText ?: runShellCommand("dumpsys batterystats --charged")
             ?: return emptyList()
-        val lines = dump.lines()
-        val start = lines.indexOfFirst { it.contains("Estimated power use") }
-        if (start < 0) return emptyList()
 
         val values = mutableListOf<Pair<String, Double>>()
-        for (line in lines.drop(start + 1)) {
+        var inGlobal = false
+        for (line in dump.lineSequence()) {
+            if (!inGlobal) {
+                if (line.contains("Estimated power use")) inGlobal = true
+                continue
+            }
             // The Global block is over when the states with a qualifier begin: they repeat the
             // same names with smaller numbers beside them, and adding those would double count.
-            if (line.contains("(")) break
+            if (line.contains('(')) break
             val match = DRAIN.find(line) ?: continue
             val name = match.groupValues[1]
             val amount = match.groupValues[2].toDoubleOrNull() ?: continue
             if (amount > 0.0) values += name to amount
         }
-        return values.sortedByDescending { it.second }
+        values.sortByDescending { it.second }
+        return values
     }
 
     private val DRAIN = Regex("""^\s{4}([a-z_]+):\s*([0-9.]+)""")
@@ -428,8 +432,8 @@ object DeviceInfo {
 
         // The bare month and day, with the year taken from now: this is a rolling window of the
         // last few days, so the year is never in question.
-        val year = SimpleDateFormat("yyyy", Locale.US).format(Date())
-        val stampFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        val cal = Calendar.getInstance()
+        val year = cal.get(Calendar.YEAR)
 
         val samples = mutableListOf<Sample>()
         var lastLevel: Int? = null
@@ -437,36 +441,64 @@ object DeviceInfo {
         var lastVolt: Int? = null
         var lastCurrent: Int? = null
 
-        dump.lineSequence().forEach { line ->
-            val stamp = HISTORY_STAMP.find(line) ?: return@forEach
-            val at = runCatching { stampFormat.parse("$year-${stamp.groupValues[1]}")?.time }
-                .getOrNull() ?: return@forEach
-            val level = stamp.groupValues[2].toIntOrNull()
+        for (line in dump.lineSequence()) {
+            val len = line.length
+            var pos = 0
+            while (pos < len && line[pos].isWhitespace()) pos++
+            // Stamp prefix is fixed-width: "MM-dd HH:mm:ss.SSS" (18 chars) + whitespace + digits.
+            if (pos + 20 > len) continue
+            if (line[pos + 2] != '-' || line[pos + 5] != ' ' ||
+                line[pos + 8] != ':' || line[pos + 11] != ':' || line[pos + 14] != '.'
+            ) continue
+            val month = twoDigits(line, pos) ?: continue
+            val day = twoDigits(line, pos + 3) ?: continue
+            val hour = twoDigits(line, pos + 6) ?: continue
+            val minute = twoDigits(line, pos + 9) ?: continue
+            val second = twoDigits(line, pos + 12) ?: continue
+            val millis = threeDigits(line, pos + 15) ?: continue
 
-            val temperature = FIELD_TEMP.find(line)?.groupValues?.get(1)?.toIntOrNull()
-                ?.let { it / 10.0 }
-            val voltage = FIELD_VOLT.find(line)?.groupValues?.get(1)?.toIntOrNull()
-            val current = FIELD_CURRENT.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            var afterStamp = pos + 18
+            if (afterStamp >= len || !line[afterStamp].isWhitespace()) continue
+            while (afterStamp < len && line[afterStamp].isWhitespace()) afterStamp++
+            var levelDigitsEnd = afterStamp
+            var levelAcc = 0
+            while (levelDigitsEnd < len) {
+                val d = line[levelDigitsEnd] - '0'
+                if (d !in 0..9) break
+                levelAcc = levelAcc * 10 + d
+                levelDigitsEnd++
+            }
+            if (levelDigitsEnd == afterStamp) continue
+            val level = levelAcc
+
+            cal.clear()
+            cal.set(year, month - 1, day, hour, minute, second)
+            cal.set(Calendar.MILLISECOND, millis)
+            val at = cal.timeInMillis
+
+            val temperature = findIntField(line, "temp=", allowNegative = false)?.let { it / 10.0 }
+            val voltage = findIntField(line, "volt=", allowNegative = false)
+            val current = findIntField(line, "current=", allowNegative = true)
 
             val changed = temperature != null || voltage != null || current != null
-            val levelMoved = level != null && level != lastLevel
+            val levelMoved = level != lastLevel
 
-            if (!changed && !levelMoved) return@forEach
+            if (!changed && !levelMoved) continue
 
             // A state line repeats its values on every following line; keeping only the first
             // stops a flat stretch from becoming a thousand identical points.
             if (changed && temperature == lastTemp && voltage == lastVolt && current == lastCurrent) {
-                return@forEach
+                continue
             }
 
             samples += Sample(
                 at = at,
-                level = level ?: lastLevel,
+                level = level,
                 temperatureC = temperature ?: lastTemp,
                 voltageMv = voltage ?: lastVolt,
                 currentUa = current ?: lastCurrent
             )
-            lastLevel = level ?: lastLevel
+            lastLevel = level
             lastTemp = temperature ?: lastTemp
             lastVolt = voltage ?: lastVolt
             lastCurrent = current ?: lastCurrent
@@ -475,7 +507,21 @@ object DeviceInfo {
         return samples.takeLast(400)
     }
 
-    private val HISTORY_STAMP = Regex("""^\s*(\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\s+(\d+)""")
+    private fun twoDigits(s: String, index: Int): Int? {
+        val a = s[index] - '0'
+        val b = s[index + 1] - '0'
+        return if (a in 0..9 && b in 0..9) a * 10 + b else null
+    }
+
+    private fun threeDigits(s: String, index: Int): Int? {
+        val a = s[index] - '0'
+        val b = s[index + 1] - '0'
+        val c = s[index + 2] - '0'
+        return if (a in 0..9 && b in 0..9 && c in 0..9) a * 100 + b * 10 + c else null
+    }
+
+    private fun isWordChar(c: Char): Boolean =
+        c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
 
     /*
      * Word boundaries, and not decoration: this device writes its own temperatures on the same
@@ -483,9 +529,31 @@ object DeviceInfo {
      * `temp=` matches those too. The first version of this read them and drew a chart whose range
      * was 3-32 degrees, because 34 tenths of a degree is 3.4.
      */
-    private val FIELD_TEMP = Regex("""\btemp=(\d+)""")
-    private val FIELD_VOLT = Regex("""\bvolt=(\d+)""")
-    private val FIELD_CURRENT = Regex("""\bcurrent=(-?\d+)""")
+    private fun findIntField(line: String, key: String, allowNegative: Boolean): Int? {
+        var searchFrom = 0
+        val len = line.length
+        while (true) {
+            val idx = line.indexOf(key, searchFrom)
+            if (idx < 0) return null
+            searchFrom = idx + key.length
+            if (idx > 0 && isWordChar(line[idx - 1])) continue
+            var pos = searchFrom
+            if (pos >= len) return null
+            val negative = allowNegative && line[pos] == '-'
+            if (negative) pos++
+            if (pos >= len || line[pos] !in '0'..'9') continue
+            var acc = 0L
+            while (pos < len) {
+                val d = line[pos] - '0'
+                if (d !in 0..9) break
+                acc = acc * 10 + d
+                if (acc > Int.MAX_VALUE) break
+                pos++
+            }
+            val signed = if (negative) -acc else acc
+            if (signed in Int.MIN_VALUE..Int.MAX_VALUE) return signed.toInt()
+        }
+    }
 
     private val clockFormat = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.US)
@@ -595,22 +663,32 @@ object DeviceInfo {
         val out = dumpText ?: runShellCommand(THERMAL_COMMAND)
             ?: return Thermal(emptyList(), 0)
 
-        val lines = out.lines()
-        val split = lines.indexOf("---")
-        if (split < 0) return Thermal(emptyList(), 0)
+        val names = mutableListOf<String>()
+        var pastSeparator = false
+        var tempCount = 0
+        val zones = mutableListOf<Zone>()
 
-        val names = lines.subList(0, split)
-        val temps = lines.subList(split + 1, lines.size)
-        val count = minOf(names.size, temps.size)
-
-        val zones = (0 until count)
-            .mapNotNull { i ->
-                val celsius = temps[i].trim().toIntOrNull()?.div(1000.0) ?: return@mapNotNull null
-                if (celsius <= 0.0) null else Zone(names[i].trim(), celsius)
+        for (line in out.lineSequence()) {
+            if (!pastSeparator) {
+                if (line == "---") {
+                    pastSeparator = true
+                } else {
+                    names.add(line)
+                }
+                continue
             }
-            .sortedByDescending { it.temperatureC }
+            if (tempCount < names.size) {
+                val celsius = line.trim().toIntOrNull()?.div(1000.0)
+                if (celsius != null && celsius > 0.0) {
+                    zones.add(Zone(names[tempCount].trim(), celsius))
+                }
+            }
+            tempCount++
+        }
+        if (!pastSeparator) return Thermal(emptyList(), 0)
 
-        return Thermal(zones, count)
+        zones.sortByDescending { it.temperatureC }
+        return Thermal(zones, minOf(names.size, tempCount))
     }
 
     /** One process's share of the CPU over the dump's window. */
@@ -631,15 +709,20 @@ object DeviceInfo {
     fun cpu(dumpText: String? = null): Cpu {
         val dump = dumpText ?: runShellCommand("dumpsys cpuinfo") ?: return Cpu(emptyList(), emptyList())
 
-        val load = dump.lineSequence()
-            .firstOrNull { it.startsWith("Load:") }
-            ?.substringAfter(':')
-            ?.split('/')
-            ?.mapNotNull { it.trim().toDoubleOrNull() }
-            ?: emptyList()
-
+        var load: List<Double> = emptyList()
         val processes = mutableListOf<Process>()
         for (line in dump.lineSequence()) {
+            if (load.isEmpty() && line.startsWith("Load:")) {
+                val afterColon = line.substringAfter(':')
+                val parsed = ArrayList<Double>(3)
+                var start = 0
+                while (start <= afterColon.length) {
+                    val slash = afterColon.indexOf('/', start).let { if (it < 0) afterColon.length else it }
+                    afterColon.substring(start, slash).trim().toDoubleOrNull()?.let { parsed.add(it) }
+                    start = slash + 1
+                }
+                load = parsed
+            }
             // The window ends at the total, and the lines past it belong to the next one.
             if (line.contains("TOTAL")) break
             val match = CPU_PROCESS.find(line) ?: continue
@@ -651,7 +734,8 @@ object DeviceInfo {
         // Ordered here rather than trusted from the dump: the kernel sorts its own list, but
         // the list is the point of the section, and a screen that reads 10%, 3%, 0.1%, 2% is
         // read as broken however the dump wrote it.
-        return Cpu(load, processes.sortedByDescending { it.percent })
+        processes.sortByDescending { it.percent }
+        return Cpu(load, processes)
     }
 
     // "  19% 4762/com.android.systemui: 15% user + 3.5% kernel / ...", and the same line with a

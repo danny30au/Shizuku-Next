@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import kotlin.collections.ArraysKt;
 import rikka.hidden.compat.ActivityManagerApis;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.hidden.compat.adapter.ProcessObserverAdapter;
@@ -186,7 +185,8 @@ public class BinderSender {
         if (packages.isEmpty())
             return;
 
-        LOGGER.d("sendBinder to uid %d: packages=%s", uid, TextUtils.join(", ", packages));
+        LOGGER.d("sendBinder to uid %d: packages=%s", uid,
+                packages.size() == 1 ? packages.get(0) : TextUtils.join(", ", packages));
 
         int userId = uid / 100000;
         for (String packageName : packages) {
@@ -194,7 +194,19 @@ public class BinderSender {
             if (pi == null || pi.requestedPermissions == null)
                 continue;
 
-            if (ArraysKt.contains(pi.requestedPermissions, PERMISSION_MANAGER)) {
+            boolean hasManager = false;
+            boolean hasApi = false;
+            for (String perm : pi.requestedPermissions) {
+                if (PERMISSION_MANAGER.equals(perm)) {
+                    hasManager = true;
+                    break;
+                }
+                if (PERMISSION.equals(perm)) {
+                    hasApi = true;
+                }
+            }
+
+            if (hasManager) {
                 boolean granted;
                 if (pid == -1)
                     granted = Android17Compat.checkPermission(PERMISSION_MANAGER, uid) == PackageManager.PERMISSION_GRANTED;
@@ -205,7 +217,7 @@ public class BinderSender {
                     ShizukuService.sendBinderToManager(service, userId);
                     return;
                 }
-            } else if (ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+            } else if (hasApi) {
                 ShizukuService.sendBinderToUserApp(service, packageName, userId);
                 return;
             }

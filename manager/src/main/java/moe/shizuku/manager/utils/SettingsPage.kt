@@ -28,7 +28,11 @@ sealed class SettingsPage(
 
         object WirelessDebugging : Developer() {
             override fun buildIntent(context: Context): Intent {
-                if (Build.BRAND.lowercase(Locale.ROOT) in setOf("xiaomi", "redmi", "poco")) {
+                val brand = Build.BRAND
+                if (brand.equals("xiaomi", ignoreCase = true) ||
+                    brand.equals("redmi", ignoreCase = true) ||
+                    brand.equals("poco", ignoreCase = true)
+                ) {
                     return HighlightWirelessDebugging.buildIntent(context)
                 }
 

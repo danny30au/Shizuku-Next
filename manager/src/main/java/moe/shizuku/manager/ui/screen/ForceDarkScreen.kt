@@ -181,11 +181,21 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        // The chosen order, then the apps this mode applies to on top of it: the rows somebody
-        // opens this screen for are the ones already on. A stable sort keeps the chosen order
-        // inside each group, and keeping them in place is the same list without that second pass.
-        val ordered = searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
-        if (sort.keepInPlace) ordered else ordered.sortedBy { it.firewallKey() !in forced }
+        if (sort.keepInPlace) {
+            searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
+        } else {
+            val (forcedApps, otherApps) = searched.partition { it.firewallKey() in forced }
+            if (forcedApps.isEmpty()) {
+                otherApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+            } else if (otherApps.isEmpty()) {
+                forcedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+            } else {
+                ArrayList<PackageInfo>(searched.size).apply {
+                    addAll(forcedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                    addAll(otherApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                }
+            }
+        }
     }
 
     // One place for what turning the mode on or off does: the setting, the screen's own state and

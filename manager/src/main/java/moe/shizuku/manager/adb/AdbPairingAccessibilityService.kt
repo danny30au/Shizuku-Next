@@ -161,7 +161,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
         // The pairing dialog is always hosted by the settings app. Ignore every other
         // window rather than reading content we have no reason to look at.
-        if (!hostsPairingDialog(event.packageName?.toString())) return
+        if (!hostsPairingDialog(event.packageName)) return
 
         // One read per event was enough while the dialog announced itself, but the tap that
         // opens it is the last event Android 17's dialog sends: the code is in the window a
@@ -188,8 +188,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
             val dialog = readPairingDialog()
             if (dialog != null) {
-                val signature = listOfNotNull(dialog.code, dialog.host, dialog.port?.toString())
-                    .joinToString(":")
+                val signature = "${dialog.code}:${dialog.host ?: ""}:${dialog.port ?: -1}"
                 if (signature != lastAttempt) {
                     lastAttempt = signature
                     pair(dialog)
@@ -224,7 +223,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
                     val pairRow = if (isWatch) {
                         findText(root, PAIR_CODE_TEXTS)
                     } else {
-                        findText(root, PAIR_CODE_TEXT)
+                        findText(root, PAIR_CODE_TEXT_SET)
                     }
                     if (pairRow != null) {
                         try {
@@ -239,7 +238,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
                     } else if (isWatch &&
                         (wirelessOpened ||
                             hasTextAnywhere(root, PAIR_CODE_TEXTS) ||
-                            hasTextAnywhere(root, PAIRED_DEVICES_TEXT))
+                            hasTextAnywhere(root, PAIRED_DEVICES_TEXT_SET))
                     ) {
                         // The Wireless debugging page, where the pair row sits below the fold on a
                         // watch. Its own title says "Wireless debugging" too, so it must not be
@@ -249,7 +248,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
                         // Developer options. The title's clickable parent is the left side of
                         // the row; the switch beside it is a sibling, so this opens the screen
                         // rather than toggling wireless debugging.
-                        val wirelessRow = findText(root, WIRELESS_TEXT)
+                        val wirelessRow = findText(root, WIRELESS_TEXT_SET)
                         if (wirelessRow != null) {
                             try {
                                 if (clickRow(wirelessRow, WIRELESS_TARGET)) wirelessOpened = true
@@ -330,21 +329,21 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         // root is the page itself and does not come from that list.
         val active = runCatching { rootInActiveWindow }.getOrNull()
         if (active != null) {
-            if (hostsPairingDialog(active.packageName?.toString())) return active
+            if (hostsPairingDialog(active.packageName)) return active
             active.recycleCompat()
         }
 
-        val openWindows = runCatching { windows }.getOrNull().orEmpty()
-        for (window in openWindows.sortedByDescending { it?.isActive == true }) {
-            val root = window?.root ?: continue
-            if (hostsPairingDialog(root.packageName?.toString())) return root
-            root.recycleCompat()
+        val openWindows = runCatching { windows }.getOrNull() ?: return null
+        for (wantActive in booleanArrayOf(true, false)) {
+            for (window in openWindows) {
+                if ((window?.isActive == true) != wantActive) continue
+                val root = window?.root ?: continue
+                if (hostsPairingDialog(root.packageName)) return root
+                root.recycleCompat()
+            }
         }
         return null
     }
-
-    private fun findText(node: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? =
-        findText(node, setOf(text))
 
     private fun findText(
         node: AccessibilityNodeInfo,
@@ -352,7 +351,10 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         depth: Int = 0
     ): AccessibilityNodeInfo? {
         if (depth >= MAX_TREE_DEPTH) return null
-        if (node.text?.toString() in texts && node.isVisibleToUser) return node
+        val text = node.text
+        if (text != null && text.isNotEmpty() && node.isVisibleToUser && text.toString() in texts) {
+            return node
+        }
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
             val match = findText(child, texts, depth + 1)
@@ -364,10 +366,6 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         }
         return null
     }
-
-    /** The same walk, for deciding which Settings page is open rather than what to tap. */
-    private fun hasTextAnywhere(node: AccessibilityNodeInfo, text: String): Boolean =
-        hasTextAnywhere(node, setOf(text))
 
     private fun hasTextAnywhere(
         node: AccessibilityNodeInfo,
@@ -478,7 +476,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         val roots = mutableListOf<AccessibilityNodeInfo>()
         try {
             val rawActive = runCatching { rootInActiveWindow }.getOrNull()
-            val activeRoot = if (rawActive != null && hostsPairingDialog(rawActive.packageName?.toString())) {
+            val activeRoot = if (rawActive != null && hostsPairingDialog(rawActive.packageName)) {
                 roots.add(rawActive)
                 rawActive
             } else {
@@ -492,7 +490,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
             val windows = runCatching { windows }.getOrNull().orEmpty()
             for (window in windows) {
                 val root = window?.root ?: continue
-                if (!hostsPairingDialog(root.packageName?.toString()) || (activeRoot != null && root == activeRoot)) {
+                if (!hostsPairingDialog(root.packageName) || (activeRoot != null && root == activeRoot)) {
                     root.recycleCompat()
                     continue
                 }
@@ -798,6 +796,8 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         /** The two rows between Developer options and the dialog, and how often to look. */
         private const val WIRELESS_TEXT = "Wireless debugging"
         private const val PAIR_CODE_TEXT = "Pair device with pairing code"
+        private val WIRELESS_TEXT_SET = setOf(WIRELESS_TEXT)
+        private val PAIR_CODE_TEXT_SET = setOf(PAIR_CODE_TEXT)
 
         /**
          * What the pairing row is called. Phones say "Pair device with pairing code"; Wear OS
@@ -809,6 +809,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
             "Pair new device",
         )
         private const val PAIRED_DEVICES_TEXT = "Paired devices"
+        private val PAIRED_DEVICES_TEXT_SET = setOf(PAIRED_DEVICES_TEXT)
         private const val WIRELESS_TARGET = "wireless"
         private const val PAIR_CODE_TARGET = "pairing-code"
         private const val DRIVE_INITIAL_DELAY_MS = 800L
@@ -859,7 +860,7 @@ class AdbPairingAccessibilityService : AccessibilityService() {
          */
         private const val SETTINGS = "settings"
 
-        private fun hostsPairingDialog(packageName: String?): Boolean =
+        private fun hostsPairingDialog(packageName: CharSequence?): Boolean =
             packageName?.contains(SETTINGS, ignoreCase = true) == true
 
         private val CODE_REGEX = Regex("""(?<!\d)\d{6}(?!\d)""")

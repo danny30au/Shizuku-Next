@@ -186,24 +186,32 @@ object PackageInspect {
     }
 
     private fun baseEntry(zip: ZipFile): ZipEntry? {
-        val apks = ArrayList<ZipEntry>()
+        var baseMaster: ZipEntry? = null
+        var basePrefixed: ZipEntry? = null
+        var nonSplit: ZipEntry? = null
+        var firstAny: ZipEntry? = null
+
         val entries = zip.entries()
         while (entries.hasMoreElements()) {
             val entry = entries.nextElement()
-            if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) apks.add(entry)
+            if (entry.isDirectory || !entry.name.endsWith(".apk", ignoreCase = true)) continue
+            val entryName = entry.name.substringAfterLast('/')
+            if (entryName.equals("base.apk", ignoreCase = true)) return entry
+            if (baseMaster == null && entryName.equals("base-master.apk", ignoreCase = true)) {
+                baseMaster = entry
+            } else if (basePrefixed == null && entryName.startsWith("base-", ignoreCase = true)) {
+                basePrefixed = entry
+            }
+            if (nonSplit == null &&
+                !entryName.startsWith("config.", ignoreCase = true) &&
+                !entryName.startsWith("split_", ignoreCase = true)
+            ) {
+                nonSplit = entry
+            }
+            if (firstAny == null) firstAny = entry
         }
 
-        fun name(entry: ZipEntry): String =
-            entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
-
-        return apks.firstOrNull { name(it) == "base.apk" }
-            ?: apks.firstOrNull { name(it) == "base-master.apk" }
-            ?: apks.firstOrNull { name(it).startsWith("base-") }
-            ?: apks.firstOrNull {
-                val entryName = name(it)
-                !entryName.startsWith("config.") && !entryName.startsWith("split_")
-            }
-            ?: apks.firstOrNull()
+        return baseMaster ?: basePrefixed ?: nonSplit ?: firstAny
     }
 
     /**

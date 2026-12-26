@@ -63,6 +63,7 @@ object AppInstall {
     internal const val MAX_PROBE_ENTRIES = 256
 
     private const val MAX_INSTALL_OUTPUT_CHARS = 256 * 1024
+    private val STAGE_SUFFIXES = setOf("apk", "apks", "apkm", "xapk")
 
     /**
      * The flags `pm install` takes, as the screen's switches.
@@ -144,10 +145,10 @@ object AppInstall {
             }
             // A root manifest found during extraction also identifies a single APK.
             // The shell cannot read the manager's private cache, so send its bytes over stdin.
+            val optionFlags = flags(options)
             if (cached != null && apks.singleOrNull() == target) {
-                val args = flags(options)
-                val command = "pm install ${args.joinToString(" ", transform = ::quoted)} -S ${cached.length()}"
-                return@withContext installStream(cached, command, args).also { onOutput(it.output) }
+                val command = "pm install ${optionFlags.joinToString(" ", transform = ::quoted)} -S ${cached.length()}"
+                return@withContext installStream(cached, command, optionFlags).also { onOutput(it.output) }
             }
             if (apks.isEmpty()) return@withContext Outcome.Failed("no apk in ${name(target)}")
 
@@ -169,12 +170,12 @@ object AppInstall {
             // failures and says nothing about the rest cannot answer "did that work", which is
             // the first thing anybody asks it. The flags are in here because they are the whole
             // reason this screen exists, and "which options were on" is the next question.
-            Diag.info(TAG, "installing ${name(target)}: ${flags(options).joinToString(" ")}")
+            Diag.info(TAG, "installing ${name(target)}: ${optionFlags.joinToString(" ")}")
 
             val script = if (apks.size == 1) {
-                single(apks.first(), options, work)
+                single(apks.first(), optionFlags, work)
             } else {
-                session(apks, options, work, onOutput)
+                session(apks, optionFlags, work, onOutput)
             }
 
             currentCoroutineContext().ensureActive()
@@ -189,11 +190,11 @@ object AppInstall {
                 Outcome.Failed(
                     refusal.trim().removePrefix("Failure").trim().trim('[', ']'),
                     output,
-                    flags(options)
+                    optionFlags
                 )
             } else {
                 Diag.info(TAG, "installed ${name(target)}: ${headline(output)}")
-                Outcome.Done(output, flags(options))
+                Outcome.Done(output, optionFlags)
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -323,7 +324,7 @@ object AppInstall {
      * `-S` is deliberately not passed: with a path, `pm` reads the file itself, and a size would
      * be a second thing to be wrong.
      */
-    private fun single(apk: String, options: Options, work: String): String {
+    private fun single(apk: String, optionFlags: List<String>, work: String): String {
         // A package already in the shell's directory - an unpacked bundle, or a file the screen
         // staged - is not copied onto itself; its own caller is the one that removes it.
         val staged = apk.startsWith("$ShellWorkspace/")
@@ -337,7 +338,7 @@ object AppInstall {
                 appendLine("mkdir -p \"\$W\" || { echo 'Failure: no working directory under $ShellWorkspace'; exit 1; }")
                 appendLine("cp ${quoted(apk)} \"\$W\"/ || { echo 'Failure: could not copy the package'; rm -rf \"\$W\"; exit 1; }")
             }
-            appendLine("pm install ${flags(options).joinToString(" ", transform = ::quoted)} ${quoted(source)}")
+            appendLine("pm install ${optionFlags.joinToString(" ", transform = ::quoted)} ${quoted(source)}")
             appendLine("rc=\$?")
             appendLine("rm -rf \"\$W\"")
             appendLine("exit \$rc")
@@ -353,13 +354,13 @@ object AppInstall {
      */
     private fun session(
         apks: List<String>,
-        options: Options,
+        optionFlags: List<String>,
         work: String,
         onOutput: (String) -> Unit
     ): String {
         val sizes = apks.map { it to sizeOf(it) }
         val total = sizes.sumOf { it.second }
-        val flagLine = flags(options).joinToString(" ", transform = ::quoted)
+        val flagLine = optionFlags.joinToString(" ", transform = ::quoted)
 
         return buildString {
             appendLine("W=${quoted(work)}")
@@ -426,7 +427,7 @@ object AppInstall {
         // Only the suffix is useful to the archive probe. Provider display names may
         // contain paths, and two downloads with the same name must never share a file.
         val suffix = name.substringAfterLast('.', "").lowercase()
-            .takeIf { it in setOf("apk", "apks", "apkm", "xapk") } ?: "bin"
+            .takeIf { it in STAGE_SUFFIXES } ?: "bin"
         val target = "$ShellWorkspace/installer-${UUID.randomUUID()}.$suffix"
         return try {
             PrivilegedFiles.openWrite(target).use { descriptor ->
@@ -509,7 +510,10 @@ object AppInstall {
      * result is left in the one directory both this app and the shell can be sure of.
      */
     private suspend fun isContainer(target: String): Boolean {
-        if (listOf(".apks", ".apkm", ".xapk").any { target.endsWith(it, ignoreCase = true) }) {
+        if (target.endsWith(".apks", ignoreCase = true) ||
+            target.endsWith(".apkm", ignoreCase = true) ||
+            target.endsWith(".xapk", ignoreCase = true)
+        ) {
             return true
         }
         // A picked file gets the provider's display name, which is not always the extension the

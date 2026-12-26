@@ -778,8 +778,9 @@ fun AppDetailScreen(
                 item {
                     val yes = stringResource(R.string.app_info_yes)
                     val no = stringResource(R.string.app_info_no)
+                    val infoFacts = remember(app, yes, no) { facts(app, yes, no) }
                     SegmentedColumn {
-                        facts(app, yes, no).forEach { (label, value) ->
+                        infoFacts.forEach { (label, value) ->
                             item {
                                 SegmentedListItem(
                                     headlineContent = { Text(stringResource(label)) },
@@ -1167,6 +1168,8 @@ private fun ModeDialog(
     )
 }
 
+private val SettableBuckets = StandbyBucket.entries.filter { it.settable }
+
 @Composable
 private fun BucketDialog(
     current: StandbyBucket?,
@@ -1176,7 +1179,7 @@ private fun BucketDialog(
     // Only the buckets adb can assign are offered. An exempted app starts with nothing
     // selected and OK disabled, with the reason above, instead of quietly claiming the
     // choice it cannot change.
-    val options = StandbyBucket.entries.filter { it.settable }
+    val options = SettableBuckets
     var selected by remember { mutableStateOf(current?.takeIf { it.settable }) }
     if (LocalWatch.current) {
         WatchDialogPanel(

@@ -26,11 +26,12 @@ import moe.shizuku.manager.worker.AdbStartWorker
 
 class BugReportDialog : DialogFragment() {
 
-    private lateinit var binding: BugReportDialogBinding
+    private var _binding: BugReportDialogBinding? = null
+    private val binding get() = _binding!!
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val context = requireContext()
-        binding = BugReportDialogBinding.inflate(layoutInflater)
+        _binding = BugReportDialogBinding.inflate(layoutInflater)
 
         // Releases and issues are this fork's; the wiki belongs to the fork this is based on,
         // because it documents the behaviour that came from there.
@@ -165,6 +166,11 @@ class BugReportDialog : DialogFragment() {
         super.onCancel(dialog)
         val nm = requireContext().getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(AdbStartWorker.NOTIFICATION_ID)
+    }
+
+    override fun onDestroyView() {
+        _binding = null
+        super.onDestroyView()
     }
 
     override fun onDismiss(dialog: DialogInterface) {

@@ -177,13 +177,15 @@ private val SIM_SLOT = Regex("""\bsimSlotIndex=(-?\d+)""")
 /** Parses the subscription rows from `dumpsys isub` output. */
 fun parseSimDump(output: String?): List<SimEntry> {
     if (output.isNullOrBlank()) return emptyList()
-    return output.lineSequence()
-        .filter { it.contains("simSlotIndex=") && SIM_ID.containsMatchIn(it) }
-        .mapNotNull { line ->
-            val id = SIM_ID.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
-            val slot = SIM_SLOT.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
-            SimEntry(id, slot)
+    val entries = ArrayList<SimEntry>(2)
+    val seenSubIds = HashSet<Int>(4)
+    for (line in output.lineSequence()) {
+        if (!line.contains("simSlotIndex=")) continue
+        val id = SIM_ID.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+        val slot = SIM_SLOT.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+        if (seenSubIds.add(id)) {
+            entries.add(SimEntry(id, slot))
         }
-        .distinctBy { it.subId }
-        .toList()
+    }
+    return entries
 }

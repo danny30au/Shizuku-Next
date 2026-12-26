@@ -505,6 +505,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
         Box(modifier = Modifier.fillMaxSize()) {
             val listState = rememberLazyListState()
             if (packageName == null) {
+                val appByKey = remember(apps) { apps.associateBy { it.firewallKey() } }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -522,10 +523,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                         }
 
                         items(shownSaved, key = { "saved:" + it.key }) { entry ->
-                            val pi = apps.firstOrNull {
-                                it.firewallKey() ==
-                                    FirewallKey.of(entry.userId, entry.packageName)
-                            }
+                            val pi = appByKey[FirewallKey.of(entry.userId, entry.packageName)]
                             SegmentedCard {
                                 ListItem(
                                     modifier = Modifier.clickable { startSaved(entry) },
@@ -605,6 +603,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     }
                 }
             } else {
+                val activityChipMinWidth = statusChipMinWidth(ActivityStatusLabels)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -658,7 +657,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                                             // Launcher, Exported and Not exported are the labels
                                             // this list can show, and the chips are all as wide as
                                             // the longest of them so the column lines up.
-                                            minWidth = statusChipMinWidth(ActivityStatusLabels),
+                                            minWidth = activityChipMinWidth,
                                             text = stringResource(
                                                 when {
                                                     activity.launcher -> R.string.activities_launcher

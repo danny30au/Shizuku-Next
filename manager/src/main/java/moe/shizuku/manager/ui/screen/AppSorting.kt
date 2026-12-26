@@ -54,12 +54,12 @@ fun List<PackageInfo>.sortedForDisplay(
     SortOrder.ALPHABETICAL -> {
         val labelMap = HashMap<PackageInfo, String>(size)
         for (pi in this) {
-            labelMap[pi] = label(pi).lowercase()
+            labelMap[pi] = label(pi)
         }
         sortedWith { a, b ->
             val la = labelMap[a].orEmpty()
             val lb = labelMap[b].orEmpty()
-            la.compareTo(lb)
+            la.compareTo(lb, ignoreCase = true)
         }
     }
 }

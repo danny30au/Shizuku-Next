@@ -22,11 +22,36 @@ import moe.shizuku.manager.utils.newShellProcess
  */
 internal fun canonicalAccessibilityId(id: String): String {
     val slash = id.indexOf('/')
-    if (slash <= 0 || slash == id.lastIndex) return id
+    if (slash <= 0 || slash == id.lastIndex || id[slash + 1] != '.') return id
 
     val pkg = id.substring(0, slash)
     val cls = id.substring(slash + 1)
-    return if (cls.startsWith(".")) "$pkg/$pkg$cls" else id
+    return "$pkg/$pkg$cls"
+}
+
+internal fun parseColonAccessibilityIds(raw: String): Set<String> {
+    if (raw.isBlank()) return emptySet()
+    val out = HashSet<String>()
+    val len = raw.length
+    var start = 0
+    while (start <= len) {
+        val end = raw.indexOf(':', start).let { if (it < 0) len else it }
+        if (end > start) {
+            var allBlank = true
+            for (i in start until end) {
+                if (!raw[i].isWhitespace()) {
+                    allBlank = false
+                    break
+                }
+            }
+            if (!allBlank) {
+                out.add(canonicalAccessibilityId(raw.substring(start, end)))
+            }
+        }
+        if (end == len) break
+        start = end + 1
+    }
+    return out
 }
 
 /** One service the accessibility list can offer, with the labels the row shows. */
@@ -83,17 +108,14 @@ object AccessibilitySettings {
                 )
             }
             .distinctBy { it.id }
-            .sortedBy { it.label.lowercase() }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
     /** The flattened names that are on right now, in their long form. */
     fun enabled(context: Context): Set<String> {
         val raw = Settings.Secure.getString(context.contentResolver, SERVICES)
             ?: return emptySet()
-        return raw.split(':')
-            .filter { it.isNotBlank() }
-            .map(::canonicalAccessibilityId)
-            .toSet()
+        return parseColonAccessibilityIds(raw)
     }
 
     /** Adds or removes one service, leaving the rest of the list as it was. */
@@ -106,7 +128,10 @@ object AccessibilitySettings {
     }
 
     /** Puts back every pinned service that is missing, and says whether anything was written. */
-    fun restoreMissing(context: Context): Boolean {
+    fun restoreMissing(
+        context: Context,
+        pinned: Set<String> = AccessibilityKeepAlive.pinned(context)
+    ): Boolean {
         // Hiding accessibility for a listed app empties this list on purpose. Putting pinned
         // services straight back would be the keep-alive undoing that hide, which the watch then
         // repeats a second later - a fight that leaves the master switch wherever the last write
@@ -114,14 +139,22 @@ object AccessibilitySettings {
         // dead process still gets its services put back here.
         if (HidingWatchService.isRunning() && Hiding.isHeld(Signal.ACCESSIBILITY)) return false
 
-        val pinned = AccessibilityKeepAlive.pinned(context)
         if (pinned.isEmpty()) return false
 
         val current = enabled(context)
-        val missing = pinned - current
-        if (missing.isEmpty()) return false
+        var missingFound = false
+        for (id in pinned) {
+            if (id !in current) {
+                missingFound = true
+                break
+            }
+        }
+        if (!missingFound) return false
 
-        return write(context, current + missing)
+        val merged = HashSet<String>(current.size + pinned.size)
+        merged.addAll(current)
+        merged.addAll(pinned)
+        return write(context, merged)
     }
 
     /**

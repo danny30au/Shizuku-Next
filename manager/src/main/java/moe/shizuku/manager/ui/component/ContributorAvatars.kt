@@ -192,9 +192,20 @@ internal object ContributorAvatars {
         "${contributor.avatarUrl ?: contributor.name}@$targetPx"
 
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
+    @Volatile
+    private var ensuredDiskDir: File? = null
+
+    private fun diskDir(context: Context): File {
+        val dir = File(context.cacheDir, DISK_DIR)
+        if (ensuredDiskDir != dir || !dir.isDirectory) {
+            dir.mkdirs()
+            ensuredDiskDir = dir
+        }
+        return dir
+    }
 
     private fun fileFor(context: Context, url: String): File {
-        val directory = File(context.cacheDir, DISK_DIR).apply { mkdirs() }
+        val directory = diskDir(context)
         val bytes = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
         val hex = CharArray(bytes.size * 2)
         for (i in bytes.indices) {

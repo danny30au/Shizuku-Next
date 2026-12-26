@@ -447,19 +447,24 @@ fun LabsToggleScreen(
     // What "hidden" means here as well: installed, and never in the app drawer. Asked of the
     // package manager once per app, off the main thread, which is why it is worked out once per
     // read rather than per keystroke.
-    val systemPackages = remember(apps) {
-        apps.filter { (it.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0 }
-            .map { it.packageName }.toSet()
-    }
-    val userPackages = remember(apps, systemPackages) {
-        apps.filter { it.applicationInfo != null && it.packageName !in systemPackages }
-            .map { it.packageName }.toSet()
-    }
-    val disabledPackages = remember(apps) {
-        apps.filter {
-            val ai = it.applicationInfo ?: return@filter false
-            !ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
-        }.map { it.firewallKey() }.toSet()
+    val (systemPackages, userPackages, disabledPackages, personalCount) = remember(apps) {
+        val system = HashSet<String>()
+        val user = HashSet<String>()
+        val disabled = HashSet<String>()
+        var personal = 0
+        for (pi in apps) {
+            if (pi.isPersonalProfile()) personal++
+            val ai = pi.applicationInfo ?: continue
+            if ((ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0) {
+                system.add(pi.packageName)
+            } else {
+                user.add(pi.packageName)
+            }
+            if (!ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0) {
+                disabled.add(pi.firewallKey())
+            }
+        }
+        LabsAppIndex(system, user, disabled, personal)
     }
     var launcherless by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(apps) {
@@ -474,7 +479,6 @@ fun LabsToggleScreen(
 
     // A work profile is another Android user, so the uid says which side of the profile
     // filter a row belongs to.
-    val personalCount = remember(apps) { apps.count { it.isPersonalProfile() } }
     val hasWork = personalCount < apps.size
 
     val shown = remember(
@@ -506,14 +510,45 @@ fun LabsToggleScreen(
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        // The chosen order first, then - each a stable sort of the one before - the rows that
-        // stay at the top. Pinned apps are always first; the apps this mode applies to come next
-        // unless the list was asked to keep them in place. A stable sort leaves the order within
-        // each group alone, so nothing moves except across those lines.
-        val ordered = searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
-        val pinnedFirst = ordered.sortedBy { slotKey(it) !in pinned }
-        if (sort.keepInPlace) pinnedFirst
-        else pinnedFirst.sortedBy { slotKey(it) !in blocked }
+        // Bucket by group in O(N) slotKey() lookups instead of running up to three full sorts.
+        // Group priority matches the two stable passes:
+        // keepInPlace: pinned -> unpinned
+        // !keepInPlace: (blocked & pinned) -> (blocked & !pinned) -> (!blocked & pinned) -> (!blocked & !pinned)
+        if (sort.keepInPlace) {
+            val (pinnedApps, unpinnedApps) = searched.partition { slotKey(it) in pinned }
+            if (pinnedApps.isEmpty()) {
+                unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+            } else if (unpinnedApps.isEmpty()) {
+                pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+            } else {
+                ArrayList<PackageInfo>(searched.size).apply {
+                    addAll(pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                    addAll(unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                }
+            }
+        } else {
+            val blockedPinned = ArrayList<PackageInfo>()
+            val blockedUnpinned = ArrayList<PackageInfo>()
+            val otherPinned = ArrayList<PackageInfo>()
+            val otherUnpinned = ArrayList<PackageInfo>()
+            for (pi in searched) {
+                val key = slotKey(pi)
+                val isBlocked = key in blocked
+                val isPinned = key in pinned
+                when {
+                    isBlocked && isPinned -> blockedPinned.add(pi)
+                    isBlocked -> blockedUnpinned.add(pi)
+                    isPinned -> otherPinned.add(pi)
+                    else -> otherUnpinned.add(pi)
+                }
+            }
+            ArrayList<PackageInfo>(searched.size).apply {
+                if (blockedPinned.isNotEmpty()) addAll(blockedPinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                if (blockedUnpinned.isNotEmpty()) addAll(blockedUnpinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                if (otherPinned.isNotEmpty()) addAll(otherPinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                if (otherUnpinned.isNotEmpty()) addAll(otherUnpinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
+            }
+        }
     }
 
     if (pickingVpn) {
@@ -1509,3 +1544,10 @@ private val FirewallAppMode.label: Int
         FirewallAppMode.ALWAYS_BLOCK -> R.string.firewall_app_always_block
         FirewallAppMode.FOREGROUND_ONLY -> R.string.firewall_app_foreground_only
     }
+
+private data class LabsAppIndex(
+    val system: Set<String>,
+    val user: Set<String>,
+    val disabled: Set<String>,
+    val personalCount: Int
+)

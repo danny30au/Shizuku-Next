@@ -81,7 +81,7 @@ data class ModuleProp(
                 banner = values["banner"],
                 webUi = values["webui"],
                 action = values["action"] ?: DEFAULT_ACTION,
-                usesShellBridge = values["usesshellbridge"]?.lowercase() == "true"
+                usesShellBridge = values["usesshellbridge"]?.equals("true", ignoreCase = true) == true
             )
         }
     }

@@ -346,14 +346,22 @@ object RotationOverride {
 
         if (overrides.isBlank()) return emptySet()
 
-        return overrides
-            .split(',')
-            .mapNotNull { entry ->
-                val name = entry.substringBefore('=').trim()
-                val value = entry.substringAfter('=', "").trim()
-                name.takeIf { it.isNotEmpty() && value == "true" }
+        val result = mutableSetOf<String>()
+        var start = 0
+        val len = overrides.length
+        while (start < len) {
+            val comma = overrides.indexOf(',', start).let { if (it < 0) len else it }
+            val eq = overrides.indexOf('=', start)
+            if (eq > start && eq < comma) {
+                val name = overrides.substring(start, eq).trim()
+                val value = overrides.substring(eq + 1, comma).trim()
+                if (name.isNotEmpty() && value == "true") {
+                    result.add(name)
+                }
             }
-            .toSet()
+            start = comma + 1
+        }
+        return result
     }
 
     // ---- display lock ------------------------------------------------------------
@@ -418,7 +426,10 @@ object RotationOverride {
     }
 
     private fun clearBase() {
-        prefs().edit().remove(PREF_BASE).apply()
+        val preferences = prefs()
+        if (preferences.contains(PREF_BASE)) {
+            preferences.edit().remove(PREF_BASE).apply()
+        }
     }
 
     private fun saveApplied(applied: Applied) {
@@ -427,7 +438,10 @@ object RotationOverride {
     }
 
     private fun clearApplied() {
-        prefs().edit().remove(PREF_APPLIED).apply()
+        val preferences = prefs()
+        if (preferences.contains(PREF_APPLIED)) {
+            preferences.edit().remove(PREF_APPLIED).apply()
+        }
     }
 
     /** `settings get` prints "null" for an unset key; that is not a value to write back. */

@@ -36,10 +36,7 @@ object AccessibilityKeepAlive {
 
     fun pinned(context: Context): Set<String> {
         val raw = prefs(context).getString(KEY_PINNED, null) ?: return emptySet()
-        return raw.split(':')
-            .filter { it.isNotBlank() }
-            .map(::canonicalAccessibilityId)
-            .toSet()
+        return parseColonAccessibilityIds(raw)
     }
 
     fun isPinned(context: Context, id: String): Boolean =
@@ -57,7 +54,12 @@ object AccessibilityKeepAlive {
         writePinned(context, pinned(context) - canonicalAccessibilityId(id))
 
     private fun writePinned(context: Context, ids: Set<String>) {
-        val value = ids.map(::canonicalAccessibilityId).toSet().joinToString(":")
-        prefs(context).edit().putString(KEY_PINNED, value).apply()
+        if (ids.isEmpty()) {
+            prefs(context).edit().putString(KEY_PINNED, "").apply()
+            return
+        }
+        val canonical = HashSet<String>(ids.size * 2)
+        for (id in ids) canonical.add(canonicalAccessibilityId(id))
+        prefs(context).edit().putString(KEY_PINNED, canonical.joinToString(":")).apply()
     }
 }

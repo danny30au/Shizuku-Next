@@ -84,9 +84,17 @@ object ClientWifi {
     @Suppress("DEPRECATION")
     fun isConnected(context: Context): Boolean = runCatching {
         val cm = context.applicationContext
-            .getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            .getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val active = cm.activeNetwork
+        if (active != null &&
+            cm.getNetworkCapabilities(active)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        ) {
+            return true
+        }
         cm.allNetworks.any { network ->
-            cm.getNetworkCapabilities(network)
+            network != active && cm.getNetworkCapabilities(network)
                 ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }
     }.getOrDefault(false)

@@ -1334,10 +1334,11 @@ private fun readSelinuxStatus(): Int? = when (readSelinuxMode()) {
 @StringRes
 private fun readSeccompStatus(): Int? {
     val mode = runCatching {
-        File("/proc/self/status").readLines()
-            .firstOrNull { it.startsWith("Seccomp:") }
-            ?.substringAfter(':')
-            ?.trim()
+        File("/proc/self/status").useLines { lines ->
+            lines.firstOrNull { it.startsWith("Seccomp:") }
+                ?.substringAfter(':')
+                ?.trim()
+        }
     }.getOrNull()
 
     return when (mode) {

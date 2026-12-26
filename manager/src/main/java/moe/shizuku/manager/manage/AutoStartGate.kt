@@ -166,15 +166,38 @@ object AutoStartGate {
         val users = ShizukuSystemApis.getUsersOrNull()?.takeIf { it.isNotEmpty() } ?: return null
         val output = runShellCommand("dumpsys appops --op $OP 2>&1 && echo APPOPS_OK") ?: return null
         val dump = output.takeIf { it.endsWith("\nAPPOPS_OK") }?.let(::parseDump) ?: return null
+        val uidModes = HashMap<String, String>()
+        val pkgModes = HashMap<String, HashMap<String, String>>()
+        var hasNumericUid = false
+        for ((entryKey, mode) in dump) {
+            val uidStr = entryKey.first
+            if (uidStr.isNotEmpty() && uidStr[0] in '0'..'9') hasNumericUid = true
+            val pkgName = entryKey.second
+            if (pkgName == null) {
+                uidModes[uidStr] = mode
+            } else {
+                pkgModes.getOrPut(uidStr) { HashMap() }[pkgName] = mode
+            }
+        }
         return buildMap {
             for (user in users) {
                 val apps = ShizukuSystemApis.getInstalledPackagesAsShellOrNull(0L, user.id) ?: return null
                 for (app in apps) {
                     val uid = app.applicationInfo?.uid ?: continue
                     val l1 = appOpsUidLabel(uid)
-                    val l2 = uid.toString()
-                    val uidMode = dump[l1 to null] ?: dump[l2 to null]
-                    val mode = uidMode ?: dump[l1 to app.packageName] ?: dump[l2 to app.packageName]
+                    var uidMode = uidModes[l1]
+                    var l2: String? = null
+                    if (uidMode == null && hasNumericUid) {
+                        l2 = uid.toString()
+                        uidMode = uidModes[l2]
+                    }
+                    val mode = uidMode
+                        ?: pkgModes[l1]?.get(app.packageName)
+                        ?: if (hasNumericUid) {
+                            pkgModes[l2 ?: uid.toString()]?.get(app.packageName)
+                        } else {
+                            null
+                        }
                     put(FirewallKey.of(user.id, app.packageName), Mode(mode, uidMode != null))
                 }
             }

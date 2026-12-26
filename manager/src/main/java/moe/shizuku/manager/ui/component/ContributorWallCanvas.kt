@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.R
 import kotlin.math.abs
@@ -153,6 +155,7 @@ internal fun ContributorWall(
         // The first answer is the real one rather than "all of them": a wall whose every index
         // starts out marked visible starts every decode at once, including the ones behind the clip
         // - each of those a file read and a decode on the way to drawing somebody's initial.
+        val avatarBasePx = with(density) { AvatarSize.toPx() }
         var avatarPx by remember(geometry, viewport) { mutableIntStateOf(64) }
         var visible by remember(geometry, viewport) {
             val scale = fitScale * zoom()
@@ -162,29 +165,30 @@ internal fun ContributorWall(
                     viewport = viewport,
                     scale = scale,
                     offset = offset,
-                    reach = with(density) { AvatarSize.toPx() } * scale
+                    reach = avatarBasePx * scale
                 )
             )
         }
 
-        LaunchedEffect(geometry, viewport) {
-            while (true) {
-                val scale = fitScale * zoom()
-                val onScreen = onScreenFaces(
-                    geometry = geometry,
-                    viewport = viewport,
-                    scale = scale,
-                    offset = offset,
-                    reach = with(density) { AvatarSize.toPx() } * scale
-                )
-                if (onScreen != visible) visible = onScreen
+        LaunchedEffect(geometry, viewport, fitScale, openingZoom, avatarBasePx) {
+            snapshotFlow { (fitScale * zoom()) to offset }
+                .conflate()
+                .collect { (scale, currentOffset) ->
+                    val onScreen = onScreenFaces(
+                        geometry = geometry,
+                        viewport = viewport,
+                        scale = scale,
+                        offset = currentOffset,
+                        reach = avatarBasePx * scale
+                    )
+                    if (onScreen != visible) visible = onScreen
 
-                val wanted = with(density) { AvatarSize.toPx() * scale }.roundToInt()
-                val bucketed = avatarBucket(wanted)
-                if (bucketed != avatarPx) avatarPx = bucketed
+                    val wanted = (avatarBasePx * scale).roundToInt()
+                    val bucketed = avatarBucket(wanted)
+                    if (bucketed != avatarPx) avatarPx = bucketed
 
-                delay(VISIBILITY_POLL_MS)
-            }
+                    delay(VISIBILITY_POLL_MS)
+                }
         }
 
         // A saved offset can belong to a different viewport - a rotation, or a resized window - and

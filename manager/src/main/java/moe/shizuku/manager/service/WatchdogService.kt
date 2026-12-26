@@ -65,6 +65,36 @@ class WatchdogService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val recoveryWake = Channel<Unit>(Channel.CONFLATED)
+    private val notificationManager by lazy {
+        getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    }
+    private val connectivityManager by lazy {
+        getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }
+    private val launchPendingIntent by lazy {
+        PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+    private val stopPendingIntent by lazy {
+        PendingIntent.getService(
+            this,
+            1,
+            Intent(this, WatchdogService::class.java).apply {
+                action = "ACTION_STOP_SERVICE"
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
     @Volatile
     private var pendingRestart = false
     private var probeJob: Job? = null
@@ -354,7 +384,7 @@ class WatchdogService : Service() {
 
     private fun registerTrustedNetworkObservers() {
         runCatching {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val cm = connectivityManager
             if (cm != null) {
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
@@ -407,8 +437,7 @@ class WatchdogService : Service() {
         wifiReconnectJob = null
         wifiNetworkCallback?.let { callback ->
             runCatching {
-                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                cm?.unregisterNetworkCallback(callback)
+                connectivityManager?.unregisterNetworkCallback(callback)
             }
         }
         wifiNetworkCallback = null
@@ -663,8 +692,18 @@ class WatchdogService : Service() {
         // A notice that the watchdog was not running is answered by the watchdog running: this is
         // every path back in, so clearing it here covers the user's tap, a boot and a start asked
         // for by anything else, without each of them having to remember to.
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .cancel(NOTIFICATION_ID_NOT_RUNNING)
+        notificationManager.createChannelCompat(
+            WATCHDOG_CHANNEL_ID,
+            "Watchdog",
+            NotificationManager.IMPORTANCE_LOW,
+            showBadge = false
+        )
+        notificationManager.createChannelCompat(
+            CRASH_CHANNEL_ID,
+            "Crash Reports",
+            NotificationManager.IMPORTANCE_DEFAULT
+        )
+        notificationManager.cancel(NOTIFICATION_ID_NOT_RUNNING)
         ShizukuStateMachine.addListener(stateListener)
         ContextCompat.registerReceiver(
             this,
@@ -762,43 +801,10 @@ class WatchdogService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun buildNotification(): Notification {
-        // The v2 suffix is the point, not an oversight: a channel's settings are frozen
-        // once it exists, so turning the badge off on the old id would do nothing for
-        // anyone who already has it. The service is always running, so a dot over it says
-        // nothing except that something is permanently there.
-        val channelId = "shizuku_watchdog_v2"
-        val channelName = "Watchdog"
-
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.createChannelCompat(
-            channelId,
-            channelName,
-            NotificationManager.IMPORTANCE_LOW,
-            showBadge = false
-        )
-
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or 
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
-            )
-        }
-        val launchPendingIntent = PendingIntent.getActivity(
-            this, 0, launchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val stopIntent = Intent(this, WatchdogService::class.java).apply {
-            action = "ACTION_STOP_SERVICE"
-        }
-        val stopPendingIntent = PendingIntent.getService(
-            this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
         // Say how Shizuku is running, like every other status notification does.
         val runningMethod = runningMethodLabel()
 
-        return NotificationCompat.Builder(this, channelId)
+        return NotificationCompat.Builder(this, WATCHDOG_CHANNEL_ID)
             .setContentTitle(getString(R.string.watchdog_running))
             .apply { if (runningMethod != null) setContentText(runningMethod) }
             .setSmallIcon(R.drawable.ic_system_icon)
@@ -813,12 +819,6 @@ class WatchdogService : Service() {
     }
 
     private fun showCrashNotification() {
-        val channelId = CRASH_CHANNEL_ID
-        val channelName = "Crash Reports"
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createChannelCompat(channelId, channelName, NotificationManager.IMPORTANCE_DEFAULT)
-
         val learnMoreIntent = Intent(Intent.ACTION_VIEW).apply {
             setData(Uri.parse("https://github.com/thedjchi/Shizuku/wiki#shizuku-keeps-stopping-randomly"))
         }
@@ -827,7 +827,7 @@ class WatchdogService : Service() {
         val disableIntent = SettingsPage.Notifications.NotificationChannel.buildIntent(applicationContext)
         val disablePendingIntent = PendingIntent.getActivity(this, 0, disableIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-        val notification = NotificationCompat.Builder(this, channelId)
+        val notification = NotificationCompat.Builder(this, CRASH_CHANNEL_ID)
             .setContentTitle(getString(R.string.watchdog_shizuku_crashed_title))
             .setContentText(
                 getString(R.string.watchdog_shizuku_crashed_text) + runningMethodSuffix()
@@ -838,7 +838,7 @@ class WatchdogService : Service() {
             .addAction(0, getString(R.string.watchdog_shizuku_crashed_action_turn_off_alerts), disablePendingIntent)
             .build()
 
-        nm.notify(NOTIFICATION_ID_CRASH, notification)
+        notificationManager.notify(NOTIFICATION_ID_CRASH, notification)
     }
 
     /**
@@ -847,9 +847,6 @@ class WatchdogService : Service() {
      * service that came and went on its own reaches anyone.
      */
     private fun showRecoveryNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createChannelCompat(CRASH_CHANNEL_ID, "Crash Reports", NotificationManager.IMPORTANCE_DEFAULT)
-
         val notification = NotificationCompat.Builder(this, CRASH_CHANNEL_ID)
             .setContentTitle(getString(R.string.watchdog_shizuku_recovered_title))
             .setContentText(
@@ -867,9 +864,9 @@ class WatchdogService : Service() {
             .setAutoCancel(true)
             .build()
 
-        nm.notify(NOTIFICATION_ID_RECOVERY, notification)
+        notificationManager.notify(NOTIFICATION_ID_RECOVERY, notification)
         // The alarm it answers is spent either way.
-        nm.cancel(NOTIFICATION_ID_CRASH)
+        notificationManager.cancel(NOTIFICATION_ID_CRASH)
     }
 
     /**
@@ -882,9 +879,6 @@ class WatchdogService : Service() {
      * breaker is meant to stop the app retrying on its own, never to take the decision away.
      */
     private fun showGaveUpNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createChannelCompat(CRASH_CHANNEL_ID, "Crash Reports", NotificationManager.IMPORTANCE_DEFAULT)
-
         val notification = NotificationCompat.Builder(this, CRASH_CHANNEL_ID)
             .setContentTitle(getString(R.string.watchdog_given_up_title))
             .setContentText(
@@ -919,10 +913,10 @@ class WatchdogService : Service() {
             )
             .build()
 
-        nm.notify(NOTIFICATION_ID_GAVE_UP, notification)
+        notificationManager.notify(NOTIFICATION_ID_GAVE_UP, notification)
         // It replaces the crash notice rather than stacking under it: both describe the same
         // outage, and this is the later and more useful word on it.
-        nm.cancel(NOTIFICATION_ID_CRASH)
+        notificationManager.cancel(NOTIFICATION_ID_CRASH)
     }
 
     companion object {
@@ -988,6 +982,13 @@ class WatchdogService : Service() {
         private const val NOTIFICATION_ID_GAVE_UP = 1004
         /** Posted by the alarm backstop when a revive was refused; cleared by [onCreate]. */
         const val NOTIFICATION_ID_NOT_RUNNING = 1005
+        /**
+         * The v2 suffix is the point, not an oversight: a channel's settings are frozen
+         * once it exists, so turning the badge off on the old id would do nothing for
+         * anyone who already has it. The service is always running, so a dot over it says
+         * nothing except that something is permanently there.
+         */
+        private const val WATCHDOG_CHANNEL_ID = "shizuku_watchdog_v2"
         const val CRASH_CHANNEL_ID = "crash_reports"
         const val ACTION_WATCHDOG_CHANGED = "WATCHDOG_CHANGED"
 

@@ -51,6 +51,15 @@ public class Android17Compat {
     private static volatile Object sActivityManager;
     private static volatile boolean sActivityManagerFailed;
 
+    private static volatile boolean sGetPackageInfoFallback;
+    private static volatile boolean sGetApplicationInfoFallback;
+    private static volatile boolean sGetPackagesForUidFallback;
+    private static volatile boolean sCheckPermissionPkgFallback;
+    private static volatile boolean sCheckPermissionPidUidFallback;
+    private static volatile boolean sCheckPermissionUidFallback;
+    private static volatile boolean sGrantPermissionFallback;
+    private static volatile boolean sRevokePermissionFallback;
+
     private static Object packageManager() {
         if (sPackageManager == null && !sPackageManagerFailed) {
             synchronized (Android17Compat.class) {
@@ -109,49 +118,55 @@ public class Android17Compat {
     }
 
     public static PackageInfo getPackageInfo(String packageName, long flags, int userId) {
-        try {
-            return PackageManagerApis.getPackageInfoNoThrow(packageName, flags, userId);
-        } catch (NoSuchMethodError e) {
-            Object pm = packageManager();
-            if (pm != null) {
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        pm,
-                        "getPackageInfo",
-                        new Object[]{packageName, flags, userId},
-                        new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
-                        new Object[]{packageName, (int) flags, userId}
-                );
-                if (outcome.ran) {
-                    return outcome.result instanceof PackageInfo ? (PackageInfo) outcome.result : null;
-                }
-                ServerLog.mark("could not read the package info of " + packageName
-                        + ": no getPackageInfo signature on this platform accepted it");
+        if (!sGetPackageInfoFallback) {
+            try {
+                return PackageManagerApis.getPackageInfoNoThrow(packageName, flags, userId);
+            } catch (NoSuchMethodError e) {
+                sGetPackageInfoFallback = true;
             }
-            return null;
         }
+        Object pm = packageManager();
+        if (pm != null) {
+            BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                    pm,
+                    "getPackageInfo",
+                    new Object[]{packageName, flags, userId},
+                    new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
+                    new Object[]{packageName, (int) flags, userId}
+            );
+            if (outcome.ran) {
+                return outcome.result instanceof PackageInfo ? (PackageInfo) outcome.result : null;
+            }
+            ServerLog.mark("could not read the package info of " + packageName
+                    + ": no getPackageInfo signature on this platform accepted it");
+        }
+        return null;
     }
 
     public static ApplicationInfo getApplicationInfo(String packageName, long flags, int userId) {
-        try {
-            return PackageManagerApis.getApplicationInfoNoThrow(packageName, flags, userId);
-        } catch (NoSuchMethodError e) {
-            Object pm = packageManager();
-            if (pm != null) {
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        pm,
-                        "getApplicationInfo",
-                        new Object[]{packageName, flags, userId},
-                        new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
-                        new Object[]{packageName, (int) flags, userId}
-                );
-                if (outcome.ran) {
-                    return outcome.result instanceof ApplicationInfo ? (ApplicationInfo) outcome.result : null;
-                }
-                ServerLog.mark("could not read the application info of " + packageName
-                        + ": no getApplicationInfo signature on this platform accepted it");
+        if (!sGetApplicationInfoFallback) {
+            try {
+                return PackageManagerApis.getApplicationInfoNoThrow(packageName, flags, userId);
+            } catch (NoSuchMethodError e) {
+                sGetApplicationInfoFallback = true;
             }
-            return null;
         }
+        Object pm = packageManager();
+        if (pm != null) {
+            BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
+                    pm,
+                    "getApplicationInfo",
+                    new Object[]{packageName, flags, userId},
+                    new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
+                    new Object[]{packageName, (int) flags, userId}
+            );
+            if (outcome.ran) {
+                return outcome.result instanceof ApplicationInfo ? (ApplicationInfo) outcome.result : null;
+            }
+            ServerLog.mark("could not read the application info of " + packageName
+                    + ": no getApplicationInfo signature on this platform accepted it");
+        }
+        return null;
     }
 
     /**
@@ -161,9 +176,17 @@ public class Android17Compat {
      * "the UID has no packages" and "the lookup failed", which callers like `UidPackages` rely on.
      */
     public static String[] getPackagesForUid(int uid) {
+        if (!sGetPackagesForUidFallback) {
+            try {
+                return PackageManagerApis.getPackagesForUid(uid);
+            } catch (NoSuchMethodError e) {
+                sGetPackagesForUidFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "getPackagesForUid failed for uid " + uid, tr);
+                return null;
+            }
+        }
         try {
-            return PackageManagerApis.getPackagesForUid(uid);
-        } catch (NoSuchMethodError e) {
             Object pm = packageManager();
             if (pm != null) {
                 BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
@@ -202,9 +225,17 @@ public class Android17Compat {
      * permission problem rather than a programming one.
      */
     public static int checkPermission(String permissionName, String packageName, int userId) {
+        if (!sCheckPermissionPkgFallback) {
+            try {
+                return PermissionManagerApis.checkPermission(permissionName, packageName, userId);
+            } catch (NoSuchMethodError e) {
+                sCheckPermissionPkgFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "checkPermission failed", tr);
+                return android.content.pm.PackageManager.PERMISSION_DENIED;
+            }
+        }
         try {
-            return PermissionManagerApis.checkPermission(permissionName, packageName, userId);
-        } catch (NoSuchMethodError e) {
             Object pm = permissionManager();
             if (pm == null) return android.content.pm.PackageManager.PERMISSION_DENIED;
 
@@ -230,9 +261,17 @@ public class Android17Compat {
 
     /** Whether the process ([pid], [uid]) holds [permissionName], with IActivityManager & UID fallback. */
     public static int checkPermission(String permissionName, int pid, int uid) {
+        if (!sCheckPermissionPidUidFallback) {
+            try {
+                return ActivityManagerApis.checkPermission(permissionName, pid, uid);
+            } catch (NoSuchMethodError e) {
+                sCheckPermissionPidUidFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "checkPermission for pid/uid failed", tr);
+                return android.content.pm.PackageManager.PERMISSION_DENIED;
+            }
+        }
         try {
-            return ActivityManagerApis.checkPermission(permissionName, pid, uid);
-        } catch (NoSuchMethodError e) {
             Object am = activityManager();
             if (am != null) {
                 BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
@@ -254,9 +293,17 @@ public class Android17Compat {
 
     /** Whether the process with [uid] holds [permissionName]. */
     public static int checkPermission(String permissionName, int uid) {
+        if (!sCheckPermissionUidFallback) {
+            try {
+                return PermissionManagerApis.checkPermission(permissionName, uid);
+            } catch (NoSuchMethodError e) {
+                sCheckPermissionUidFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "checkPermission for a uid failed", tr);
+                return android.content.pm.PackageManager.PERMISSION_DENIED;
+            }
+        }
         try {
-            return PermissionManagerApis.checkPermission(permissionName, uid);
-        } catch (NoSuchMethodError e) {
             Object pm = permissionManager();
             if (pm != null) {
                 // The permission manager spells this one checkPermission(permission, deviceId, uid)
@@ -296,10 +343,18 @@ public class Android17Compat {
     /** Grants a runtime permission, and says whether the platform was reached. */
     public static boolean grantRuntimePermission(String packageName, String permissionName,
                                                  int userId) {
+        if (!sGrantPermissionFallback) {
+            try {
+                PermissionManagerApis.grantRuntimePermission(packageName, permissionName, userId);
+                return true;
+            } catch (NoSuchMethodError e) {
+                sGrantPermissionFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "grantRuntimePermission failed", tr);
+                return false;
+            }
+        }
         try {
-            PermissionManagerApis.grantRuntimePermission(packageName, permissionName, userId);
-            return true;
-        } catch (NoSuchMethodError e) {
             Object pm = permissionManager();
             if (pm == null) return false;
 
@@ -327,10 +382,18 @@ public class Android17Compat {
     /** Revokes a runtime permission, and says whether the platform was reached. */
     public static boolean revokeRuntimePermission(String packageName, String permissionName,
                                                   int userId) {
+        if (!sRevokePermissionFallback) {
+            try {
+                PermissionManagerApis.revokeRuntimePermission(packageName, permissionName, userId);
+                return true;
+            } catch (NoSuchMethodError e) {
+                sRevokePermissionFallback = true;
+            } catch (Throwable tr) {
+                Log.w(TAG, "revokeRuntimePermission failed", tr);
+                return false;
+            }
+        }
         try {
-            PermissionManagerApis.revokeRuntimePermission(packageName, permissionName, userId);
-            return true;
-        } catch (NoSuchMethodError e) {
             Object pm = permissionManager();
             if (pm == null) return false;
 

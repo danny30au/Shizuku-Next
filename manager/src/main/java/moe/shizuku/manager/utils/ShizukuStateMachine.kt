@@ -347,7 +347,9 @@ object ShizukuStateMachine {
             grantWriteSecureSettingsIfNeeded()
             grantLocalHotspotPermissionIfNeeded()
             grantLocalNetworkPermissionIfNeeded()
-            grantHidingAccessIfListsAreInUse()
+            afterStartScope.launch {
+                runCatching { grantHidingAccessIfListsAreInUse() }
+            }
         }
         return state
     }

@@ -56,6 +56,7 @@ object PrivateDnsBackup {
 
         val profiles = mutableListOf<PrivateDns.Profile>()
         val seenIds = mutableSetOf<String>()
+        val seenHosts = HashSet<String>()
         var customCount = 0
         var skipped = 0
 
@@ -82,18 +83,23 @@ object PrivateDnsBackup {
                     skipped++
                     continue
                 }
-                val collided = profiles.count {
-                    !it.isPredefined && it.hostname.equals(canonical.hostname, ignoreCase = true)
-                }
-                if (collided > 0) {
+                val hostKey = canonical.hostname.lowercase(Locale.ROOT)
+                val collided = if (hostKey in seenHosts) {
+                    val before = profiles.size
                     profiles.removeAll {
                         !it.isPredefined &&
                             it.hostname.equals(canonical.hostname, ignoreCase = true)
                     }
+                    before - profiles.size
+                } else {
+                    0
+                }
+                if (collided > 0) {
                     customCount -= collided
                     skipped += collided
+                    seenHosts.remove(hostKey)
                 }
-                if (profiles.any { it.hostname.equals(canonical.hostname, ignoreCase = true) }) {
+                if (!seenHosts.add(hostKey)) {
                     skipped++
                     continue
                 }
@@ -107,13 +113,15 @@ object PrivateDnsBackup {
             val name = item.optString("name").trim()
                 .take(PrivateDns.MAX_PROFILE_NAME_LENGTH)
             val hostname = PrivateDns.migrateHostname(item.optString("hostname"))
+            val hostKey = hostname.lowercase(Locale.ROOT)
             if (name.isEmpty() || !PrivateDns.isValidHostname(hostname) ||
                 customCount >= PrivateDns.MAX_CUSTOM_PROFILES ||
-                profiles.any { it.hostname.equals(hostname, ignoreCase = true) }
+                hostKey in seenHosts
             ) {
                 skipped++
                 continue
             }
+            seenHosts.add(hostKey)
 
             // A custom entry may not borrow a built-in id, and a duplicate id gets a fresh one.
             var id = rawId.trim()
@@ -145,6 +153,7 @@ object PrivateDnsBackup {
      */
     private fun decodeQuickSettingBackup(array: JSONArray): Decoded {
         val profiles = mutableListOf<PrivateDns.Profile>()
+        val seenHosts = HashSet<String>()
         var skipped = 0
 
         for (index in 0 until array.length()) {
@@ -158,9 +167,10 @@ object PrivateDnsBackup {
             val label = if (item.isNull("label")) "" else item.optString("label").trim()
             val name = (label.ifEmpty { hostname })
                 .take(PrivateDns.MAX_PROFILE_NAME_LENGTH)
+            val hostKey = hostname.lowercase(Locale.ROOT)
             if (name.isEmpty() || !PrivateDns.isValidHostname(hostname) ||
                 profiles.size >= PrivateDns.MAX_CUSTOM_PROFILES ||
-                profiles.any { it.hostname.equals(hostname, ignoreCase = true) }
+                !seenHosts.add(hostKey)
             ) {
                 skipped++
                 continue
@@ -256,11 +266,15 @@ object PrivateDnsBackup {
         return item
     }
 
-    private fun isoTimestamp(millis: Long): String {
-        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
-        format.timeZone = TimeZone.getTimeZone("UTC")
-        return format.format(Date(millis))
+    private val ISO_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
     }
+
+    private fun isoTimestamp(millis: Long): String =
+        ISO_FORMAT.get()!!.format(Date(millis))
 
     private val LEGACY_ROOT_KEYS = setOf("a", "b", "c", "d", "e", "f")
     private val LEGACY_ENTRY_KEYS = setOf("a", "b", "c", "d", "e", "f")

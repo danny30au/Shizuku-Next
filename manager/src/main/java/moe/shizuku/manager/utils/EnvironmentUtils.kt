@@ -45,12 +45,12 @@ object EnvironmentUtils {
     )
 
     private val cachedIsWatch: Boolean by lazy {
-        appContext.getSystemService(UiModeManager::class.java).currentModeType ==
+        appContext.getSystemService(UiModeManager::class.java)?.currentModeType ==
             Configuration.UI_MODE_TYPE_WATCH
     }
 
     private val cachedIsTelevision: Boolean by lazy {
-        appContext.getSystemService(UiModeManager::class.java).currentModeType ==
+        appContext.getSystemService(UiModeManager::class.java)?.currentModeType ==
             Configuration.UI_MODE_TYPE_TELEVISION ||
             appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     }
@@ -119,9 +119,12 @@ object EnvironmentUtils {
      * production user builds do not. The property is the one adbd reads, with Build.TYPE as a
      * fallback for images where the property is not readable by an app.
      */
-    fun isDebuggableBuild(): Boolean =
+    private val cachedIsDebuggableBuild: Boolean by lazy {
         SystemProperties.getInt("ro.debuggable", 0) == 1 ||
             Build.TYPE == "userdebug" || Build.TYPE == "eng"
+    }
+
+    fun isDebuggableBuild(): Boolean = cachedIsDebuggableBuild
 
     fun getAdbTcpPort(): Int {
         var port = SystemProperties.getInt("service.adb.tcp.port", -1)
@@ -259,12 +262,12 @@ object EnvironmentUtils {
      */
     fun isAdbWifiOverhauled(): Boolean = Build.VERSION.SDK_INT >= 37
 
-    private val connectivityManager: ConnectivityManager by lazy {
+    private val connectivityManager: ConnectivityManager? by lazy {
         appContext.getSystemService(ConnectivityManager::class.java)
     }
 
     fun isWifiConnected(): Boolean {
-        val cm = connectivityManager
+        val cm = connectivityManager ?: return false
         val network = cm.activeNetwork ?: return false
         val capabilities = cm.getNetworkCapabilities(network) ?: return false
         return capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)

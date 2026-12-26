@@ -269,26 +269,30 @@ fun ManageScreen(
 
     // An app that is no longer installed keeps its row but has no application record, so it
     // belongs to neither half it stays reachable through All, where its row says so.
-    val systemPackages = remember(apps) {
-        apps.filter { (it.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0 }
-            .map { it.packageName }.toSet()
+    val (systemPackages, userPackages, disabledPackages, removedPackages, personalCount) = remember(apps) {
+        val system = HashSet<String>()
+        val user = HashSet<String>()
+        val disabled = HashSet<String>()
+        val removed = HashSet<String>()
+        var personal = 0
+        for (pi in apps) {
+            if (pi.isPersonalProfile()) personal++
+            val ai = pi.applicationInfo
+            if (ai == null) {
+                removed.add(pi.firewallKey())
+            } else {
+                if ((ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0) {
+                    system.add(pi.packageName)
+                } else {
+                    user.add(pi.packageName)
+                }
+                if (!ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0) {
+                    disabled.add(pi.packageName)
+                }
+            }
+        }
+        ManageAppIndex(system, user, disabled, removed, personal)
     }
-    val userPackages = remember(apps, systemPackages) {
-        apps.filter { it.applicationInfo != null && it.packageName !in systemPackages }
-            .map { it.packageName }.toSet()
-    }
-    val disabledPackages = remember(apps) {
-        apps.filter {
-            val ai = it.applicationInfo ?: return@filter false
-            !ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
-        }.map { it.packageName }.toSet()
-    }
-    val removedPackages = remember(apps) {
-        apps.filter { it.applicationInfo == null }.map { it.firewallKey() }.toSet()
-    }
-    // A work profile is another Android user, so the uid says which side of the profile
-    // filter a row belongs to.
-    val personalCount = remember(apps) { apps.count { it.isPersonalProfile() } }
     val hasWork = personalCount < apps.size
 
     // Worked out off the main thread, and once per loaded list: it is a package manager
@@ -329,10 +333,19 @@ fun ManageScreen(
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        // The chosen order first, then pinned apps on top of it with a stable sort, so the
-        // order inside each group is still the one that was asked for.
-        filtered.sortedForDisplay(sort.order) { appLabel(pm, it) }
-            .sortedBy { it.firewallKey() !in pinned }
+        // Partition pinned vs unpinned once in O(N) instead of sorting twice and computing
+        // firewallKey() O(N log N) times, preserving sort.order within each group.
+        val (pinnedApps, unpinnedApps) = filtered.partition { it.firewallKey() in pinned }
+        if (pinnedApps.isEmpty()) {
+            unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+        } else if (unpinnedApps.isEmpty()) {
+            pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+        } else {
+            val combined = ArrayList<PackageInfo>(filtered.size)
+            combined.addAll(pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+            combined.addAll(unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+            combined
+        }
     }
 
     if (selecting) {
@@ -441,8 +454,11 @@ fun ManageScreen(
                     // Select all is scoped to what is shown, so a search or filter is a way
                     // to pick a subset instead of having to tap every row. A pinned package
                     // is left out on every profile, which is what a pin means.
-                    val selectableKeys = shown.filter { it.firewallKey() !in pinned }
-                        .mapTo(HashSet()) { it.rowKey() }
+                    val selectableKeys = remember(shown, pinned) {
+                        shown.mapNotNullTo(HashSet()) {
+                            if (it.firewallKey() !in pinned) it.rowKey() else null
+                        }
+                    }
                     val allShownSelected = selectableKeys.isNotEmpty() &&
                         selected.containsAll(selectableKeys)
                     IconButton(
@@ -785,7 +801,7 @@ fun ManageScreen(
                         userId = UserHandleCompat.getUserId(info.applicationInfo?.uid ?: 0),
                         label = appLabel(pm, info)
                     )
-                }.sortedBy { it.label.lowercase() }
+                }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
                 if (targets.isNotEmpty()) {
                     bulkState = BulkState.Confirm(BulkRequest(choice, mode, targets))
                 }
@@ -1133,4 +1149,12 @@ private fun opModeLabel(mode: OpMode): String = stringResource(
         OpMode.IGNORE -> R.string.app_op_mode_ignore
         OpMode.DENY -> R.string.app_op_mode_deny
     }
+)
+
+private data class ManageAppIndex(
+    val system: Set<String>,
+    val user: Set<String>,
+    val disabled: Set<String>,
+    val removed: Set<String>,
+    val personalCount: Int
 )

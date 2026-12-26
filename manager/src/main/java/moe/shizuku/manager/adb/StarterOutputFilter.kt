@@ -19,9 +19,19 @@ private val KEPT_MARKERS = listOf(
     "warn:"
 )
 
+private const val PID_MARKER = "shizuku_server pid is "
+
 internal fun isStarterLineWorthLogging(line: String): Boolean {
     val text = line.trim()
-    return text.isNotEmpty() && KEPT_MARKERS.any { text.contains(it, ignoreCase = true) }
+    return isTrimmedStarterLineWorthLogging(text)
+}
+
+private fun isTrimmedStarterLineWorthLogging(text: String): Boolean {
+    if (text.isEmpty()) return false
+    for (marker in KEPT_MARKERS) {
+        if (text.contains(marker, ignoreCase = true)) return true
+    }
+    return false
 }
 
 /**
@@ -54,10 +64,14 @@ internal class StarterLineBuffer(
 
     private fun accept(line: String) {
         val text = line.trim()
-        text.substringAfter("shizuku_server pid is ", "")
-            .trim()
-            .toIntOrNull()
-            ?.let(onPid)
-        if (isStarterLineWorthLogging(line)) onLine(text)
+        if (text.isEmpty()) return
+        val pidIndex = text.indexOf(PID_MARKER)
+        if (pidIndex >= 0) {
+            text.substring(pidIndex + PID_MARKER.length)
+                .trim()
+                .toIntOrNull()
+                ?.let(onPid)
+        }
+        if (isTrimmedStarterLineWorthLogging(text)) onLine(text)
     }
 }

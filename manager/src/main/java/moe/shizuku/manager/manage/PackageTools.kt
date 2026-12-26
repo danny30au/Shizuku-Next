@@ -225,6 +225,8 @@ object PackageTools {
     private const val PREF_FIREWALL_MOBILE_ONLY = "firewall_mobile_only_packages"
 
     private val pm get() = moe.shizuku.manager.ShizukuApplication.application.packageManager
+    private val DESCRIBED_OP_NAMES = APP_OPS.mapTo(HashSet(APP_OPS.size)) { it.name }
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
     // ---- reading -----------------------------------------------------------------
 
@@ -429,25 +431,29 @@ object PackageTools {
         // The curated ones are always drawn, in the order they are written: an op the platform
         // did not print is shown in its default state rather than dropped, which is how this list
         // behaved before it followed the platform.
-        val described = APP_OPS.map { choice ->
-            AppOp(
-                choice.name,
-                context.getString(choice.label),
-                context.getString(choice.note),
-                modes[choice.name] ?: OpMode.DEFAULT
+        val result = ArrayList<AppOp>(APP_OPS.size + modes.size)
+        for (choice in APP_OPS) {
+            result.add(
+                AppOp(
+                    choice.name,
+                    context.getString(choice.label),
+                    context.getString(choice.note),
+                    modes[choice.name] ?: OpMode.DEFAULT
+                )
             )
         }
 
-        val describedNames = described.mapTo(HashSet()) { it.name }
-        val rest = ArrayList<AppOp>()
+        val describedCount = result.size
         for ((name, mode) in modes) {
-            if (name !in describedNames) {
-                rest.add(AppOp(name, prettyOpName(name), null, mode))
+            if (name !in DESCRIBED_OP_NAMES) {
+                result.add(AppOp(name, prettyOpName(name), null, mode))
             }
         }
-        rest.sortBy { it.name }
+        if (result.size - describedCount > 1) {
+            result.subList(describedCount, result.size).sortBy { it.name }
+        }
 
-        return described + rest
+        return result
     }
 
     /**
@@ -491,12 +497,30 @@ object PackageTools {
      */
     internal fun prettyOpName(name: String): String {
         if (name.isEmpty()) return name
-        if (!name.all { it.isUpperCase() || it == '_' || it.isDigit() }) return name
+        for (i in 0 until name.length) {
+            val c = name[i]
+            if (!c.isUpperCase() && c != '_' && !c.isDigit()) return name
+        }
 
-        val words = name.split('_').filter { it.isNotEmpty() }
-        if (words.isEmpty()) return name
-        return words.joinToString(" ") { it.lowercase() }
-            .replaceFirstChar { it.titlecase() }
+        var hasContent = false
+        var inWord = false
+        val out = StringBuilder(name.length)
+        for (i in 0 until name.length) {
+            val c = name[i]
+            if (c == '_') {
+                if (hasContent) inWord = false
+            } else {
+                if (!inWord && hasContent) out.append(' ')
+                if (!hasContent) {
+                    out.append(c.lowercaseChar().titlecaseChar())
+                    hasContent = true
+                } else {
+                    out.append(c.lowercaseChar())
+                }
+                inWord = true
+            }
+        }
+        return if (hasContent) out.toString() else name
     }
 
     private fun readBucket(context: Context, packageName: String, userId: Int): StandbyBucket? =
@@ -528,19 +552,59 @@ object PackageTools {
         // platform resolved. Comparing the whole uid showed the work copy as restricted while
         // the platform was treating it as unrestricted.
         val appId = UserHandleCompat.getAppId(uid)
-        return output.lineSequence().any { line ->
-            val fields = line.trim().split(',')
-            if (fields.size < 2) return@any false
-            if (fields[1].trim() != packageName) return@any false
-            val listedUid = fields.getOrNull(2)?.trim()?.toIntOrNull()
+        for (line in output.lineSequence()) {
+            val firstComma = line.indexOf(',')
+            if (firstComma < 0) continue
+            val secondComma = line.indexOf(',', firstComma + 1)
+            val pkgEnd = if (secondComma < 0) line.length else secondComma
+            if (!regionEqualsTrimmed(line, firstComma + 1, pkgEnd, packageName)) continue
+            if (secondComma < 0) return true
+            val thirdComma = line.indexOf(',', secondComma + 1)
+            val uidEnd = if (thirdComma < 0) line.length else thirdComma
+            val listedUid = parseTrimmedInt(line, secondComma + 1, uidEnd)
             if (listedUid != null) {
-                UserHandleCompat.getAppId(listedUid) == appId
+                if (UserHandleCompat.getAppId(listedUid) == appId) return true
             } else {
                 // No uid column: the package name is the only identity the list carries, and
                 // an app id is shared by every copy of it.
-                true
+                return true
             }
         }
+        return false
+    }
+
+    private fun regionEqualsTrimmed(line: String, rawStart: Int, rawEnd: Int, expected: String): Boolean {
+        var s = rawStart
+        var e = rawEnd
+        while (s < e && line[s].isWhitespace()) s++
+        while (e > s && line[e - 1].isWhitespace()) e--
+        val len = e - s
+        return len == expected.length && line.regionMatches(s, expected, 0, len)
+    }
+
+    private fun parseTrimmedInt(line: String, rawStart: Int, rawEnd: Int): Int? {
+        var s = rawStart
+        var e = rawEnd
+        while (s < e && line[s].isWhitespace()) s++
+        while (e > s && line[e - 1].isWhitespace()) e--
+        if (s >= e) return null
+        val negative = line[s] == '-'
+        if (negative) {
+            s++
+            if (s >= e) return null
+        } else if (line[s] == '+') {
+            s++
+            if (s >= e) return null
+        }
+        var acc = 0L
+        for (i in s until e) {
+            val d = line[i] - '0'
+            if (d !in 0..9) return null
+            acc = acc * 10 + d
+            if (acc > Int.MAX_VALUE.toLong() + 1L) return null
+        }
+        val value = if (negative) -acc else acc
+        return if (value in Int.MIN_VALUE..Int.MAX_VALUE) value.toInt() else null
     }
 
     /**
@@ -562,9 +626,16 @@ object PackageTools {
             info.signatures?.firstOrNull()?.toByteArray()
         } ?: return null
 
-        MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-            .take(32) + "…"
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        buildString(33) {
+            val count = minOf(16, digest.size)
+            for (i in 0 until count) {
+                val b = digest[i].toInt() and 0xFF
+                append(HEX_CHARS[b ushr 4])
+                append(HEX_CHARS[b and 0x0F])
+            }
+            append('…')
+        }
     }.getOrNull()
 
     /**
@@ -1017,14 +1088,20 @@ object PackageTools {
     fun readOpDeniedInstalledKeys(context: Context, op: String): Set<String> {
         if (!ShizukuStateMachine.isRunning()) return emptySet()
 
-        val installed = InstalledPackages.allUsers(context, 0)
-            .mapNotNull { pi ->
-                pi.applicationInfo?.uid?.let { FirewallKey.fromUid(it, pi.packageName) }
+        val allApps = InstalledPackages.allUsers(context, 0)
+        val installed = HashSet<String>(allApps.size)
+        for (pi in allApps) {
+            val uid = pi.applicationInfo?.uid ?: continue
+            installed.add(FirewallKey.fromUid(uid, pi.packageName))
+        }
+        val result = mutableSetOf<String>()
+        for (user in ShizukuSystemApis.getUsers()) {
+            for (pkg in readOpDenied(op, user.id)) {
+                val key = FirewallKey.of(user.id, pkg)
+                if (key in installed) result.add(key)
             }
-            .toSet()
-        return ShizukuSystemApis.getUsers().flatMap { user ->
-            readOpDenied(op, user.id).map { FirewallKey.of(user.id, it) }
-        }.filterTo(mutableSetOf()) { it in installed }
+        }
+        return result
     }
 
     /**
@@ -1175,12 +1252,15 @@ object PackageTools {
     }
 
     /** The firewall keys the device still has, including work profiles and clones. */
-    private fun installedFirewallKeys(context: Context): Set<String> =
-        InstalledPackages.allUsers(context, 0)
-            .mapNotNull { pi ->
-                pi.applicationInfo?.uid?.let { FirewallKey.fromUid(it, pi.packageName) }
-            }
-            .toSet()
+    private fun installedFirewallKeys(context: Context): Set<String> {
+        val allApps = InstalledPackages.allUsers(context, 0)
+        val keys = HashSet<String>(allApps.size)
+        for (pi in allApps) {
+            val uid = pi.applicationInfo?.uid ?: continue
+            keys.add(FirewallKey.fromUid(uid, pi.packageName))
+        }
+        return keys
+    }
 
     private fun rememberFirewallBlocked(
         context: Context,

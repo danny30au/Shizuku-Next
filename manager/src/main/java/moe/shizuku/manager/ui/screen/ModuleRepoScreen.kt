@@ -582,27 +582,30 @@ private fun BoxScope.RepoBanner(url: String?) {
 
     val image = bitmap ?: return
 
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val scrimBrush = remember(surfaceColor) {
+        Brush.verticalGradient(
+            colors = listOf(
+                surfaceColor.copy(alpha = 0f),
+                surfaceColor.copy(alpha = 0.85f)
+            )
+        )
+    }
+
     Box(modifier = Modifier.matchParentSize()) {
         Image(
             bitmap = image,
             contentDescription = null,
             modifier = Modifier
                 .matchParentSize()
-                .background(MaterialTheme.colorScheme.surface),
+                .background(surfaceColor),
             contentScale = ContentScale.Crop,
             alpha = 0.18f
         )
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0f),
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                        )
-                    )
-                )
+                .background(scrimBrush)
         )
     }
 }
@@ -640,10 +643,10 @@ private data class RepoSort(
     val starsHighToLow: Boolean = false,
 ) {
     fun order(): Comparator<ModuleRepo> = when {
-        zToA -> compareByDescending { it.name.lowercase() }
+        zToA -> Comparator { a, b -> b.name.compareTo(a.name, ignoreCase = true) }
         starsLowToHigh -> compareBy { it.stars }
         starsHighToLow -> compareByDescending { it.stars }
-        else -> compareBy { it.name.lowercase() }
+        else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
     }
 
     fun saved(): RepoSort {

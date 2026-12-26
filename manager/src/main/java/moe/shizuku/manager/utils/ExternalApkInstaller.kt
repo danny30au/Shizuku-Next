@@ -98,8 +98,12 @@ internal object ExternalApkInstaller {
         var remaining = freeSpace
         var containsApk = false
         var bundletool = false
-        for ((index, entry) in zip.entries().asSequence().withIndex()) {
+        val entries = zip.entries()
+        var index = 0
+        while (entries.hasMoreElements()) {
             job.ensureActive()
+            val entry = entries.nextElement()
+            val entryIndex = index++
             if (entry.isDirectory) continue
             if (entry.name == "AndroidManifest.xml") return "apk"
             if (entry.name == "toc.pb") bundletool = true
@@ -109,7 +113,7 @@ internal object ExternalApkInstaller {
             val copies = if (apk) 2 else 1
             remaining = if (entry.size in 0..remaining / copies) remaining - entry.size * copies else 0
             // Looking up the directory must not expand which unnamed archives may be unpacked.
-            if (apk && (index < AppInstall.MAX_PROBE_ENTRIES || suffix in splitTypes)) containsApk = true
+            if (apk && (entryIndex < AppInstall.MAX_PROBE_ENTRIES || suffix in splitTypes)) containsApk = true
         }
         if (!containsApk || suffix == "apk" || remaining == 0L) return null
         // An unnamed bundle is safe to unpack locally, but has no reliable external MIME type.

@@ -339,19 +339,24 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     return@Column
                 }
 
-                val rows = current.items
-                    .filter { query.isBlank() || it.ssid.contains(query, ignoreCase = true) }
-                    // The joined network first, then by name: the order somebody reads a list in
-                    // when one row is the one they came for.
-                    .sortedWith(compareBy({ it.ssid != connected }, { it.ssid.lowercase() }))
-                    .map {
-                        WifiRow(
-                            ssid = it.ssid,
-                            password = it.password,
-                            security = it.security,
-                            id = ids[it.ssid.lowercase()]
-                        )
-                    }
+                val rows = remember(current.items, query, connected, ids) {
+                    current.items
+                        .filter { query.isBlank() || it.ssid.contains(query, ignoreCase = true) }
+                        // The joined network first, then by name: the order somebody reads a list in
+                        // when one row is the one they came for.
+                        .sortedWith { a, b ->
+                            val connDiff = (a.ssid != connected).compareTo(b.ssid != connected)
+                            if (connDiff != 0) connDiff else a.ssid.compareTo(b.ssid, ignoreCase = true)
+                        }
+                        .map {
+                            WifiRow(
+                                ssid = it.ssid,
+                                password = it.password,
+                                security = it.security,
+                                id = ids[it.ssid.lowercase()]
+                            )
+                        }
+                }
 
                 SearchField(query = query, onQuery = { query = it })
 
@@ -383,6 +388,7 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
                         .weight(1f)
                 ) {
                     val listState = rememberLazyListState()
+                    val label = stringResource(R.string.tab_wifi_passwords)
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -397,7 +403,6 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     items(rows, key = { it.ssid }) { network ->
                         val isConnected = network.ssid == connected
                         val isRevealed = network.ssid in revealed
-                        val label = stringResource(R.string.tab_wifi_passwords)
 
                         SegmentedCard {
                             SegmentedListItem(

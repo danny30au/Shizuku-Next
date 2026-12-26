@@ -111,55 +111,61 @@ object ShellSuggestions {
             // shape of the word can tell us. So the apps whose names start with it come after
             // the commands that do, and the card's second line says which is which.
             SuggestionKind.COMMAND -> {
-                val commandMatches = COMMANDS
-                    .filter { it.first.startsWith(token, ignoreCase = true) }
-                    // Shortest first, so the command being typed leads: `du` before `dumpsys`,
-                    // `ls` before `logcat`. The list order is by subject, which is no use here.
-                    .sortedWith(compareBy({ it.first.length }, { it.first }))
-                    .map { ShellSuggestion(it.first, it.second, it.first, SuggestionKind.COMMAND) }
-                if (commandMatches.size >= limit) {
-                    commandMatches.take(limit)
-                } else {
-                    val remaining = limit - commandMatches.size
-                    val packageMatches = source.packages
-                        .asSequence()
-                        .filter { (label, _) -> label.startsWith(token, ignoreCase = true) }
-                        .take(remaining)
-                        .map { (label, packageName) ->
-                            ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE)
-                        }
-                        .toList()
-                    commandMatches + packageMatches
+                val commandMatches = ArrayList<ShellSuggestion>(minOf(limit, COMMANDS_BY_MATCH_ORDER.size))
+                for ((cmd, desc) in COMMANDS_BY_MATCH_ORDER) {
+                    if (cmd.startsWith(token, ignoreCase = true)) {
+                        commandMatches.add(ShellSuggestion(cmd, desc, cmd, SuggestionKind.COMMAND))
+                        if (commandMatches.size >= limit) return commandMatches
+                    }
                 }
+                for ((label, packageName) in source.packages) {
+                    if (label.startsWith(token, ignoreCase = true)) {
+                        commandMatches.add(ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE))
+                        if (commandMatches.size >= limit) break
+                    }
+                }
+                commandMatches
             }
 
-            SuggestionKind.PACKAGE -> source.packages
-                .filter { (label, packageName) ->
-                    packageName.startsWith(token, ignoreCase = true) ||
-                        label.contains(token, ignoreCase = true)
+            SuggestionKind.PACKAGE -> {
+                val prefixMatches = ArrayList<Pair<String, String>>()
+                val otherMatches = ArrayList<Pair<String, String>>()
+                for (entry in source.packages) {
+                    val (label, packageName) = entry
+                    if (packageName.startsWith(token, ignoreCase = true)) {
+                        prefixMatches.add(entry)
+                    } else if (label.contains(token, ignoreCase = true)) {
+                        otherMatches.add(entry)
+                    }
                 }
-                // The ones whose package name starts with what was typed come first: those are
-                // the ones being typed out by hand. Name order within each group, so the row is
-                // the same every time the same thing is typed.
-                .sortedWith(
-                    compareBy(
-                        { (_, packageName) -> if (packageName.startsWith(token, true)) 0 else 1 },
-                        { (_, packageName) -> packageName }
-                    )
-                )
-                .take(limit)
-                .map { (label, packageName) ->
-                    ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE)
+                prefixMatches.sortBy { it.second }
+                val result = ArrayList<ShellSuggestion>(minOf(limit, prefixMatches.size + otherMatches.size))
+                val prefixCount = minOf(limit, prefixMatches.size)
+                for (i in 0 until prefixCount) {
+                    val (label, packageName) = prefixMatches[i]
+                    result.add(ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE))
                 }
+                if (result.size < limit && otherMatches.isNotEmpty()) {
+                    otherMatches.sortBy { it.second }
+                    val remaining = minOf(limit - result.size, otherMatches.size)
+                    for (i in 0 until remaining) {
+                        val (label, packageName) = otherMatches[i]
+                        result.add(ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE))
+                    }
+                }
+                result
+            }
 
-            SuggestionKind.PERMISSION -> source.permissions
-                .asSequence()
-                .filter { it.contains(token, ignoreCase = true) }
-                .take(limit)
-                .map {
-                    ShellSuggestion(it.substringAfterLast('.'), it, it, SuggestionKind.PERMISSION)
+            SuggestionKind.PERMISSION -> {
+                val result = ArrayList<ShellSuggestion>(limit)
+                for (perm in source.permissions) {
+                    if (perm.contains(token, ignoreCase = true)) {
+                        result.add(ShellSuggestion(perm.substringAfterLast('.'), perm, perm, SuggestionKind.PERMISSION))
+                        if (result.size >= limit) break
+                    }
                 }
-                .toList()
+                result
+            }
         }
     }
 
@@ -275,4 +281,8 @@ object ShellSuggestions {
         "reboot" to "restart the device",
         "sh" to "another shell"
     )
+
+    // Pre-sorted so prefix matching stays shortest-first without per-keystroke sorting.
+    private val COMMANDS_BY_MATCH_ORDER: List<Pair<String, String>> =
+        COMMANDS.sortedWith(compareBy({ it.first.length }, { it.first }))
 }

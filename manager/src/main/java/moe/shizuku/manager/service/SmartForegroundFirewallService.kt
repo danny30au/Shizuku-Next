@@ -89,8 +89,7 @@ class SmartForegroundFirewallService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val notifications = getSystemService(NotificationManager::class.java)
-        notifications.createChannelCompat(
+        notificationManager?.createChannelCompat(
             CHANNEL_ID, getString(R.string.firewall_mode_title),
             NotificationManager.IMPORTANCE_LOW, showBadge = false
         )

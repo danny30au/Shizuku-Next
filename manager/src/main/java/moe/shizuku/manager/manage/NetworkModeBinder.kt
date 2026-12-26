@@ -3,7 +3,6 @@ package moe.shizuku.manager.manage
 import android.os.Build
 import android.os.IBinder
 import java.lang.reflect.Method
-import java.util.concurrent.ConcurrentHashMap
 import moe.shizuku.manager.utils.Diag
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
@@ -29,9 +28,15 @@ internal object NetworkModeBinder {
     private val BOOL = Boolean::class.javaPrimitiveType!!
     private val STRING = String::class.java
 
-    private class CachedMethod(val method: Method?)
-
-    private val methodCache = ConcurrentHashMap<String, CachedMethod>()
+    private val SIG_INT = arrayOf(INT)
+    private val SIG_INT_INT = arrayOf(INT, INT)
+    private val SIG_INT_STR = arrayOf(INT, STRING)
+    private val SIG_INT_INT_STR = arrayOf(INT, INT, STRING)
+    private val SIG_INT_LONG = arrayOf(INT, LONG)
+    private val SIG_INT_INT_LONG = arrayOf(INT, INT, LONG)
+    private val SIG_INT_INT_LONG_STR = arrayOf(INT, INT, LONG, STRING)
+    private val SIG_BOOL = arrayOf(BOOL)
+    private val SIG_INT_BOOL = arrayOf(INT, BOOL)
 
     private val telephonyApiClass: Class<*>? by lazy {
         runCatching { Class.forName("com.android.internal.telephony.ITelephony") }.getOrNull()
@@ -54,6 +59,33 @@ internal object NetworkModeBinder {
         }.getOrNull()
     }
 
+    private val getAllowedNetworkTypesMethod: Method? by lazy {
+        telephonyApiClass?.let {
+            resolveMethod(it, "getAllowedNetworkTypesForReason", SIG_INT_INT, SIG_INT_INT_STR, SIG_INT)
+        }
+    }
+    private val getPreferredNetworkTypeMethod: Method? by lazy {
+        telephonyApiClass?.let {
+            resolveMethod(it, "getPreferredNetworkType", SIG_INT, SIG_INT_STR)
+        }
+    }
+    private val setAllowedNetworkTypesMethod: Method? by lazy {
+        telephonyApiClass?.let {
+            resolveMethod(it, "setAllowedNetworkTypesForReason", SIG_INT_INT_LONG, SIG_INT_INT_LONG_STR, SIG_INT_LONG)
+        }
+    }
+    private val setPreferredNetworkTypeMethod: Method? by lazy {
+        telephonyApiClass?.let {
+            resolveMethod(it, "setPreferredNetworkType", SIG_INT_INT, SIG_INT_INT_STR)
+        }
+    }
+    private val notifyCarrierNetworkChangeMethod: Method? by lazy {
+        registryApiClass?.let { api ->
+            resolveMethod(api, "notifyCarrierNetworkChangeWithSubId", SIG_INT_BOOL)
+                ?: resolveMethod(api, "notifyCarrierNetworkChange", SIG_BOOL)
+        }
+    }
+
     /**
      * Whether the Shizuku server is up.
      *
@@ -68,30 +100,21 @@ internal object NetworkModeBinder {
     fun readMode(subId: Int, packageName: String): NetworkMode? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val value = withPhone { phone ->
-                val method = findMethod(
-                    telephonyApi(),
-                    "getAllowedNetworkTypesForReason",
-                    sig(INT, INT),
-                    sig(INT, INT, STRING),
-                    sig(INT)
-                ) ?: return@withPhone null
-                val args: Array<Any> = when (method.parameterTypes.size) {
-                    2 -> arrayOf(subId, REASON_USER)
-                    3 -> arrayOf(subId, REASON_USER, packageName)
-                    else -> arrayOf(subId)
+                telephonyApi()
+                val method = getAllowedNetworkTypesMethod ?: return@withPhone null
+                val result = when (method.parameterTypes.size) {
+                    2 -> method.invoke(phone, subId, REASON_USER)
+                    3 -> method.invoke(phone, subId, REASON_USER, packageName)
+                    else -> method.invoke(phone, subId)
                 }
-                method.invoke(phone, *args) as? Number
+                result as? Number
             } ?: return null
             return NetworkMode.fromMask(value.toLong()).takeIf { it != NetworkMode.UNKNOWN }
         }
 
         val legacy = withPhone { phone ->
-            val method = findMethod(
-                telephonyApi(),
-                "getPreferredNetworkType",
-                sig(INT),
-                sig(INT, STRING)
-            ) ?: return@withPhone null
+            telephonyApi()
+            val method = getPreferredNetworkTypeMethod ?: return@withPhone null
             val result = if (method.parameterTypes.size == 1) {
                 method.invoke(phone, subId)
             } else {
@@ -105,39 +128,26 @@ internal object NetworkModeBinder {
     /** Applies an allowed-network [bitmask] on Android 12 and newer. */
     fun setMask(subId: Int, bitmask: Long, packageName: String): Boolean =
         withPhone { phone ->
-            val method = findMethod(
-                telephonyApi(),
-                "setAllowedNetworkTypesForReason",
-                sig(INT, INT, LONG),
-                sig(INT, INT, LONG, STRING),
-                sig(INT, LONG)
-            ) ?: return@withPhone false
-
-            val args: Array<Any> = when (method.parameterTypes.size) {
-                3 -> arrayOf(subId, REASON_USER, bitmask)
-                4 -> arrayOf(subId, REASON_USER, bitmask, packageName)
-                else -> arrayOf(subId, bitmask)
+            telephonyApi()
+            val method = setAllowedNetworkTypesMethod ?: return@withPhone false
+            val result = when (method.parameterTypes.size) {
+                3 -> method.invoke(phone, subId, REASON_USER, bitmask)
+                4 -> method.invoke(phone, subId, REASON_USER, bitmask, packageName)
+                else -> method.invoke(phone, subId, bitmask)
             }
-            val result = method.invoke(phone, *args)
             !(result is Boolean && !result)
         } ?: false
 
     /** Applies a legacy preferred-network mode below Android 12. */
     fun setLegacy(subId: Int, legacyMode: Int, packageName: String): Boolean =
         withPhone { phone ->
-            val method = findMethod(
-                telephonyApi(),
-                "setPreferredNetworkType",
-                sig(INT, INT),
-                sig(INT, INT, STRING)
-            ) ?: return@withPhone false
-
-            val args: Array<Any> = if (method.parameterTypes.size == 2) {
-                arrayOf(subId, legacyMode)
+            telephonyApi()
+            val method = setPreferredNetworkTypeMethod ?: return@withPhone false
+            val result = if (method.parameterTypes.size == 2) {
+                method.invoke(phone, subId, legacyMode)
             } else {
-                arrayOf(subId, legacyMode, packageName)
+                method.invoke(phone, subId, legacyMode, packageName)
             }
-            val result = method.invoke(phone, *args)
             !(result is Boolean && !result)
         } ?: false
 
@@ -152,10 +162,7 @@ internal object NetworkModeBinder {
             val raw = SystemServiceHelper.getSystemService("telephony.registry") ?: return@runCatching
             if (!raw.pingBinder()) return@runCatching
             val registry = registryAsInterface?.invoke(null, ShizukuBinderWrapper(raw)) ?: return@runCatching
-            val api = registryApiClass ?: return@runCatching
-            val method = findMethod(api, "notifyCarrierNetworkChangeWithSubId", sig(INT, BOOL))
-                ?: findMethod(api, "notifyCarrierNetworkChange", sig(BOOL))
-                ?: return@runCatching
+            val method = notifyCarrierNetworkChangeMethod ?: return@runCatching
             if (method.parameterTypes.size == 2) {
                 method.invoke(registry, subId, true)
                 try {
@@ -193,27 +200,19 @@ internal object NetworkModeBinder {
         }.onFailure { Diag.warn(TAG, "Phone interface call failed", it) }.getOrNull()
     }
 
-    private fun sig(vararg types: Class<*>): Array<Class<*>> = arrayOf(*types)
-
-    private fun findMethod(
+    private fun resolveMethod(
         type: Class<*>,
         name: String,
         vararg signatures: Array<Class<*>>
     ): Method? {
-        val sigKey = signatures.joinToString(",") { s -> s.joinToString("+") { it.name } }
-        val cacheKey = "${type.name}#$name#$sigKey"
-        methodCache[cacheKey]?.let { return it.method }
         val declared = type.declaredMethods
-        var resolved: Method? = null
         for (signature in signatures) {
             val method = declared.firstOrNull {
                 it.name == name && it.parameterTypes.contentEquals(signature)
             } ?: continue
             runCatching { method.isAccessible = true }
-            resolved = method
-            break
+            return method
         }
-        methodCache.putIfAbsent(cacheKey, CachedMethod(resolved))
-        return resolved
+        return null
     }
 }

@@ -56,6 +56,7 @@ object ShizukuReceiverStarter {
 
     const val NOTIFICATION_ID = 1447
     private const val CHANNEL_ID = "AdbStartWorker"
+    @Volatile private var notificationChannelCreated = false
 
     /** Root starts probe a shell and may wait for adbd to come back; never on the caller's thread. */
     private val rootScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -602,11 +603,14 @@ object ShizukuReceiverStarter {
         forceNormal: Boolean = false
     ): Notification {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        nm?.createChannelCompat(
-            CHANNEL_ID,
-            context.getString(R.string.wadb_notification_title),
-            NotificationManager.IMPORTANCE_LOW
-        )
+        if (nm != null && !notificationChannelCreated) {
+            nm.createChannelCompat(
+                CHANNEL_ID,
+                context.getString(R.string.wadb_notification_title),
+                NotificationManager.IMPORTANCE_LOW
+            )
+            notificationChannelCreated = true
+        }
 
         val cancelIntent = Intent(context, NotifCancelReceiver::class.java)
         val cancelPendingIntent = PendingIntent.getBroadcast(
@@ -635,12 +639,8 @@ object ShizukuReceiverStarter {
 
         val nb = NotificationCompat.Builder(context, CHANNEL_ID)
 
-        // Say which method this start is using, next to the state, so the notification
-        // answers "over wireless, USB, system or root?" on its own.
-        nb.setContentText(
-            listOfNotNull(context.getString(startMethodLabelRes(startMethod)), msg)
-                .joinToString(" · ")
-        )
+        val methodLabel = context.getString(startMethodLabelRes(startMethod))
+        nb.setContentText(if (msg != null) "$methodLabel · $msg" else methodLabel)
 
         return nb
             .setSmallIcon(R.drawable.ic_system_icon)
@@ -726,8 +726,11 @@ object ShizukuReceiverStarter {
                     val deadline = SystemClock.elapsedRealtime() + ShizukuStateMachine.STARTING_GRACE_MS
                     val result = Shell.cmd(Starter.internalCommand).exec()
                     check(result.isSuccess) { "Root starter failed" }
-                    pid = result.out.firstNotNullOfOrNull {
-                        it.substringAfter("shizuku_server pid is ", "").trim().toIntOrNull()
+                    val marker = "shizuku_server pid is "
+                    pid = result.out.firstNotNullOfOrNull { line ->
+                        val idx = line.indexOf(marker)
+                        if (idx < 0) null
+                        else line.substring(idx + marker.length).trim().toIntOrNull()
                     }
                     if (pid != null && probeGeneration.get() == generation) {
                         activeRootPid = generation to pid

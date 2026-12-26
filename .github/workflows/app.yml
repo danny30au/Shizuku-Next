@@ -359,26 +359,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.build.outputs.versionName }}
         run: |
-          FLAGS="--draft"
-          [ "${{ inputs.prerelease }}" = "true" ] && FLAGS="$FLAGS --prerelease"
+          TARGET=$(git rev-parse HEAD)
+          FLAGS=(--draft --target "$TARGET")
+          [ "${{ inputs.prerelease }}" = "true" ] && FLAGS+=(--prerelease)
 
           # Fall back to GitHub's own notes when there is nothing to describe, so a draft
-          # is never published with an empty body.
-          if [ -s release-notes.md ]; then
-            NOTES="--notes-file release-notes.md"
-          else
+          # is never published with an empty body. Using the API also works when editing
+          # an existing release, where `gh release edit` does not accept `--generate-notes`.
+          if [ ! -s release-notes.md ]; then
             echo "no changelog from commits, asking GitHub for notes"
-            NOTES="--generate-notes"
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$RELEASE_VERSION" \
+              -f target_commitish="$TARGET" \
+              --jq .body > release-notes.md || true
           fi
 
           # The version is the name too: a release left unnamed shows as "Draft" in the
           # list, which reads as a missing title rather than an intentional one.
           if gh release view "$RELEASE_VERSION" --json id > /dev/null 2>&1; then
-            # A re-run for the same version: refresh the name, notes and APKs.
-            gh release edit "$RELEASE_VERSION" --title "$RELEASE_VERSION" $NOTES $FLAGS
+            # A re-run for the same version: refresh the target, name, notes and APKs.
+            NOTES=()
+            [ -s release-notes.md ] && NOTES=(--notes-file release-notes.md)
+            gh release edit "$RELEASE_VERSION" --title "$RELEASE_VERSION" "${NOTES[@]}" "${FLAGS[@]}"
             gh release upload "$RELEASE_VERSION" files/*.apk --clobber
           else
-            gh release create "$RELEASE_VERSION" files/*.apk --title "$RELEASE_VERSION" $NOTES $FLAGS
+            if [ -s release-notes.md ]; then
+              NOTES=(--notes-file release-notes.md)
+            else
+              NOTES=(--generate-notes)
+            fi
+            gh release create "$RELEASE_VERSION" files/*.apk --title "$RELEASE_VERSION" "${NOTES[@]}" "${FLAGS[@]}"
           fi
 
       # Added after the release exists so it also lands on a release whose notes
@@ -404,4 +414,4 @@ jobs:
             BODY=$(printf '%s\n\n%s' "$BODY" "$VIRUSTOTAL_STATS")
           fi
 
-          gh release edit "$RELEASE_VERSION" --notes "$BODY"
+          gh release edit "$RELEASE_VERSION" --target "$(git rev-parse HEAD)" --notes "$BODY"

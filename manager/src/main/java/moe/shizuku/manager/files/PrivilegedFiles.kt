@@ -94,7 +94,7 @@ object PrivilegedFiles {
     /** Number of binder calls currently executing or awaiting a bind. */
     private val activeCalls = AtomicInteger(0)
 
-    private val connection = object : ServiceConnection {
+    private val connection: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, newBinder: IBinder) {
             val connected = IPrivilegedFiles.Stub.asInterface(newBinder)
             val recipient = IBinder.DeathRecipient { drop(newBinder) }

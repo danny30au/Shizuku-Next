@@ -34,14 +34,18 @@ class AdbMdns(
 
     private val appContext = context.applicationContext
 
+    private val stateLock = Any()
+
     @Volatile
     private var running = false
 
-    @Volatile
     private var discoveryActive = false
 
     @Volatile
     private var usingSystemPicker = false
+
+    @Volatile
+    private var searchGeneration = 0L
 
     @Volatile
     private var serviceName: String? = null
@@ -51,8 +55,7 @@ class AdbMdns(
 
     // A fresh one for every search: NsdManager refuses a listener it has not finished with, and a
     // search that is stopped and started again straight away has not finished with the last one.
-    @Volatile
-    private var listener = DiscoveryListener(this)
+    private var listener: DiscoveryListener? = null
     private val nsdManager: NsdManager = context.applicationContext.getSystemService(NsdManager::class.java)
 
     /**
@@ -74,13 +77,18 @@ class AdbMdns(
     private val notifyLock = Any()
 
     fun start() {
-        if (running) return
-        running = true
-        usingSystemPicker = false
-        discoveryActive = false
-        lastNotified = null
-        val currentListener = DiscoveryListener(this)
-        listener = currentListener
+        val currentListener: DiscoveryListener
+        synchronized(stateLock) {
+            if (running) return
+            running = true
+            usingSystemPicker = false
+            discoveryActive = false
+            serviceName = null
+            lastNotified = null
+            searchGeneration++
+            currentListener = DiscoveryListener(this)
+            listener = currentListener
+        }
 
         val hasLocalNetworkPermission = localNetworkPermission()?.let {
             appContext.hasPermission(it)
@@ -98,24 +106,38 @@ class AdbMdns(
                 listener = currentListener
             )
             if (pickerResult == Android17NsdCompat.PickerDiscoveryResult.STARTED) {
-                usingSystemPicker = true
-                discoveryActive = true
-                if (!running) {
-                    usingSystemPicker = false
-                    discoveryActive = false
+                val shouldStop = synchronized(stateLock) {
+                    if (running && listener === currentListener) {
+                        usingSystemPicker = true
+                        discoveryActive = true
+                        false
+                    } else {
+                        true
+                    }
+                }
+                if (shouldStop) {
                     runCatching { nsdManager.stopServiceDiscovery(currentListener) }
                 }
                 return
             }
         }
 
-        if (!running) return
+        val proceed = synchronized(stateLock) {
+            if (running && listener === currentListener) {
+                discoveryActive = true
+                true
+            } else {
+                false
+            }
+        }
+        if (!proceed) return
 
         try {
-            discoveryActive = true
             nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, currentListener)
-            if (!running) {
-                discoveryActive = false
+            val shouldStop = synchronized(stateLock) {
+                !running || listener !== currentListener
+            }
+            if (shouldStop) {
                 runCatching { nsdManager.stopServiceDiscovery(currentListener) }
             }
         } catch (e: Exception) {
@@ -123,19 +145,32 @@ class AdbMdns(
             // this set made every later start() in this instance return as if the search were
             // under way, and the start that needed it waited out its whole timeout.
             Log.w(TAG, "onStartDiscoveryFailed: $serviceType", e)
-            discoveryActive = false
-            running = false
+            synchronized(stateLock) {
+                if (listener === currentListener) {
+                    discoveryActive = false
+                    running = false
+                    listener = null
+                    searchGeneration++
+                }
+            }
         }
     }
 
     fun stop() {
-        if (!running) return
-        running = false
-        usingSystemPicker = false
-        val shouldStopDiscovery = discoveryActive
-        val currentListener = listener
-        discoveryActive = false
-        lastNotified = null
+        val currentListener: DiscoveryListener?
+        val shouldStopDiscovery: Boolean
+        synchronized(stateLock) {
+            if (!running) return
+            running = false
+            usingSystemPicker = false
+            shouldStopDiscovery = discoveryActive
+            currentListener = listener
+            discoveryActive = false
+            listener = null
+            searchGeneration++
+            serviceName = null
+            lastNotified = null
+        }
         // Anything still queued belongs to a search that is over, and resolving it would hand
         // a closed flow a port it can no longer use.
         val callbacksToUnregister: List<Any>
@@ -153,7 +188,7 @@ class AdbMdns(
                 unregisterServiceInfoCallbackApi34(cb)
             }
         }
-        if (!shouldStopDiscovery) return
+        if (!shouldStopDiscovery || currentListener == null) return
         // Asked for whether or not the started callback has arrived yet: discovery can be
         // starting when this is called, and the request to stop it is what ends it either way.
         // The old check only stopped a search this class had been told had started, so a stop
@@ -165,15 +200,19 @@ class AdbMdns(
         }
     }
 
-    private fun onServiceFound(info: NsdServiceInfo) {
+    private fun onServiceFound(source: DiscoveryListener, info: NsdServiceInfo) {
+        val generation = synchronized(stateLock) {
+            if (!running || listener !== source) return
+            searchGeneration
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            registerServiceInfoCallbackApi34(info)
+            registerServiceInfoCallbackApi34(info, generation)
             return
         }
         synchronized(resolveLock) {
-            if (!running) return
+            if (!running || searchGeneration != generation) return
             if (pendingResolve == null) {
-                resolve(info)
+                resolve(info, generation)
             } else if (resolveQueue.size < MAX_RESOLVE_QUEUE) {
                 resolveQueue.add(info)
             }
@@ -181,11 +220,11 @@ class AdbMdns(
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private fun registerServiceInfoCallbackApi34(info: NsdServiceInfo) {
+    private fun registerServiceInfoCallbackApi34(info: NsdServiceInfo, generation: Long) {
         val name = info.serviceName ?: return
-        val callback = Api34ServiceInfoCallback(this, name)
+        val callback = Api34ServiceInfoCallback(this, name, generation)
         val registered = synchronized(resolveLock) {
-            if (!running) return
+            if (!running || searchGeneration != generation) return
             if (serviceInfoCallbacks.containsKey(name) || serviceInfoCallbacks.size >= MAX_RESOLVE_QUEUE) {
                 false
             } else {
@@ -197,7 +236,11 @@ class AdbMdns(
         try {
             nsdManager.registerServiceInfoCallback(info, Dispatchers.IO.asExecutor(), callback)
             val stale = synchronized(resolveLock) {
-                !running || serviceInfoCallbacks[name] !== callback
+                val isStale = !running || searchGeneration != generation || serviceInfoCallbacks[name] !== callback
+                if (isStale && serviceInfoCallbacks[name] === callback) {
+                    serviceInfoCallbacks.remove(name)
+                }
+                isStale
             }
             if (stale) {
                 unregisterServiceInfoCallbackApi34(callback)
@@ -226,85 +269,110 @@ class AdbMdns(
      * a service that will never answer.
      */
     @Suppress("DEPRECATION")
-    private fun resolve(info: NsdServiceInfo) {
+    private fun resolve(info: NsdServiceInfo, generation: Long) {
         pendingResolve = info
         try {
-            nsdManager.resolveService(info, ResolveListener(this))
+            nsdManager.resolveService(info, ResolveListener(this, generation))
         } catch (e: Exception) {
             Log.w(TAG, "onResolveFailed: ${info.serviceName}", e)
-            drainResolveQueue()
+            drainResolveQueue(generation)
         }
     }
 
-    private fun onResolveFailed() {
-        drainResolveQueue()
+    private fun onResolveFailed(generation: Long) {
+        drainResolveQueue(generation)
     }
 
-    private fun drainResolveQueue() {
+    private fun drainResolveQueue(generation: Long) {
         synchronized(resolveLock) {
+            if (searchGeneration != generation) return
             pendingResolve = null
             if (!running) {
                 resolveQueue.clear()
                 return
             }
             val next = resolveQueue.poll() ?: return
-            resolve(next)
+            resolve(next, generation)
         }
     }
 
-    private fun onServiceLost(info: NsdServiceInfo) {
+    private fun onServiceLost(source: DiscoveryListener, info: NsdServiceInfo) {
+        val generation = synchronized(stateLock) {
+            if (!running || listener !== source) return
+            searchGeneration
+        }
         val name = info.serviceName
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && name != null) {
-            val removed = synchronized(resolveLock) { serviceInfoCallbacks.remove(name) }
+            val removed = synchronized(resolveLock) {
+                if (searchGeneration == generation) serviceInfoCallbacks.remove(name) else null
+            }
             if (removed != null) {
                 unregisterServiceInfoCallbackApi34(removed)
             }
         }
         synchronized(notifyLock) {
-            if (running && name == serviceName) {
+            if (running && searchGeneration == generation && name == serviceName) {
                 lastNotified = null
                 observer.onChanged("" to -1)
             }
         }
     }
 
-    private fun onStartDiscoveryFailed() {
-        discoveryActive = false
-        running = false
+    private fun onStartDiscoveryFailed(source: DiscoveryListener) {
+        synchronized(stateLock) {
+            if (listener !== source) return
+            discoveryActive = false
+            running = false
+            listener = null
+            searchGeneration++
+        }
     }
 
-    private fun onDiscoveryStopped() {
+    private fun onDiscoveryStopped(source: DiscoveryListener) {
         // FLAG_SHOW_PICKER auto-stops discovery once the user picks a service or dismisses the
         // picker. Keep `running` true so any in-flight ServiceInfoCallback resolution still
         // delivers the resolved port, while avoiding a redundant stopServiceDiscovery() call.
-        discoveryActive = false
+        synchronized(stateLock) {
+            if (listener !== source) return
+            discoveryActive = false
+        }
     }
 
-    private fun onServiceResolved(resolvedService: NsdServiceInfo) {
+    private fun onServiceResolved(resolvedService: NsdServiceInfo, generation: Long) {
         try {
-            if (!running) return
+            if (!running || searchGeneration != generation) return
             @Suppress("DEPRECATION")
             val host = resolvedService.host?.hostAddress ?: return
-            notifyIfLocalAndListening(resolvedService.serviceName, listOf(host), resolvedService.port)
+            notifyIfLocalAndListening(
+                resolvedService.serviceName,
+                listOf(host),
+                resolvedService.port,
+                generation
+            )
         } finally {
-            drainResolveQueue()
+            drainResolveQueue(generation)
         }
     }
 
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private fun onServiceUpdatedApi34(resolvedService: NsdServiceInfo) {
-        if (!running) return
+    private fun onServiceUpdatedApi34(resolvedService: NsdServiceInfo, generation: Long) {
+        if (!running || searchGeneration != generation) return
         val candidates = resolvedService.hostAddresses
             .mapNotNull { it.hostAddress }
             .ifEmpty {
                 @Suppress("DEPRECATION")
                 listOfNotNull(resolvedService.host?.hostAddress)
             }
-        notifyIfLocalAndListening(resolvedService.serviceName, candidates, resolvedService.port)
+        notifyIfLocalAndListening(resolvedService.serviceName, candidates, resolvedService.port, generation)
     }
 
-    private fun notifyIfLocalAndListening(name: String?, candidates: List<String>, port: Int) {
-        if (!running || candidates.isEmpty() || port !in 1..65535) return
+    private fun notifyIfLocalAndListening(
+        name: String?,
+        candidates: List<String>,
+        port: Int,
+        generation: Long
+    ) {
+        if (!running || searchGeneration != generation || candidates.isEmpty() || port !in 1..65535) return
         val localAddresses = collectLocalAddresses()
         val loopbackBound = isAddressPortBound("127.0.0.1", port)
         val host = resolveTargetHost(
@@ -314,10 +382,10 @@ class AdbMdns(
             loopbackPortBound = loopbackBound
         ) ?: return
         val listening = loopbackBound || (host != "127.0.0.1" && isAddressPortBound(host, port))
-        if (!running || !listening) return
+        if (!running || searchGeneration != generation || !listening) return
         val pair = host to port
         synchronized(notifyLock) {
-            if (!running || pair == lastNotified) return
+            if (!running || searchGeneration != generation || pair == lastNotified) return
             serviceName = name
             lastNotified = pair
             observer.onChanged(pair)
@@ -355,12 +423,12 @@ class AdbMdns(
 
         override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
             Log.v(TAG, "onStartDiscoveryFailed: $serviceType, $errorCode")
-            adbMdns.onStartDiscoveryFailed()
+            adbMdns.onStartDiscoveryFailed(this)
         }
 
         override fun onDiscoveryStopped(serviceType: String) {
             Log.v(TAG, "onDiscoveryStopped: $serviceType")
-            adbMdns.onDiscoveryStopped()
+            adbMdns.onDiscoveryStopped(this)
         }
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
@@ -370,24 +438,27 @@ class AdbMdns(
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
             Log.v(TAG, "onServiceFound: ${serviceInfo.serviceName}")
 
-            adbMdns.onServiceFound(serviceInfo)
+            adbMdns.onServiceFound(this, serviceInfo)
         }
 
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
             Log.v(TAG, "onServiceLost: ${serviceInfo.serviceName}")
 
-            adbMdns.onServiceLost(serviceInfo)
+            adbMdns.onServiceLost(this, serviceInfo)
         }
     }
 
-    internal class ResolveListener(private val adbMdns: AdbMdns) : NsdManager.ResolveListener {
+    internal class ResolveListener(
+        private val adbMdns: AdbMdns,
+        private val generation: Long
+    ) : NsdManager.ResolveListener {
         override fun onResolveFailed(nsdServiceInfo: NsdServiceInfo, i: Int) {
             Log.w(TAG, "onResolveFailed: ${nsdServiceInfo.serviceName}, code=$i")
-            adbMdns.onResolveFailed()
+            adbMdns.onResolveFailed(generation)
         }
 
         override fun onServiceResolved(nsdServiceInfo: NsdServiceInfo) {
-            adbMdns.onServiceResolved(nsdServiceInfo)
+            adbMdns.onServiceResolved(nsdServiceInfo, generation)
         }
 
     }
@@ -395,7 +466,8 @@ class AdbMdns(
     @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
     internal class Api34ServiceInfoCallback(
         private val adbMdns: AdbMdns,
-        private val name: String
+        private val name: String,
+        private val generation: Long
     ) : NsdManager.ServiceInfoCallback {
         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
             Log.w(TAG, "onServiceInfoCallbackRegistrationFailed: $name, code=$errorCode")
@@ -407,7 +479,13 @@ class AdbMdns(
         }
 
         override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
-            adbMdns.onServiceUpdatedApi34(serviceInfo)
+            val active = synchronized(adbMdns.resolveLock) {
+                adbMdns.running &&
+                    adbMdns.searchGeneration == generation &&
+                    adbMdns.serviceInfoCallbacks[name] === this
+            }
+            if (!active) return
+            adbMdns.onServiceUpdatedApi34(serviceInfo, generation)
         }
 
         override fun onServiceLost() {
@@ -421,8 +499,9 @@ class AdbMdns(
             if (removed != null) {
                 adbMdns.unregisterServiceInfoCallbackApi34(removed)
             }
+            if (removed == null) return
             synchronized(adbMdns.notifyLock) {
-                if (adbMdns.running && name == adbMdns.serviceName) {
+                if (adbMdns.running && adbMdns.searchGeneration == generation && name == adbMdns.serviceName) {
                     adbMdns.lastNotified = null
                     adbMdns.observer.onChanged("" to -1)
                 }

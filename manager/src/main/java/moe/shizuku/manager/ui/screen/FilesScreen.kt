@@ -180,9 +180,11 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
     // about, where this runs the command itself.
     var installing by remember { mutableStateOf<ExternalApkInstaller.Source?>(null) }
     var probe by remember { mutableStateOf<Job?>(null) }
-    // Files can leave composition before InstallerScreen takes ownership of the snapshot.
+    // Files can leave composition before InstallerScreen takes ownership of the snapshot, or while
+    // a blocking FileOperations copy/move/compress/extract is pumping ParcelFileDescriptors on IO.
     DisposableEffect(Unit) {
         onDispose {
+            cancelling.set(true)
             probe?.cancel()
             probe = null
             installing?.release()

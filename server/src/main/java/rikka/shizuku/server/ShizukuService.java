@@ -254,11 +254,14 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         ServerLog.mark("user 0 had not unlocked at start-up: the clients get the binder again when it does");
         final long giveUpAt = SystemClock.uptimeMillis() + UNLOCK_SWEEP_GIVE_UP_MS;
         mainHandler.postDelayed(new Runnable() {
+            private int attempts = 0;
+
             @Override
             public void run() {
                 if (Boolean.FALSE.equals(UsersCompat.isUserUnlocked(0))) {
                     if (SystemClock.uptimeMillis() < giveUpAt) {
-                        mainHandler.postDelayed(this, UNLOCK_SWEEP_INTERVAL_MS);
+                        long nextDelay = Math.min(1000L + (attempts++ * 500L), 5000L);
+                        mainHandler.postDelayed(this, nextDelay);
                     } else {
                         ServerLog.mark("user 0 has not unlocked; no longer waiting to hand out binders");
                     }
@@ -627,7 +630,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             for (String packageName : Android17Compat.getPackagesForUidNoThrow(requestUid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || !containsPermission(pi.requestedPermissions, PERMISSION)) {
                     continue;
                 }
 
@@ -657,7 +660,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             int userId = UserHandleCompat.getUserId(uid);
             for (String packageName : Android17Compat.getPackagesForUidNoThrow(uid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || !containsPermission(pi.requestedPermissions, PERMISSION)) {
                     continue;
                 }
 
@@ -709,7 +712,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
             for (String packageName : Android17Compat.getPackagesForUidNoThrow(uid)) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
-                if (pi == null || pi.requestedPermissions == null || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                if (pi == null || !containsPermission(pi.requestedPermissions, PERMISSION)) {
                     continue;
                 }
 
@@ -742,6 +745,14 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         getUserServiceManager().removeUserServicesForPackage(packageName);
     }
 
+    private static boolean containsPermission(String[] permissions, String target) {
+        if (permissions == null) return false;
+        for (String p : permissions) {
+            if (target.equals(p)) return true;
+        }
+        return false;
+    }
+
     private ParcelableListSlice<PackageInfo> getApplications(int userId) {
         List<PackageInfo> list = new ArrayList<>();
         List<Integer> users = new ArrayList<>();
@@ -764,18 +775,13 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                     flags = entry.flags & ConfigManager.MASK_PERMISSION;
                 }
 
-                boolean client = pi.applicationInfo.metaData != null
+                // Short-circuit: if the package already has permission flags in config,
+                // skip checking metaData and linear array scanning of requestedPermissions.
+                boolean isCandidate = flags != 0 || (pi.applicationInfo.metaData != null
                         && pi.applicationInfo.metaData.getBoolean("moe.shizuku.client.V3_SUPPORT", false)
-                        && pi.requestedPermissions != null
-                        && ArraysKt.contains(pi.requestedPermissions, PERMISSION);
+                        && containsPermission(pi.requestedPermissions, PERMISSION));
 
-                // A record that does not name this package says nothing about it rather than
-                // "no": the record written when the manager grants an app is keyed by UID and
-                // names the packages it covers separately, and a record that named none of them
-                // used to drop every app of that UID from this list - including the one that had
-                // just been granted - until the server was restarted. What decides for an
-                // unnamed package is whether it is a client at all.
-                if (flags != 0 || client) {
+                if (isCandidate) {
                     list.add(pi);
                 }
             }
@@ -890,18 +896,17 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                     ? listed
                     : InstalledPackagesCompat.getInstalledPackagesNoThrow(
                             PackageManager.GET_PERMISSIONS, userId);
-            Stream<PackageInfo> packages = all
-                .stream()
-                .filter(pi -> pi != null && pi.requestedPermissions != null)
-                .filter(pi -> ArraysKt.contains(pi.requestedPermissions, PERMISSION))
-                .filter(pi -> isAppRunning(pi.packageName, userId));
+            List<PackageInfo> candidates = new ArrayList<>();
+            for (PackageInfo pi : all) {
+                if (pi != null && containsPermission(pi.requestedPermissions, PERMISSION)) {
+                    candidates.add(pi);
+                }
+            }
 
             LOGGER.i("sending binders");
-            packages
-                .parallel()
-                .forEach(pi -> {
-                    sendBinderToUserApp(binder, pi.packageName, userId);
-                });
+            candidates.parallelStream()
+                .filter(pi -> isAppRunning(pi.packageName, userId))
+                .forEach(pi -> sendBinderToUserApp(binder, pi.packageName, userId));
             LOGGER.i("sent binders");
         } catch (Throwable tr) {
             LOGGER.e("exception when call getInstalledPackages", tr);

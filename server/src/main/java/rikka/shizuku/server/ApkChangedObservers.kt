@@ -91,7 +91,9 @@ class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) 
      * tells every listener.
      */
     override fun onEvent(event: Int, path: String?) {
-        Log.d("ShizukuServer", "onEvent: ${eventToString(event)} $path")
+        if (Log.isLoggable("ShizukuServer", Log.DEBUG)) {
+            Log.d("ShizukuServer", "onEvent: ${eventToString(event)} $path")
+        }
 
         if ((event and 0x00008000 /* IN_IGNORED */) != 0) {
             synchronized(observers) {

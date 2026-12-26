@@ -216,14 +216,19 @@ object InstalledPackages {
     fun launcherless(context: Context, apps: List<PackageInfo>): Set<String> {
         val launchable = launchableKeys()
         if (launchable != null) {
-            return apps.filterNot { it.firewallKey() in launchable }
-                .map { it.firewallKey() }
-                .toSet()
+            val result = HashSet<String>()
+            for (app in apps) {
+                val key = app.firewallKey()
+                if (key !in launchable) result.add(key)
+            }
+            return result
         }
 
         val pm = context.packageManager
-        return apps.filterNot { pi ->
-            runCatching {
+        val result = HashSet<String>()
+        for (pi in apps) {
+            val key = pi.firewallKey()
+            val hasLauncher = runCatching {
                 pm.getLaunchIntentForPackage(pi.packageName) != null ||
                     pm.queryIntentActivities(
                         Intent(Intent.ACTION_MAIN)
@@ -232,6 +237,8 @@ object InstalledPackages {
                         0
                     ).isNotEmpty()
             }.getOrDefault(true)
-        }.map { it.firewallKey() }.toSet()
+            if (!hasLauncher) result.add(key)
+        }
+        return result
     }
 }

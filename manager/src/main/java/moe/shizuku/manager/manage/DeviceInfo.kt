@@ -157,22 +157,29 @@ object DeviceInfo {
     fun usage(dumpText: String? = null): Usage {
         val dump = dumpText ?: runShellCommand("dumpsys batterystats") ?: return Usage(null, null, null, null)
 
-        // The figures sit before the parenthesised percentage: "8s 609ms (100.0%) 0x, ...".
-        //
-        // The colon is load-bearing: "Screen on" also begins the discharge line "Screen on
-        // discharge: 0 mAh", and matching that first read the counter as an empty charge figure.
-        fun span(label: String): String? = dump.lineSequence()
-            .firstOrNull { it.startsWith("  $label:") }
-            ?.substringAfter(':')?.trim()
-            ?.substringBefore('(')?.trim()
-            ?.takeIf { it.isNotEmpty() }
+        var screenOn: String? = null
+        var onBattery: String? = null
+        var screenOff: String? = null
+        var doze: String? = null
 
-        return Usage(
-            screenOn = span("Screen on"),
-            onBattery = span("Time on battery"),
-            screenOff = span("Time on battery screen off"),
-            doze = span("Time on battery screen doze")
-        )
+        fun extractSpan(line: String): String? = line.substringAfter(':').trim()
+            .substringBefore('(').trim()
+            .takeIf { it.isNotEmpty() }
+
+        dump.lineSequence().forEach { line ->
+            if (screenOn == null && line.startsWith("  Screen on:")) {
+                screenOn = extractSpan(line)
+            } else if (onBattery == null && line.startsWith("  Time on battery:")) {
+                onBattery = extractSpan(line)
+            } else if (screenOff == null && line.startsWith("  Time on battery screen off:")) {
+                screenOff = extractSpan(line)
+            } else if (doze == null && line.startsWith("  Time on battery screen doze:")) {
+                doze = extractSpan(line)
+            }
+            if (screenOn != null && onBattery != null && screenOff != null && doze != null) return@forEach
+        }
+
+        return Usage(screenOn, onBattery, screenOff, doze)
     }
 
     /**
@@ -278,12 +285,16 @@ object DeviceInfo {
     }
 
     private fun parseBattery(dump: String): Battery {
-        fun value(name: String): String? = dump.lineSequence()
-            .firstOrNull { it.trim().startsWith("$name:") }
-            ?.substringAfter(':')
-            ?.trim()
+        val map = HashMap<String, String>()
+        dump.lineSequence().forEach { line ->
+            val colon = line.indexOf(':')
+            if (colon > 0) {
+                map[line.substring(0, colon).trim()] = line.substring(colon + 1).trim()
+            }
+        }
 
-        fun int(name: String): Int? = value(name)?.toIntOrNull()
+        fun value(name: String): String? = map[name]
+        fun int(name: String): Int? = map[name]?.toIntOrNull()
 
         return Battery(
             level = int("level"),
@@ -370,24 +381,37 @@ object DeviceInfo {
     fun capacity(dumpText: String? = null): Capacity {
         val dump = dumpText ?: runShellCommand("dumpsys batterystats")
             ?: return Capacity(null, null, null, null)
-        fun capacityOf(label: String): Int? = dump.lineSequence()
-            .firstOrNull { it.contains(label, ignoreCase = true) }
-            ?.let { CAPACITY_MAH.find(it)?.groupValues?.get(1)?.toIntOrNull() }
 
-        // "Capacity: 5000, Rated: 4855, Typical: 5000" on one line, and the rated figure is the
-        // closest thing to a design capacity the platform ever prints.
-        val ratedLine = dump.lineSequence().firstOrNull { it.contains("Rated:") }
-        fun extract(pattern: Regex): Int? = ratedLine?.let { line ->
-            pattern.find(line)?.groupValues?.get(1)?.toIntOrNull()
+        var estimated: Int? = null
+        var last: Int? = null
+        var min: Int? = null
+        var max: Int? = null
+        var rated: Int? = null
+        var typical: Int? = null
+
+        dump.lineSequence().forEach { line ->
+            if (estimated == null && line.contains("Estimated battery capacity", ignoreCase = true)) {
+                estimated = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            } else if (last == null && line.contains("Last learned battery capacity", ignoreCase = true)) {
+                last = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            } else if (min == null && line.contains("Min learned battery capacity", ignoreCase = true)) {
+                min = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            } else if (max == null && line.contains("Max learned battery capacity", ignoreCase = true)) {
+                max = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            }
+            if (rated == null && line.contains("Rated:")) {
+                rated = CAPACITY_RATED.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                typical = CAPACITY_TYPICAL.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            }
         }
 
         return Capacity(
-            estimated = capacityOf("Estimated battery capacity"),
-            last = capacityOf("Last learned battery capacity"),
-            min = capacityOf("Min learned battery capacity"),
-            max = capacityOf("Max learned battery capacity"),
-            rated = extract(CAPACITY_RATED),
-            typical = extract(CAPACITY_TYPICAL)
+            estimated = estimated,
+            last = last,
+            min = min,
+            max = max,
+            rated = rated,
+            typical = typical
         )
     }
 

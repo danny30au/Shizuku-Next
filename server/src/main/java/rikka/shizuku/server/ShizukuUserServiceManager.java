@@ -17,6 +17,8 @@ public class ShizukuUserServiceManager extends UserServiceManager {
     private final Map<UserServiceRecord, ApkChangedListener> apkChangedListeners =
             Collections.synchronizedMap(new ArrayMap<>());
 
+    private static final boolean HAS_APP_PROCESS_32 = new File("/system/bin/app_process32").exists();
+
     public ShizukuUserServiceManager() {
         super();
     }
@@ -27,7 +29,7 @@ public class ShizukuUserServiceManager extends UserServiceManager {
             String classname, String processNameSuffix, int callingUid, boolean use32Bits, boolean debug) {
 
         String appProcess = "/system/bin/app_process";
-        if (use32Bits && new File("/system/bin/app_process32").exists()) {
+        if (use32Bits && HAS_APP_PROCESS_32) {
             appProcess = "/system/bin/app_process32";
         }
         ApplicationInfo managerInfo = ShizukuService.getManagerApplicationInfo();

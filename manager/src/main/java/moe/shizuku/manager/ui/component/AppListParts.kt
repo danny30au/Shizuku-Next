@@ -80,6 +80,13 @@ private val appLabelCacheLazy = lazy {
 /** The label, or the package name when there is no application record to read one from. */
 fun appLabel(pm: PackageManager, pi: PackageInfo): String {
     val ai = pi.applicationInfo ?: return pi.packageName
+    val nonLocalized = ai.nonLocalizedLabel
+    if (nonLocalized != null) {
+        val str = nonLocalized.toString()
+        if (str.isNotBlank()) return str
+    }
+    if (ai.labelRes == 0) return pi.packageName
+
     val currentLocale = Locale.getDefault()
     if (appLabelCacheLocale != currentLocale) {
         synchronized(appLabelCacheLock) {
@@ -91,7 +98,7 @@ fun appLabel(pm: PackageManager, pi: PackageInfo): String {
             }
         }
     }
-    val key = "${pi.packageName}:${pi.lastUpdateTime}:${ai.labelRes}:${ai.nonLocalizedLabel ?: ""}"
+    val key = "${pi.packageName}:${pi.lastUpdateTime}:${ai.labelRes}"
     appLabelCacheLazy.value.get(key)?.let { return it }
 
     val resolved = runCatching { ai.loadLabel(pm).toString() }

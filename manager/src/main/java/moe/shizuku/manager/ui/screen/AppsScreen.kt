@@ -256,15 +256,24 @@ fun AppsScreen(
     // the switch off because there is no permanent grant to switch off. A process names its app
     // by uid, which is also what tells the two copies of an app apart here.
     val oneTimeKeys = remember(all, clientProcessesByUid, permanentGrantedKeys) {
-        val keyByUid = all.mapNotNull { pi ->
-            pi.applicationInfo?.uid?.let { uid -> uid to pi.rowKey() }
-        }.toMap()
-        clientProcessesByUid
-            .filterValues { processes -> processes.any { it.allowed } }
-            .keys
-            .mapNotNull { keyByUid[it] }
-            .filterNot { it in permanentGrantedKeys }
-            .toSet()
+        if (clientProcessesByUid.isEmpty()) emptySet()
+        else {
+            val keyByUid = HashMap<Int, String>(all.size)
+            for (pi in all) {
+                val uid = pi.applicationInfo?.uid ?: continue
+                keyByUid[uid] = pi.rowKey()
+            }
+            val result = HashSet<String>()
+            for ((uid, processes) in clientProcessesByUid) {
+                if (processes.any { it.allowed }) {
+                    val key = keyByUid[uid]
+                    if (key != null && key !in permanentGrantedKeys) {
+                        result.add(key)
+                    }
+                }
+            }
+            result
+        }
     }
     val grantedKeys = remember(permanentGrantedKeys, oneTimeKeys) {
         permanentGrantedKeys + oneTimeKeys
@@ -273,22 +282,31 @@ fun AppsScreen(
     LaunchedEffect(grantedKeys.size) { onGrantedCount(grantedKeys.size) }
 
     // What kind of app it is, which needs no server: the flags and the record are on the app
-    // already, so these three are worked out from the list the package manager just handed over.
-    val systemPackages = remember(all) {
-        all.filter { (it.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0 }
-            .map { it.packageName }.toSet()
-    }
-    val userPackages = remember(all, systemPackages) {
-        all.filter { it.applicationInfo != null && it.packageName !in systemPackages }
-            .map { it.packageName }.toSet()
+    // already, so these are worked out from the list the package manager just handed over.
+    val (systemPackages, userPackages) = remember(all) {
+        val system = HashSet<String>()
+        val user = HashSet<String>()
+        for (pi in all) {
+            val ai = pi.applicationInfo ?: continue
+            if ((ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0) {
+                system.add(pi.packageName)
+            } else {
+                user.add(pi.packageName)
+            }
+        }
+        system to user
     }
     // Keyed per user as well as per package: a work copy disabled on its own is not the same
     // fact about the personal copy.
     val disabledPackages = remember(all) {
-        all.filter {
-            val ai = it.applicationInfo ?: return@filter false
-            !ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
-        }.map { it.firewallKey() }.toSet()
+        val result = HashSet<String>()
+        for (it in all) {
+            val ai = it.applicationInfo ?: continue
+            if (!ai.enabled || (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0) {
+                result.add(it.firewallKey())
+            }
+        }
+        result
     }
     // A work profile is another Android user, so the uid says which side of the profile
     // filter a row belongs to.

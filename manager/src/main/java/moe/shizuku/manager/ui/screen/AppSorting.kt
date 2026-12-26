@@ -51,9 +51,17 @@ fun List<PackageInfo>.sortedForDisplay(
 ): List<PackageInfo> = when (order) {
     SortOrder.RECENTLY_INSTALLED -> sortedByDescending { it.firstInstallTime }
     SortOrder.RECENTLY_UPDATED -> sortedByDescending { it.lastUpdateTime }
-    SortOrder.ALPHABETICAL -> map { it to label(it).lowercase() }
-        .sortedBy { it.second }
-        .map { it.first }
+    SortOrder.ALPHABETICAL -> {
+        val labelMap = HashMap<PackageInfo, String>(size)
+        for (pi in this) {
+            labelMap[pi] = label(pi).lowercase()
+        }
+        sortedWith { a, b ->
+            val la = labelMap[a].orEmpty()
+            val lb = labelMap[b].orEmpty()
+            la.compareTo(lb)
+        }
+    }
 }
 
 /**

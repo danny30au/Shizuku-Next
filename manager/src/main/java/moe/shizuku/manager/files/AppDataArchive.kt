@@ -138,8 +138,18 @@ object AppDataArchive {
             return Outcome.Failed("could not stop the app")
         }
 
-        val total = present.fold(0L) { sum, section ->
-            sum + weigh(pathFor(userId, packageName, section), cancelled).bytes
+        data class SectionEntry(val section: Section, val path: String, val directory: Boolean, val root: String)
+        val sectionEntries = ArrayList<SectionEntry>()
+        var total = 0L
+
+        for (section in present) {
+            val root = pathFor(userId, packageName, section)
+            collect(root, cancelled) { path, directory, size ->
+                if (path != root) {
+                    sectionEntries.add(SectionEntry(section, path, directory, root))
+                    if (!directory) total += size
+                }
+            }
         }
         if (cancelled()) return Outcome.Cancelled
 
@@ -147,32 +157,28 @@ object AppDataArchive {
             ?: return Outcome.Failed("could not open the chosen file")
 
         output.use { raw ->
-            ZipOutputStream(raw).use { zip ->
+            ZipOutputStream(raw.buffered(CHUNK)).use { zip ->
                 writeManifest(zip, packageName, present.map { it.key })
                 onProgress(FileOperations.Progress(FileOperations.Stage.COMPRESSING, "", 0, total))
 
                 var done = 0L
                 val buffer = ByteArray(CHUNK)
-                for (section in present) {
-                    val root = pathFor(userId, packageName, section)
-                    zip.putNextEntry(ZipEntry("${section.key}/"))
-                    zip.closeEntry()
+                val emittedSections = HashSet<Section>()
 
-                    val entries = ArrayList<Pair<String, Boolean>>()
-                    collect(root, cancelled) { path, directory, _ ->
-                        if (path != root) entries.add(path to directory)
-                    }
+                for ((section, path, directory, root) in sectionEntries) {
                     if (cancelled()) return Outcome.Cancelled
+                    if (emittedSections.add(section)) {
+                        zip.putNextEntry(ZipEntry("${section.key}/"))
+                        zip.closeEntry()
+                    }
 
-                    for ((path, directory) in entries) {
-                        if (cancelled()) return Outcome.Cancelled
-                        val relative = path.removePrefix(root).removePrefix("/")
-                        val entryName = "${section.key}/$relative"
-                        if (directory) {
-                            zip.putNextEntry(ZipEntry("$entryName/"))
-                            zip.closeEntry()
-                            continue
-                        }
+                    val relative = path.removePrefix(root).removePrefix("/")
+                    val entryName = "${section.key}/$relative"
+                    if (directory) {
+                        zip.putNextEntry(ZipEntry("$entryName/"))
+                        zip.closeEntry()
+                        continue
+                    }
 
                         zip.putNextEntry(ZipEntry(entryName))
                         PrivilegedFiles.openRead(path).use { descriptor ->
@@ -337,7 +343,7 @@ object AppDataArchive {
         var manifest: Manifest? = null
         PrivilegedFiles.openRead(path).use { descriptor ->
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                ZipInputStream(input).use { zip ->
+                ZipInputStream(input.buffered(CHUNK)).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         val name = entry.name

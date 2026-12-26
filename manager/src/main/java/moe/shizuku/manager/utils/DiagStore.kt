@@ -39,13 +39,19 @@ internal class DiagStore(
             val pendingCountBefore = pending.size
             val appended = runCatching {
                 f.parentFile?.mkdirs()
-                OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8).buffered().use { writer ->
-                    for (queued in pending) {
-                        writer.write(queued.serialise())
+                if (pendingCountBefore == 0) {
+                    FileOutputStream(f, true).use { fos ->
+                        fos.write((entry.serialise() + "\n").toByteArray(Charsets.UTF_8))
+                    }
+                } else {
+                    OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8).buffered().use { writer ->
+                        for (queued in pending) {
+                            writer.write(queued.serialise())
+                            writer.newLine()
+                        }
+                        writer.write(entry.serialise())
                         writer.newLine()
                     }
-                    writer.write(entry.serialise())
-                    writer.newLine()
                 }
             }.isSuccess
 
@@ -116,26 +122,39 @@ internal class DiagStore(
         if (file.exists()) {
             runCatching {
                 file.forEachLine(Charsets.UTF_8) { line ->
-                    val parts = line.split(Diag.SEP)
-                    if (parts.size < 4) {
+                    val p1 = line.indexOf(Diag.SEP)
+                    if (p1 < 0) {
                         pruned = true
                         return@forEachLine
                     }
-                    val at = parts[0].toLongOrNull()
-                    if (at == null) {
+                    val p2 = line.indexOf(Diag.SEP, p1 + 1)
+                    if (p2 < 0) {
                         pruned = true
                         return@forEachLine
                     }
-                    if (at < cutoff) {
+                    val p3 = line.indexOf(Diag.SEP, p2 + 1)
+                    if (p3 < 0) {
                         pruned = true
                         return@forEachLine
                     }
+
+                    val at = line.substring(0, p1).toLongOrNull()
+                    if (at == null || at < cutoff) {
+                        pruned = true
+                        return@forEachLine
+                    }
+
+                    val level = if (p2 > p1 + 1) line[p1 + 1] else 'I'
+                    val tag = line.substring(p2 + 1, p3)
+                    val rawMsg = line.substring(p3 + 1)
+                    val message = if (rawMsg.contains(Diag.SEP)) rawMsg.replace(Diag.SEP.toString(), "") else rawMsg
+
                     window.addLast(
                         Diag.Entry(
                             at = at,
-                            level = parts[1].firstOrNull() ?: 'I',
-                            tag = parts[2],
-                            message = parts.drop(3).joinToString("")
+                            level = level,
+                            tag = tag,
+                            message = message
                         )
                     )
                     if (window.size > maxLines) {

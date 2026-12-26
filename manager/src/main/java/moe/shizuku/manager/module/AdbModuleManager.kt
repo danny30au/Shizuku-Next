@@ -438,16 +438,16 @@ object AdbModuleManager {
 
     /** The process's exit code, or null when it is still running when the time is up. */
     private suspend fun awaitExit(process: Process, timeoutMillis: Long): Int? {
-        val deadlineNanos = System.nanoTime() + timeoutMillis * 1_000_000L
-
-        while (System.nanoTime() - deadlineNanos < 0L) {
-            val exit = runCatching { process.exitValue() }.getOrNull()
-            if (exit != null) return exit
-
-            delay(100)
+        return withTimeoutOrNull(timeoutMillis) {
+            withContext(Dispatchers.IO) {
+                try {
+                    process.waitFor()
+                } catch (e: InterruptedException) {
+                    process.destroy()
+                    throw e
+                }
+            }
         }
-
-        return null
     }
 
     /**

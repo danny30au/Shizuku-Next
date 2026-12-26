@@ -35,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.R
@@ -103,16 +104,33 @@ fun ModuleActionScreen(module: AdbModule, onBack: () -> Unit) {
             output = ""
             exitCode = null
 
+            val buffer = StringBuilder()
+            var lastFlushNanos = System.nanoTime()
+
             try {
                 // The console fills while the script runs: each piece is appended as it is read,
                 // instead of everything appearing at once when the script is already over.
+                // Output is batched to prevent O(N^2) String copies and hundreds of recompositions/sec.
                 val result = AdbModuleManager.runAction(module, approve) { piece ->
-                    output += piece
+                    synchronized(buffer) {
+                        buffer.append(piece)
+                        val now = System.nanoTime()
+                        if (now - lastFlushNanos >= 50_000_000L) { // max 20 updates/sec
+                            lastFlushNanos = now
+                            val text = buffer.toString()
+                            scope.launch(Dispatchers.Main.immediate) {
+                                output = text
+                            }
+                        }
+                    }
                 }
 
                 // A script that printed nothing is still a script that finished, and this is how the
                 // console said so when the whole output arrived at the end.
-                if (output.isBlank()) output = result.combinedOutput
+                synchronized(buffer) {
+                    val finalOutput = buffer.toString().ifBlank { result.combinedOutput }
+                    output = finalOutput
+                }
                 exitCode = result.exitCode
             } finally {
                 running = false

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.os.Process
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -960,23 +961,26 @@ private fun LogLine(line: Logcat.Line, query: String) {
         else -> MaterialTheme.colorScheme.onSurface
     }
 
-    Surface(
-        color = if (line.crash) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f) else Color.Transparent
-    ) {
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                    append("${Diag.stamp(line.at)}  ")
-                }
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.tag) }
-                append("  ")
-                if (query.isBlank()) append(line.message) else appendMarked(line.message, query)
-            },
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-            color = tone
-        )
+    val crashBackground = if (line.crash) {
+        Modifier.background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
+    } else {
+        Modifier
     }
+
+    Text(
+        text = buildAnnotatedString {
+            withStyle(SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                append("${Diag.stamp(line.at)}  ")
+            }
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.tag) }
+            append("  ")
+            if (query.isBlank()) append(line.message) else appendMarked(line.message, query)
+        },
+        fontFamily = FontFamily.Monospace,
+        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+        color = tone,
+        modifier = crashBackground.fillMaxWidth()
+    )
 }
 
 /** The message with every occurrence of [query] picked out. */

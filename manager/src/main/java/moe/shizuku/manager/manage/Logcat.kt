@@ -334,7 +334,53 @@ object Logcat {
             "([VDIWEFAS])\\s+(.*?):\\s?(.*)$"
     )
 
+    private fun parseThreadTime(raw: String, at: Long): Line? {
+        val len = raw.length
+        if (len < 31 || raw[2] != '-' || raw[5] != ' ' || raw[8] != ':' || raw[11] != ':' || raw[14] != '.') {
+            return null
+        }
+        if (!raw[0].isDigit() || !raw[1].isDigit() || !raw[3].isDigit() || !raw[4].isDigit()) return null
+
+        var i = 18
+        while (i < len && raw[i] == ' ') i++
+        val pidStart = i
+        while (i < len && raw[i].isDigit()) i++
+        if (i == pidStart) return null
+        val pid = raw.substring(pidStart, i).toIntOrNull() ?: return null
+
+        while (i < len && raw[i] == ' ') i++
+        val tidStart = i
+        while (i < len && raw[i].isDigit()) i++
+        if (i == tidStart) return null
+
+        while (i < len && raw[i] == ' ') i++
+        if (i >= len) return null
+        val level = raw[i]
+        if (level !in "VDIWEFAS") return null
+        i++
+
+        while (i < len && raw[i] == ' ') i++
+        val tagStart = i
+        val colonIdx = raw.indexOf(':', tagStart)
+        if (colonIdx < 0) return null
+
+        val tag = raw.substring(tagStart, colonIdx).trim()
+        val msgStart = if (colonIdx + 1 < len && raw[colonIdx + 1] == ' ') colonIdx + 2 else colonIdx + 1
+        val message = if (msgStart <= len) raw.substring(msgStart) else ""
+
+        return Line(
+            at = at,
+            level = level,
+            pid = pid,
+            tag = tag,
+            message = message,
+            crash = isCrash(message),
+            raw = raw
+        )
+    }
+
     fun parse(raw: String, at: Long): Line {
+        parseThreadTime(raw, at)?.let { return it }
         val match = LINE.matchEntire(raw)
             ?: return Line(at, 'I', 0, "", raw, crash = isCrash(raw), raw = raw)
 
@@ -434,8 +480,11 @@ object Logcat {
         // The file gets the line as logcat wrote it, not as this app parsed it: whoever reads it
         // afterwards may have a better parser, and its own stamp carries the date, which the one
         // this app builds out of it does not.
-        val text = (line.raw.ifEmpty { line.text }) + "\n"
-        runCatching { writer?.write(text) }
+        val text = line.raw.ifEmpty { line.text }
+        runCatching {
+            writer?.write(text)
+            writer?.write("\n")
+        }
 
         // The raw line is only needed for disk persistence above; dropping it from the in-memory
         // ring avoids duplicating every parsed message in RAM.
@@ -516,29 +565,35 @@ object Logcat {
      */
     fun read(session: Session, limit: Int = MAX_LINES): List<Line> {
         val cap = limit.coerceAtLeast(1)
-        val lines = ArrayDeque<Line>(cap + 1)
-        val at = session.startedAt
-        val format = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
-        val calendar = Calendar.getInstance()
-        calendar.timeInMillis = at
-        val fallbackYear = calendar.get(Calendar.YEAR)
+        val rawLines = ArrayDeque<String>(cap + 1)
         runCatching {
             session.file.bufferedReader().use { reader ->
                 var first = true
-                var id = 0L
                 reader.forEachLine { raw ->
                     if (first) {
                         // The header, which is about the capture rather than in it.
                         first = false
                         if (raw.startsWith(MARK)) return@forEachLine
                     }
-                    lines.addLast(
-                        parse(raw, stampOf(raw, at, format, calendar, fallbackYear)).copy(id = ++id, raw = "")
-                    )
-                    if (lines.size > cap) lines.removeFirst()
+                    rawLines.addLast(raw)
+                    if (rawLines.size > cap) rawLines.removeFirst()
                 }
             }
         }
-        return lines.toList()
+        if (rawLines.isEmpty()) return emptyList()
+
+        val at = session.startedAt
+        val format = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+        val calendar = Calendar.getInstance()
+        calendar.timeInMillis = at
+        val fallbackYear = calendar.get(Calendar.YEAR)
+        var id = 0L
+        val lines = ArrayList<Line>(rawLines.size)
+        for (raw in rawLines) {
+            lines.add(
+                parse(raw, stampOf(raw, at, format, calendar, fallbackYear)).copy(id = ++id, raw = "")
+            )
+        }
+        return lines
     }
 }

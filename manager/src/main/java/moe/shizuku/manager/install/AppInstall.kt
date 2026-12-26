@@ -528,7 +528,7 @@ object AppInstall {
 
     // A missing central directory can still leave readable local entries. Keep this fallback
     // inside the built-in installer. It cannot establish a MIME type for a third-party handler.
-    internal suspend fun probeSplit(input: InputStream): Boolean = ZipInputStream(input).use { zip ->
+    internal suspend fun probeSplit(input: InputStream): Boolean = ZipInputStream(input.buffered()).use { zip ->
         val job = currentCoroutineContext()
         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
         repeat(MAX_PROBE_ENTRIES) { index ->

@@ -384,8 +384,8 @@ fun AppDetailScreen(
                 // ---- permissions ------------------------------------------------------
                 item { SectionHeader(R.string.app_section_permissions) }
 
-                val privileged = app.permissions.filter { it.kind == PermissionKind.PRIVILEGED }
-                val runtime = app.permissions.filter { it.kind == PermissionKind.RUNTIME }
+                val privileged = remember(app.permissions) { app.permissions.filter { it.kind == PermissionKind.PRIVILEGED } }
+                val runtime = remember(app.permissions) { app.permissions.filter { it.kind == PermissionKind.RUNTIME } }
 
                 item { NoteCard(R.string.app_permissions_note) }
 

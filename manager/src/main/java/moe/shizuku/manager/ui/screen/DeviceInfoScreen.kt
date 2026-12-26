@@ -1,6 +1,7 @@
 package moe.shizuku.manager.ui.screen
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -617,46 +618,54 @@ private fun Chart(values: List<Float>, colour: Color, caption: String, detail: S
                 )
             }
 
-            Canvas(
+            Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(96.dp)
                     .padding(top = 12.dp)
-            ) {
-                if (values.size < 2) return@Canvas
+                    .drawWithCache {
+                        if (values.size < 2) {
+                            onDrawBehind {}
+                        } else {
+                            val low = values.min()
+                            val high = values.max()
+                            // A flat line still has to be drawn somewhere, and the middle is where it reads
+                            // as flat rather than as a floor or a ceiling.
+                            val span = (high - low).takeIf { it > 0.5f } ?: 1f
+                            val stepX = size.width / (values.size - 1)
 
-                val low = values.min()
-                val high = values.max()
-                // A flat line still has to be drawn somewhere, and the middle is where it reads
-                // as flat rather than as a floor or a ceiling.
-                val span = (high - low).takeIf { it > 0.5f } ?: 1f
-                val stepX = size.width / (values.size - 1)
+                            fun point(index: Int): Offset {
+                                val value = values[index]
+                                val y = size.height - ((value - low) / span) * size.height
+                                return Offset(index * stepX, y.coerceIn(0f, size.height))
+                            }
 
-                fun point(index: Int): Offset {
-                    val value = values[index]
-                    val y = size.height - ((value - low) / span) * size.height
-                    return Offset(index * stepX, y.coerceIn(0f, size.height))
-                }
+                            val line = Path().apply {
+                                moveTo(point(0).x, point(0).y)
+                                for (i in 1 until values.size) lineTo(point(i).x, point(i).y)
+                            }
+                            val area = Path().apply {
+                                moveTo(0f, size.height)
+                                lineTo(point(0).x, point(0).y)
+                                for (i in 1 until values.size) lineTo(point(i).x, point(i).y)
+                                lineTo(size.width, size.height)
+                                close()
+                            }
+                            val areaColor = colour.copy(alpha = 0.18f)
+                            val stroke = Stroke(width = 2.dp.toPx())
+                            val circleRadius = 3.dp.toPx()
+                            val p0 = point(0)
+                            val pLast = point(values.size - 1)
 
-                val line = Path().apply {
-                    moveTo(point(0).x, point(0).y)
-                    for (i in 1 until values.size) lineTo(point(i).x, point(i).y)
-                }
-                val area = Path().apply {
-                    moveTo(0f, size.height)
-                    lineTo(point(0).x, point(0).y)
-                    for (i in 1 until values.size) lineTo(point(i).x, point(i).y)
-                    lineTo(size.width, size.height)
-                    close()
-                }
-
-                drawPath(area, colour.copy(alpha = 0.18f))
-                drawPath(line, colour, style = Stroke(width = 2.dp.toPx()))
-
-                // The ends, so the two numbers in the caption have somewhere to point at.
-                drawCircle(colour, radius = 3.dp.toPx(), center = point(0))
-                drawCircle(colour, radius = 3.dp.toPx(), center = point(values.size - 1))
-            }
+                            onDrawBehind {
+                                drawPath(area, areaColor)
+                                drawPath(line, colour, style = stroke)
+                                drawCircle(colour, radius = circleRadius, center = p0)
+                                drawCircle(colour, radius = circleRadius, center = pLast)
+                            }
+                        }
+                    }
+            )
         }
     }
 }

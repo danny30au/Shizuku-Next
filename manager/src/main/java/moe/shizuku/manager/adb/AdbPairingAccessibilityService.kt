@@ -500,20 +500,21 @@ class AdbPairingAccessibilityService : AccessibilityService() {
             }
 
             // The usual shape: title, code and address are siblings in one window.
+            val allTexts = if (roots.size > 1) mutableListOf<String>() else null
             for (root in roots) {
                 val texts = mutableListOf<String>()
                 collectText(root, texts)
                 parsePairingDialog(texts)?.let { return it }
+                allTexts?.addAll(texts)
             }
 
             // A skin that draws the code in its own popup: neither window has the marker and the
             // code together, which is how a dialog that is plainly on screen is never read. Only
             // tried when a single window did not answer, so the ordinary case stays as strict as it
-            // was about what counts as the dialog.
-            if (roots.size > 1) {
-                val texts = mutableListOf<String>()
-                roots.forEach { collectText(it, texts) }
-                parsePairingDialog(texts)?.let { return it }
+            // was about what counts as the dialog. Reuses the texts collected above without walking
+            // the accessibility trees a second time across IPC.
+            if (allTexts != null) {
+                parsePairingDialog(allTexts)?.let { return it }
             }
 
             return null

@@ -130,22 +130,25 @@ object FileOperations {
         onProgress: (Progress) -> Unit,
         cancelled: () -> Boolean
     ): Outcome = run("compress") {
-        val scale = paths.fold(Scale(0, 0)) { acc, path -> acc + weigh(path, cancelled) }
+        data class CompressItem(val path: String, val directory: Boolean, val root: String)
+        val allEntries = ArrayList<CompressItem>()
+        var totalBytes = 0L
+
+        for (source in paths) {
+            val root = File(source).parent.orEmpty()
+            collect(source, cancelled) { path, directory, size ->
+                allEntries.add(CompressItem(path, directory, root))
+                if (!directory) totalBytes += size
+            }
+        }
+        if (cancelled()) return@run Outcome.Cancelled
         val buffer = ByteArray(Chunk)
         var written = 0L
 
         PrivilegedFiles.openWrite(target).use { descriptor ->
             ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { out ->
-                ZipOutputStream(out).use { zip ->
-                for (source in paths) {
-                    val root = File(source).parent.orEmpty()
-                    val entries = ArrayList<Pair<String, Boolean>>()
-                    collect(source, cancelled) { path, directory, _ ->
-                        entries.add(path to directory)
-                    }
-                    if (cancelled()) return@run Outcome.Cancelled
-
-                    for ((path, directory) in entries) {
+                ZipOutputStream(out.buffered(Chunk)).use { zip ->
+                    for ((path, directory, root) in allEntries) {
                         if (cancelled()) return@run Outcome.Cancelled
                         val entryName = path.removePrefix(root).removePrefix("/")
                         if (entryName.isEmpty()) continue
@@ -166,9 +169,8 @@ object FileOperations {
                             }
                         }
                         zip.closeEntry()
-                        onProgress(Progress(Stage.COMPRESSING, name(path), written, scale.bytes))
+                        onProgress(Progress(Stage.COMPRESSING, name(path), written, totalBytes))
                     }
-                }
                 }
             }
         }
@@ -184,12 +186,14 @@ object FileOperations {
         openArchive: (String) -> ParcelFileDescriptor = PrivilegedFiles::openRead
     ): Outcome = run("extract") {
         if (!PrivilegedFiles.exists(into)) PrivilegedFiles.mkdir(into)
+        val canonicalInto = File(into).canonicalPathOrNull()
+            ?: return@run Outcome.Failed("could not resolve destination path")
         val createdDirs = HashSet<String>().apply { add(into) }
         val buffer = ByteArray(Chunk)
 
         openArchive(archive).use { descriptor ->
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                ZipInputStream(input).use { zip ->
+                ZipInputStream(input.buffered(Chunk)).use { zip ->
                     var done = 0L
                     while (true) {
                         if (cancelled()) return@run Outcome.Cancelled
@@ -208,7 +212,7 @@ object FileOperations {
                         // name is how extracting a harmless-looking zip writes outside the folder
                         // it was pointed at.
                         val target = join(into, entryName)
-                        if (!isInside(into, target)) {
+                        if (!isInside(canonicalInto, target)) {
                             return@run Outcome.Failed("$entryName points outside ${name(into)}")
                         }
 
@@ -402,13 +406,12 @@ object FileOperations {
         return moved
     }
 
-    private fun isInside(into: String, target: String): Boolean {
-        val parent = File(into).canonicalPathOrNull() ?: return false
+    private fun isInside(canonicalParent: String, target: String): Boolean {
         val child = File(target).canonicalPathOrNull() ?: return false
-        return if (parent == "/") {
+        return if (canonicalParent == "/") {
             child.startsWith("/")
         } else {
-            child == parent || child.startsWith("$parent/")
+            child == canonicalParent || child.startsWith("$canonicalParent/")
         }
     }
 

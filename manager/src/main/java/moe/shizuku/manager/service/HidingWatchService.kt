@@ -182,7 +182,9 @@ class HidingWatchService : Service() {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     @Volatile
     private var watching: Job? = null
+    @Volatile
     private var foregroundChannel: HidingChannel? = null
+    @Volatile
     private var lastShown: HidingNotification? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -509,10 +511,14 @@ class HidingWatchService : Service() {
             .onFailure { Diag.warn(TAG, "asking for a start failed", it) }
     }
 
-    // Serialize updates with onCreate and onDestroy so a cancelled pass cannot post after stop.
-    private suspend fun notify(state: HidingNotification) = withContext(Dispatchers.Main.immediate) {
-        runCatching { show(state) }
-            .onFailure { Diag.warn(TAG, "could not update the hiding notification", it) }
+    // Fast-path check: avoid hopping to Dispatchers.Main.immediate 50 times per minute when
+    // the notification content and channel are identical to what is already shown.
+    private suspend fun notify(state: HidingNotification) {
+        if (state == lastShown && state.changeFrom(foregroundChannel) == Change.UPDATE) return
+        withContext(Dispatchers.Main.immediate) {
+            runCatching { show(state) }
+                .onFailure { Diag.warn(TAG, "could not update the hiding notification", it) }
+        }
     }
 
     private fun show(state: HidingNotification) {

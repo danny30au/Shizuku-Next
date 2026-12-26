@@ -28,15 +28,15 @@ internal object NetworkModeBinder {
     private val BOOL = Boolean::class.javaPrimitiveType!!
     private val STRING = String::class.java
 
-    private val SIG_INT = arrayOf(INT)
-    private val SIG_INT_INT = arrayOf(INT, INT)
-    private val SIG_INT_STR = arrayOf(INT, STRING)
-    private val SIG_INT_INT_STR = arrayOf(INT, INT, STRING)
-    private val SIG_INT_LONG = arrayOf(INT, LONG)
-    private val SIG_INT_INT_LONG = arrayOf(INT, INT, LONG)
-    private val SIG_INT_INT_LONG_STR = arrayOf(INT, INT, LONG, STRING)
-    private val SIG_BOOL = arrayOf(BOOL)
-    private val SIG_INT_BOOL = arrayOf(INT, BOOL)
+    private val SIG_INT = arrayOf<Class<*>>(INT)
+    private val SIG_INT_INT = arrayOf<Class<*>>(INT, INT)
+    private val SIG_INT_STR = arrayOf<Class<*>>(INT, STRING)
+    private val SIG_INT_INT_STR = arrayOf<Class<*>>(INT, INT, STRING)
+    private val SIG_INT_LONG = arrayOf<Class<*>>(INT, LONG)
+    private val SIG_INT_INT_LONG = arrayOf<Class<*>>(INT, INT, LONG)
+    private val SIG_INT_INT_LONG_STR = arrayOf<Class<*>>(INT, INT, LONG, STRING)
+    private val SIG_BOOL = arrayOf<Class<*>>(BOOL)
+    private val SIG_INT_BOOL = arrayOf<Class<*>>(INT, BOOL)
 
     private val telephonyApiClass: Class<*>? by lazy {
         runCatching { Class.forName("com.android.internal.telephony.ITelephony") }.getOrNull()

@@ -158,7 +158,7 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
         } else if (inactive.isEmpty()) {
             active.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
         } else {
-            ArrayList(active.size + inactive.size).apply {
+            ArrayList<AccessibilityServiceEntry>(active.size + inactive.size).apply {
                 addAll(active.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }))
                 addAll(inactive.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }))
             }

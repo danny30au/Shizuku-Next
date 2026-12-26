@@ -68,6 +68,8 @@ class SmartForegroundFirewallService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
+    private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
     private var lastStartId = 0
 
     @Volatile
@@ -143,7 +145,7 @@ class SmartForegroundFirewallService : Service() {
             val currentMode = requestedMode
             var screenOff = false
             val status = withContext(Dispatchers.IO) {
-                screenOff = getSystemService(PowerManager::class.java)?.isInteractive == false
+                screenOff = powerManager?.isInteractive == false
                 try {
                     val context = this@SmartForegroundFirewallService
                     if (!recovered || currentMode == FirewallMode.DEFAULT) {
@@ -174,7 +176,7 @@ class SmartForegroundFirewallService : Service() {
             if (status != mutableStatus.value || requestedMode != mutableMode.value) {
                 mutableStatus.value = status
                 mutableMode.value = requestedMode
-                getSystemService(NotificationManager::class.java)?.notify(
+                notificationManager?.notify(
                     NOTIFICATION_ID, notification(status, requestedMode)
                 )
             }

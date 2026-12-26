@@ -68,7 +68,7 @@ object WifiControl {
             if (state != null) {
                 Diag.info(
                     TAG,
-                    "$STATUS: exit ${result.first}, ${result.second.lines().size} lines, state $state"
+                    "$STATUS: exit ${result.first}, ${lineCount(result.second)} lines, state $state"
                 )
                 return state
             }
@@ -90,7 +90,7 @@ object WifiControl {
         // Written down because this is the one call whose silence is invisible on the screen: no
         // rows means every row's actions are disabled, which looks exactly like a phone with
         // nothing saved unless somebody can see what the command actually answered.
-        Diag.info(TAG, "$LIST: exit $code, ${printed.lines().size} lines, ${entries.size} rows")
+        Diag.info(TAG, "$LIST: exit $code, ${lineCount(printed)} lines, ${entries.size} rows")
         entries
     }
 
@@ -211,7 +211,7 @@ object WifiControl {
             }
         }
 
-        val names = saved().orEmpty().map { it.ssid.lowercase() }.toSet()
+        val names = saved()?.mapTo(HashSet()) { it.ssid.lowercase() } ?: emptySet()
         val present = networks.count { it.ssid.lowercase() in names }
         Diag.info(TAG, "import: ${networks.size} in the file, $present on the phone now")
         return present
@@ -287,7 +287,7 @@ object WifiControl {
             byId.putIfAbsent(id, Entry(id = id, ssid = ssid, security = security))
         }
 
-        return byId.values.sortedBy { it.ssid.lowercase() }
+        return byId.values.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.ssid })
     }
 
     /**
@@ -386,6 +386,15 @@ object WifiControl {
      * an escaped quote and a reopened one.
      */
     internal fun quote(word: String): String = "'" + word.replace("'", "'\\''") + "'"
+
+    private fun lineCount(text: String): Int {
+        if (text.isEmpty()) return 0
+        var count = 1
+        for (i in 0 until text.length) {
+            if (text[i] == '\n') count++
+        }
+        return count
+    }
 
     private val TWO_OR_MORE_SPACES = Regex("\\s{2,}")
 

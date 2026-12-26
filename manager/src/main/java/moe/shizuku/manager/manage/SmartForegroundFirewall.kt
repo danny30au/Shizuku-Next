@@ -90,10 +90,23 @@ object SmartForegroundFirewall {
     }
 
     internal fun foregroundApp(output: String?): ForegroundApp? {
-        val lines = output.orEmpty().lineSequence().take(3).toList()
-        if (lines.size != 3 || lines[0] != TOP_HEADER) return null
-        val packageName = topPackage.matchEntire(lines[1])?.groupValues?.get(1) ?: return null
-        val userId = topUser.matchEntire(lines[2])?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        if (output == null || !output.startsWith(TOP_HEADER)) return null
+        var line1: String? = null
+        var line2: String? = null
+        var count = 0
+        for (line in output.lineSequence()) {
+            when (count) {
+                1 -> line1 = line
+                2 -> {
+                    line2 = line
+                    break
+                }
+            }
+            count++
+        }
+        if (line1 == null || line2 == null) return null
+        val packageName = topPackage.matchEntire(line1)?.groupValues?.get(1) ?: return null
+        val userId = topUser.matchEntire(line2)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         return ForegroundApp(userId, packageName)
     }
 

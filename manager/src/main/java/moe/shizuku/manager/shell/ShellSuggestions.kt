@@ -110,17 +110,28 @@ object ShellSuggestions {
             // beginning of an app's name, and `green` meaning Greenify is not something the
             // shape of the word can tell us. So the apps whose names start with it come after
             // the commands that do, and the card's second line says which is which.
-            SuggestionKind.COMMAND -> COMMANDS
-                .filter { it.first.startsWith(token, ignoreCase = true) }
-                // Shortest first, so the command being typed leads: `du` before `dumpsys`,
-                // `ls` before `logcat`. The list order is by subject, which is no use here.
-                .sortedWith(compareBy({ it.first.length }, { it.first }))
-                .map { ShellSuggestion(it.first, it.second, it.first, SuggestionKind.COMMAND) } +
-                source.packages
-                    .filter { (label, _) -> label.startsWith(token, ignoreCase = true) }
-                    .map { (label, packageName) ->
-                        ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE)
-                    }
+            SuggestionKind.COMMAND -> {
+                val commandMatches = COMMANDS
+                    .filter { it.first.startsWith(token, ignoreCase = true) }
+                    // Shortest first, so the command being typed leads: `du` before `dumpsys`,
+                    // `ls` before `logcat`. The list order is by subject, which is no use here.
+                    .sortedWith(compareBy({ it.first.length }, { it.first }))
+                    .map { ShellSuggestion(it.first, it.second, it.first, SuggestionKind.COMMAND) }
+                if (commandMatches.size >= limit) {
+                    commandMatches.take(limit)
+                } else {
+                    val remaining = limit - commandMatches.size
+                    val packageMatches = source.packages
+                        .asSequence()
+                        .filter { (label, _) -> label.startsWith(token, ignoreCase = true) }
+                        .take(remaining)
+                        .map { (label, packageName) ->
+                            ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE)
+                        }
+                        .toList()
+                    commandMatches + packageMatches
+                }
+            }
 
             SuggestionKind.PACKAGE -> source.packages
                 .filter { (label, packageName) ->
@@ -136,16 +147,20 @@ object ShellSuggestions {
                         { (_, packageName) -> packageName }
                     )
                 )
+                .take(limit)
                 .map { (label, packageName) ->
                     ShellSuggestion(label, packageName, packageName, SuggestionKind.PACKAGE)
                 }
 
             SuggestionKind.PERMISSION -> source.permissions
+                .asSequence()
                 .filter { it.contains(token, ignoreCase = true) }
+                .take(limit)
                 .map {
                     ShellSuggestion(it.substringAfterLast('.'), it, it, SuggestionKind.PERMISSION)
                 }
-        }.take(limit)
+                .toList()
+        }
     }
 
     /**
@@ -172,17 +187,21 @@ object ShellSuggestions {
                     ?: return@mapNotNull null
                 label to info.packageName
             }
-            .sortedBy { it.first.lowercase() }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.first })
 
         // Every permission any app on this device declares, which is a shorter and far more
         // useful list than every permission the platform defines.
-        val permissions = installed
-            .flatMap { it.requestedPermissions?.asList() ?: emptyList() }
-            .filter { it.startsWith("$ANDROID_NAMESPACE.") }
-            .distinct()
-            .sorted()
+        val permissions = java.util.TreeSet<String>()
+        for (info in installed) {
+            val req = info.requestedPermissions ?: continue
+            for (p in req) {
+                if (p.startsWith("$ANDROID_NAMESPACE.")) {
+                    permissions.add(p)
+                }
+            }
+        }
 
-        return SuggestionSource(packages, permissions)
+        return SuggestionSource(packages, ArrayList(permissions))
     }
 
     /**

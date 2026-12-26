@@ -64,10 +64,13 @@ object FirewallChain {
      * telling the user something it does not know. The answer on a platform that has it is
      * `chain:enabled` or `chain:disabled`.
      */
-    internal fun parse(answer: String?): Boolean? = when {
-        answer?.trim()?.endsWith(":enabled") == true -> true
-        answer?.trim()?.endsWith(":disabled") == true -> false
-        else -> null
+    internal fun parse(answer: String?): Boolean? {
+        val trimmed = answer?.trim() ?: return null
+        return when {
+            trimmed.endsWith(":enabled") -> true
+            trimmed.endsWith(":disabled") -> false
+            else -> null
+        }
     }
 
     /**

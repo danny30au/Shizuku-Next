@@ -322,13 +322,15 @@ object Hiding {
         return runCatching {
             val manager = ShizukuApplication.application
                 .getSystemService(ActivityManager::class.java) ?: return null
-            val packageName = FirewallKey.packageOf(key)
-            val exits = manager.getHistoricalProcessExitReasons(packageName, 0, EXIT_RECORDS)
-                .filter { info ->
-                    info.reason == ApplicationExitInfo.REASON_USER_REQUESTED &&
-                        FirewallKey.fromUid(info.packageUid, packageName) == key
+            val rawExits = manager.getHistoricalProcessExitReasons(packageName, 0, EXIT_RECORDS)
+            val exits = ArrayList<Long>(rawExits.size)
+            for (info in rawExits) {
+                if (info.reason == ApplicationExitInfo.REASON_USER_REQUESTED &&
+                    FirewallKey.fromUid(info.packageUid, packageName) == key
+                ) {
+                    exits.add(info.timestamp)
                 }
-                .map { it.timestamp }
+            }
             // A force-stop is recorded as the user's request, and the one a restart makes is not
             // the user leaving - but only that one exit is ours.
             managerStops.latestUserExit(key, exits, sinceMillis)
@@ -699,7 +701,15 @@ object Hiding {
             val exit = if (key == previous) closedAt else userCloseSince(key, since)
             exit == null && mayActFor(key)
         }
-        val rules = Signal.entries.filter { inFront != null && appliesTo(it, inFront) }
+        val rules = if (inFront != null) {
+            java.util.EnumSet.noneOf(Signal::class.java).apply {
+                for (s in Signal.entries) {
+                    if (appliesTo(s, inFront)) add(s)
+                }
+            }
+        } else {
+            java.util.EnumSet.noneOf(Signal::class.java)
+        }
         val appliedBefore = restoreDelay.applied
         val action = restoreDelay.advance(
             foreground = inFront,
@@ -711,7 +721,11 @@ object Hiding {
         }
         if (action == RestoreDelay.Action.WAIT) {
             // A partial write can leave a saved original without a working hide.
-            Signal.entries.filterNot { it in restoreDelay.applied }.forEach(::putBack)
+            for (signal in Signal.entries) {
+                if (signal !in restoreDelay.applied) {
+                    putBack(signal)
+                }
+            }
             return previous?.let(FirewallKey::packageOf)
         }
 
@@ -744,8 +758,8 @@ object Hiding {
             rules.isNotEmpty() && restart(inFront)
         ) return null
 
-        val applied = mutableSetOf<Signal>()
-        Signal.entries.forEach { signal ->
+        val applied = java.util.EnumSet.noneOf(Signal::class.java)
+        for (signal in Signal.entries) {
             if (inFront != null && signal in rules) {
                 val userId = FirewallKey.userIdOf(inFront)
                 if (!isHidden(signal, userId)) hide(signal, userId)

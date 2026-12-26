@@ -62,13 +62,31 @@ object ShellOutput {
 
     /** The indices of the lines that contain [query]. */
     fun matchingLines(texts: List<String>, query: String): List<Int> {
-        if (query.isEmpty()) return emptyList()
-        return texts.mapIndexedNotNull { index, text ->
-            if (text.contains(query, ignoreCase = true)) index else null
+        if (query.isEmpty() || texts.isEmpty()) return emptyList()
+        val result = ArrayList<Int>()
+        for (i in texts.indices) {
+            if (texts[i].contains(query, ignoreCase = true)) {
+                result.add(i)
+            }
         }
+        return result
     }
 
     /** How many times [query] occurs across all of [texts]. */
-    fun matchCount(texts: List<String>, query: String): Int =
-        texts.sumOf { matchRangesOf(it, query).size }
+    fun matchCount(texts: List<String>, query: String): Int {
+        if (query.isEmpty() || texts.isEmpty()) return 0
+        var total = 0
+        val qLen = query.length
+        for (text in texts) {
+            if (text.isEmpty()) continue
+            var from = 0
+            while (true) {
+                val at = text.indexOf(query, from, ignoreCase = true)
+                if (at < 0) break
+                total++
+                from = at + qLen
+            }
+        }
+        return total
+    }
 }

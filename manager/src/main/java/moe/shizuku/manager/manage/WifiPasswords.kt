@@ -102,15 +102,15 @@ object WifiPasswords {
             null
         }
 
-        return configuredNetworks(service, extras)
-            .mapNotNull(::network)
-            // One row per name. The store keeps more than one config for the same SSID - an
-            // ephemeral copy beside the saved one, or a network that was added twice - and two
-            // rows headed the same are noise on a screen that exists to show a key. The copy
-            // that has a key is the one kept, so a blank duplicate cannot hide a real password.
-            .groupBy { it.ssid }
-            .map { (_, copies) -> copies.firstOrNull { it.password.isNotEmpty() } ?: copies.first() }
-            .sortedBy { it.ssid.lowercase() }
+        val bySsid = LinkedHashMap<String, SavedNetwork>()
+        for (raw in configuredNetworks(service, extras)) {
+            val net = network(raw) ?: continue
+            val existing = bySsid[net.ssid]
+            if (existing == null || (existing.password.isEmpty() && net.password.isNotEmpty())) {
+                bySsid[net.ssid] = net
+            }
+        }
+        return bySsid.values.sortedBy { it.ssid.lowercase() }
     }
 
     /**

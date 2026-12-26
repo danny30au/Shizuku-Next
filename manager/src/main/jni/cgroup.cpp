@@ -10,8 +10,6 @@ namespace cgroup {
         int path_len = snprintf(buf, sizeof(buf), "%s/cgroup.procs", cgroup);
         if (path_len <= 0 || (size_t) path_len >= sizeof(buf))
             return false;
-        if (access(buf, F_OK) != 0)
-            return false;
         int fd = open(buf, O_WRONLY | O_APPEND | O_CLOEXEC);
         if (fd == -1)
             return false;

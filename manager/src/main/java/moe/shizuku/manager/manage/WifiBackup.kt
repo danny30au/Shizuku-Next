@@ -269,7 +269,13 @@ object WifiBackup {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key(password, salt), GCMParameterSpec(TAG_BITS, iv))
 
-        return byteArrayOf(format.ordinal.toByte()) + salt + iv + cipher.doFinal(content)
+        val cipherText = cipher.doFinal(content)
+        val result = ByteArray(1 + SALT_BYTES + IV_BYTES + cipherText.size)
+        result[0] = format.ordinal.toByte()
+        System.arraycopy(salt, 0, result, 1, SALT_BYTES)
+        System.arraycopy(iv, 0, result, 1 + SALT_BYTES, IV_BYTES)
+        System.arraycopy(cipherText, 0, result, 1 + SALT_BYTES + IV_BYTES, cipherText.size)
+        return result
     }
 
     /** What the container held, or null when the password does not open it. */

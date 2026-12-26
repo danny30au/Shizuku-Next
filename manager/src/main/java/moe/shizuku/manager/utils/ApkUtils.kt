@@ -204,7 +204,7 @@ fun Context.installPackage(
         installer.openSession(sessionId).use { session ->
             apk.inputStream().use { input ->
                 session.openWrite("base.apk", 0, apk.length()).use { output ->
-                    input.copyTo(output)
+                    input.copyTo(output, bufferSize = 65536)
                     session.fsync(output)
                 }
             }

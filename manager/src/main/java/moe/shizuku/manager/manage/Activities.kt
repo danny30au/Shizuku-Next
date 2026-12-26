@@ -118,11 +118,12 @@ object Activities {
             info.applicationInfo?.let { packageManager.getApplicationLabel(it)?.toString() }
         }.getOrNull() else null
 
-        return order(
-            info.activities.orEmpty().map { declared ->
-                activity(packageManager, declared, launcher, appLabel, userId)
-            }
-        )
+        val declaredActivities = info.activities ?: return emptyList()
+        val list = ArrayList<Activity>(declaredActivities.size)
+        for (declared in declaredActivities) {
+            list.add(activity(packageManager, declared, launcher, appLabel, userId))
+        }
+        return order(list)
     }
 
     /**
@@ -132,7 +133,7 @@ object Activities {
     internal fun order(activities: List<Activity>): List<Activity> = activities.sortedWith(
         compareByDescending<Activity> { it.launcher }
             .thenByDescending { it.exported }
-            .thenBy { it.name.lowercase() }
+            .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
     )
 
     /**
@@ -172,18 +173,27 @@ object Activities {
         launcher: String?,
         appLabel: String?,
         userId: Int
-    ): Activity = Activity(
-        packageName = declared.packageName ?: "",
-        name = declared.name ?: "",
-        // Only a label the activity declares for itself: one that repeats the class name or the
-        // app name is not a name, it is the absence of one.
-        label = runCatching { declared.loadLabel(packageManager)?.toString() }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() && it != declared.name && it != appLabel },
-        exported = declared.exported,
-        launcher = declared.name == launcher,
-        userId = userId
-    )
+    ): Activity {
+        val rawLabel = if (declared.nonLocalizedLabel != null) {
+            declared.nonLocalizedLabel.toString()
+        } else if (declared.labelRes != 0) {
+            runCatching { declared.loadLabel(packageManager)?.toString() }.getOrNull()
+        } else {
+            null
+        }
+        val label = rawLabel?.takeIf { it.isNotBlank() && it != declared.name && it != appLabel }
+
+        return Activity(
+            packageName = declared.packageName ?: "",
+            name = declared.name ?: "",
+            // Only a label the activity declares for itself: one that repeats the class name or the
+            // app name is not a name, it is the absence of one.
+            label = label,
+            exported = declared.exported,
+            launcher = declared.name == launcher,
+            userId = userId
+        )
+    }
 
     // ---- starting one ------------------------------------------------------------
 

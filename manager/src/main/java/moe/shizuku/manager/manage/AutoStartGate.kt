@@ -170,10 +170,10 @@ object AutoStartGate {
             for (user in users) {
                 val apps = ShizukuSystemApis.getInstalledPackagesAsShellOrNull(0L, user.id) ?: return null
                 for (app in apps) {
-                    val uid = app.applicationInfo?.uid ?: continue
-                    val labels = listOf(appOpsUidLabel(uid), uid.toString())
-                    val uidMode = labels.firstNotNullOfOrNull { dump[it to null] }
-                    val mode = uidMode ?: labels.firstNotNullOfOrNull { dump[it to app.packageName] }
+                    val l1 = appOpsUidLabel(uid)
+                    val l2 = uid.toString()
+                    val uidMode = dump[l1 to null] ?: dump[l2 to null]
+                    val mode = uidMode ?: dump[l1 to app.packageName] ?: dump[l2 to app.packageName]
                     put(FirewallKey.of(user.id, app.packageName), Mode(mode, uidMode != null))
                 }
             }
@@ -186,7 +186,7 @@ object AutoStartGate {
         // One UI 9 prints the same dump without the leading "Current".
         val first = output.lineSequence().firstOrNull()?.trimEnd()
         if (first != "Current AppOps Service state:" && first != "AppOps Service state:") return null
-        if (output.lineSequence().none { it.trim() == "Settings:" }) return null
+        if (!output.contains("Settings:")) return null
         val entries = mutableMapOf<Pair<String, String?>, String>()
         var uid = ""
         var pkg: String? = null

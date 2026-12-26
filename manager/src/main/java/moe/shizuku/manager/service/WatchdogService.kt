@@ -290,16 +290,18 @@ class WatchdogService : Service() {
                 if (!ShizukuSettings.isWatchdogStartAllowed()) continue
                 if (ShizukuStateMachine.isRunning()) continue
                 if (breaker.open) continue
-                if (WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
+                if (!EnvironmentUtils.isWifiConnected()) {
+                    val skipNow = WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
                         startMethod = ShizukuSettings.getStartMethod(),
-                        hasWifi = EnvironmentUtils.isWifiConnected(),
+                        hasWifi = false,
                         isAdbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled(),
                         hasClassicTcpPort = EnvironmentUtils.getAdbTcpPort() > 0,
                         isTelevision = EnvironmentUtils.isTelevision()
                     )
-                ) {
-                    pendingRestart = true
-                    continue
+                    if (skipNow) {
+                        pendingRestart = true
+                        continue
+                    }
                 }
                 checkServerAndRestartIfDead()
             }

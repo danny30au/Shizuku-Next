@@ -149,14 +149,16 @@ object InstalledPackages {
             val output = runShellCommand(command)
             if (output != null) {
                 readAny = true
-                output.lineSequence()
-                    .map { it.trim() }
-                    // The component lines are the ones with a slash in them; everything else is the
-                    // command's own framing - the count on the first line, the matching on the rest.
-                    .filter { it.contains('/') }
-                    .map { it.substringBefore('/') }
-                    .filter { it.isNotEmpty() }
-                    .forEach { found += it }
+                for (line in output.lineSequence()) {
+                    val trimmed = line.trim()
+                    val slash = trimmed.indexOf('/')
+                    if (slash > 0) {
+                        val pkg = trimmed.substring(0, slash)
+                        if (pkg.isNotEmpty()) {
+                            found += pkg
+                        }
+                    }
+                }
             }
         }
 
@@ -192,12 +194,16 @@ object InstalledPackages {
                 }
                 readAny = true
 
-                output.lineSequence()
-                    .map { it.trim() }
-                    .filter { it.contains('/') }
-                    .map { it.substringBefore('/') }
-                    .filter { it.isNotEmpty() }
-                    .forEach { found += FirewallKey.of(user.id, it) }
+                for (line in output.lineSequence()) {
+                    val trimmed = line.trim()
+                    val slash = trimmed.indexOf('/')
+                    if (slash > 0) {
+                        val pkg = trimmed.substring(0, slash)
+                        if (pkg.isNotEmpty()) {
+                            found += FirewallKey.of(user.id, pkg)
+                        }
+                    }
+                }
             }
         }
 

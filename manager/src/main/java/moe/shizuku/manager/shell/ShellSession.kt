@@ -83,11 +83,12 @@ class ShellSession {
 
     /** The script handed to `sh`, which is the same shape for both backends. */
     private fun script(command: String): String {
-        val currentExports = synchronized(exportsLock) { exports.entries.map { it.key to it.value } }
         val currentCwd = cwd
         return buildString {
-            currentExports.forEach { (name, value) ->
-                append("export ").append(name).append('=').append(quote(value)).append('\n')
+            synchronized(exportsLock) {
+                for ((name, value) in exports) {
+                    append("export ").append(name).append('=').append(quote(value)).append('\n')
+                }
             }
             // A directory that has gone missing (an unmounted card, a path deleted behind the
             // session) must not swallow the command that was just typed: say so and run it where

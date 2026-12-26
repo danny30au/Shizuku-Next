@@ -189,19 +189,33 @@ object PrivateDns {
         return false
     }
 
+    @Volatile
+    private var cachedProfiles: List<Profile>? = null
+    @Volatile
+    private var cachedProfilesRaw: String? = null
+
     /** The saved profiles, in the order they were stored. */
     @Synchronized
     fun profiles(): List<Profile> {
         val raw = ShizukuSettings.getPreferences().getString(PREF_PROFILES, null) ?: return emptyList()
-        return PrivateDnsBackup.decode(raw)?.profiles.orEmpty()
+        if (raw == cachedProfilesRaw && cachedProfiles != null) {
+            return cachedProfiles!!
+        }
+        val decoded = PrivateDnsBackup.decode(raw)?.profiles.orEmpty()
+        cachedProfilesRaw = raw
+        cachedProfiles = decoded
+        return decoded
     }
 
     /** Replaces the saved profiles, keeping only valid entries. */
     @Synchronized
     fun replaceProfiles(profiles: List<Profile>) {
         val clean = cleanProfiles(profiles)
+        val encoded = PrivateDnsBackup.encodeStored(clean)
+        cachedProfilesRaw = encoded
+        cachedProfiles = clean
         ShizukuSettings.getPreferences().edit()
-            .putString(PREF_PROFILES, PrivateDnsBackup.encodeStored(clean))
+            .putString(PREF_PROFILES, encoded)
             .apply()
         updateTile(ShizukuApplication.appContext)
     }

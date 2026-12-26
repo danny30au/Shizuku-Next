@@ -20,6 +20,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -29,7 +30,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import kotlin.collections.ArraysKt;
 import rikka.shizuku.server.util.Android17Compat;
 import rikka.shizuku.server.util.InstalledPackagesCompat;
 import rikka.shizuku.server.util.UserHandleCompat;
@@ -54,6 +54,14 @@ public class ShizukuConfigManager extends ConfigManager {
 
     private static final File FILE = new File("/data/user_de/0/com.android.shell/shizuku.json");
     private static final AtomicFile ATOMIC_FILE = new AtomicFile(FILE);
+
+    private static boolean containsPermission(String[] permissions, String target) {
+        if (permissions == null || permissions.length == 0) return false;
+        for (String p : permissions) {
+            if (target.equals(p)) return true;
+        }
+        return false;
+    }
 
     public static ShizukuConfig load() {
         FileInputStream stream;
@@ -321,7 +329,7 @@ public class ShizukuConfigManager extends ConfigManager {
                         || pi.packageName == null
                         || pi.applicationInfo == null
                         || pi.requestedPermissions == null
-                        || !ArraysKt.contains(pi.requestedPermissions, PERMISSION)) {
+                        || !containsPermission(pi.requestedPermissions, PERMISSION)) {
                     continue;
                 }
 
@@ -334,8 +342,7 @@ public class ShizukuConfigManager extends ConfigManager {
                     continue;
                 }
 
-                List<String> packages = new ArrayList<>();
-                packages.add(pi.packageName);
+                List<String> packages = Collections.singletonList(pi.packageName);
 
                 if (!allowed) {
                     // The platform not holding the permission is not the user having taken it

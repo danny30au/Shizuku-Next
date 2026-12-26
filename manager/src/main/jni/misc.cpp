@@ -115,10 +115,10 @@ int is_shizuku_server(int pid, const char *target_name) {
 int is_num(const char *s) {
     if (!s || s[0] == '\0')
         return 0;
-    size_t len = strlen(s);
-    for (size_t i = 0; i < len; ++i)
-        if (s[i] < '0' || s[i] > '9')
+    for (const char *p = s; *p; ++p) {
+        if (*p < '0' || *p > '9')
             return 0;
+    }
     return 1;
 }
 

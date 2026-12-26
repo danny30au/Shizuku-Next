@@ -408,14 +408,46 @@ object Logcat {
     private fun stampOf(
         raw: String,
         fallback: Long,
-        format: SimpleDateFormat,
         calendar: Calendar,
         fallbackYear: Int
     ): Long {
         if (raw.length < 18) return fallback
-        val parsed = runCatching { format.parse(raw.substring(0, 18)) }.getOrNull() ?: return fallback
-        calendar.timeInMillis = parsed.time
+        if (raw[2] != '-' || raw[5] != ' ' || raw[8] != ':' || raw[11] != ':' || raw[14] != '.') {
+            return fallback
+        }
+        val c0 = raw[0]
+        val c1 = raw[1]
+        val c3 = raw[3]
+        val c4 = raw[4]
+        val c6 = raw[6]
+        val c7 = raw[7]
+        val c9 = raw[9]
+        val c10 = raw[10]
+        val c12 = raw[12]
+        val c13 = raw[13]
+        val c15 = raw[15]
+        val c16 = raw[16]
+        val c17 = raw[17]
+        if (!c0.isDigit() || !c1.isDigit() || !c3.isDigit() || !c4.isDigit() ||
+            !c6.isDigit() || !c7.isDigit() || !c9.isDigit() || !c10.isDigit() ||
+            !c12.isDigit() || !c13.isDigit() || !c15.isDigit() || !c16.isDigit() || !c17.isDigit()
+        ) {
+            return fallback
+        }
+        val month = (c0.code - '0'.code) * 10 + (c1.code - '0'.code)
+        val day = (c3.code - '0'.code) * 10 + (c4.code - '0'.code)
+        val hour = (c6.code - '0'.code) * 10 + (c7.code - '0'.code)
+        val min = (c9.code - '0'.code) * 10 + (c10.code - '0'.code)
+        val sec = (c12.code - '0'.code) * 10 + (c13.code - '0'.code)
+        val ms = (c15.code - '0'.code) * 100 + (c16.code - '0'.code) * 10 + (c17.code - '0'.code)
+
         calendar.set(Calendar.YEAR, fallbackYear)
+        calendar.set(Calendar.MONTH, month - 1)
+        calendar.set(Calendar.DAY_OF_MONTH, day)
+        calendar.set(Calendar.HOUR_OF_DAY, hour)
+        calendar.set(Calendar.MINUTE, min)
+        calendar.set(Calendar.SECOND, sec)
+        calendar.set(Calendar.MILLISECOND, ms)
         return calendar.timeInMillis
     }
 
@@ -426,7 +458,7 @@ object Logcat {
      * `Fatal signal` line with the frames after it. Flagging the line that announces it is what
      * makes "jump to the next crash" possible without understanding the frames.
      */
-    private val CRASH_MARKERS = listOf(
+    private val CRASH_MARKERS = arrayOf(
         "FATAL EXCEPTION",
         "Fatal signal",
         "ANR in ",
@@ -436,8 +468,12 @@ object Logcat {
         "signal 11"
     )
 
-    fun isCrash(message: String): Boolean =
-        CRASH_MARKERS.any { message.contains(it, ignoreCase = false) }
+    fun isCrash(message: String): Boolean {
+        for (i in 0 until CRASH_MARKERS.size) {
+            if (message.contains(CRASH_MARKERS[i])) return true
+        }
+        return false
+    }
 
     // ---- the capture itself ------------------------------------------------------
 
@@ -533,15 +569,22 @@ object Logcat {
         val dir = directory(context)
         val files = runCatching { dir.listFiles() }.getOrNull() ?: return emptyList()
 
-        return files
-            .filter { it.isFile && it.name.endsWith(".log") }
-            .sortedByDescending { it.name }
-            .map { file ->
-                val head = runCatching { file.bufferedReader().use { it.readLine() } }.getOrNull()
-                val scope = head?.substringAfter("scope=", "")?.substringBefore(' ') ?: ""
-                val packageName = head?.substringAfter("package=", "")?.substringBefore(' ') ?: ""
-                val started = head?.substringAfter("started=", "")?.substringBefore(' ')?.toLongOrNull()
-                    ?: file.lastModified()
+        val matchingFiles = ArrayList<File>()
+        for (file in files) {
+            if (file.isFile && file.name.endsWith(".log")) {
+                matchingFiles.add(file)
+            }
+        }
+        matchingFiles.sortByDescending { it.name }
+
+        val sessions = ArrayList<Session>(matchingFiles.size)
+        for (file in matchingFiles) {
+            val head = runCatching { file.bufferedReader().use { it.readLine() } }.getOrNull()
+            val scope = head?.substringAfter("scope=", "")?.substringBefore(' ') ?: ""
+            val packageName = head?.substringAfter("package=", "")?.substringBefore(' ') ?: ""
+            val started = head?.substringAfter("started=", "")?.substringBefore(' ')?.toLongOrNull()
+                ?: file.lastModified()
+            sessions.add(
                 Session(
                     file = file,
                     scope = scope.ifEmpty { "device" },
@@ -549,7 +592,9 @@ object Logcat {
                     startedAt = started,
                     bytes = file.length()
                 )
-            }
+            )
+        }
+        return sessions
     }
 
     fun delete(session: Session): Boolean {
@@ -583,7 +628,6 @@ object Logcat {
         if (rawLines.isEmpty()) return emptyList()
 
         val at = session.startedAt
-        val format = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
         val calendar = Calendar.getInstance()
         calendar.timeInMillis = at
         val fallbackYear = calendar.get(Calendar.YEAR)
@@ -591,7 +635,7 @@ object Logcat {
         val lines = ArrayList<Line>(rawLines.size)
         for (raw in rawLines) {
             lines.add(
-                parse(raw, stampOf(raw, at, format, calendar, fallbackYear)).copy(id = ++id, raw = "")
+                parse(raw, stampOf(raw, at, calendar, fallbackYear)).copy(id = ++id, raw = "")
             )
         }
         return lines

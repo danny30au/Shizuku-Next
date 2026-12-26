@@ -331,12 +331,16 @@ object PackageTools {
      */
     private fun permissionsOf(pm: PackageManager, info: PackageInfo): List<AppPermission> {
         val declared = info.requestedPermissions ?: return emptyList()
-        val flags = info.requestedPermissionsFlags ?: IntArray(0)
+        val flags = info.requestedPermissionsFlags
 
         val result = ArrayList<AppPermission>(declared.size)
         for (i in declared.indices) {
             val name = declared[i] ?: continue
-            val granted = flags.getOrElse(i) { 0 } and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0
+            val granted = if (flags != null && i < flags.size) {
+                (flags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+            } else {
+                false
+            }
 
             val pi = runCatching { pm.getPermissionInfo(name, 0) }.getOrNull()
             val raw = pi?.protectionLevel ?: 0
@@ -373,7 +377,12 @@ object PackageTools {
             )
         }
 
-        return result.sortedWith(compareBy({ it.kind != PermissionKind.PRIVILEGED }, { it.short }))
+        result.sortWith { a, b ->
+            val pA = if (a.kind == PermissionKind.PRIVILEGED) 0 else 1
+            val pB = if (b.kind == PermissionKind.PRIVILEGED) 0 else 1
+            if (pA != pB) pA.compareTo(pB) else a.short.compareTo(b.short)
+        }
+        return result
     }
 
     private fun protectionLabel(
@@ -430,10 +439,13 @@ object PackageTools {
         }
 
         val describedNames = described.mapTo(HashSet()) { it.name }
-        val rest = modes.entries
-            .filterNot { it.key in describedNames }
-            .sortedBy { it.key }
-            .map { (name, mode) -> AppOp(name, prettyOpName(name), null, mode) }
+        val rest = ArrayList<AppOp>()
+        for ((name, mode) in modes) {
+            if (name !in describedNames) {
+                rest.add(AppOp(name, prettyOpName(name), null, mode))
+            }
+        }
+        rest.sortBy { it.name }
 
         return described + rest
     }
@@ -455,16 +467,18 @@ object PackageTools {
 
             // The op is the second-to-last field and the mode is the last, whichever shape the
             // line has; a mode carries a `;` tail when the platform adds timings to it.
-            val fields = trimmed.split(':')
-            if (fields.size < 2) return@forEach
-            val op = fields[fields.size - 2].trim()
+            val lastColon = trimmed.lastIndexOf(':')
+            if (lastColon <= 0) return@forEach
+            val secondLastColon = trimmed.lastIndexOf(':', lastColon - 1)
+            val opStart = if (secondLastColon >= 0) secondLastColon + 1 else 0
+            val op = trimmed.substring(opStart, lastColon).trim()
             if (op.isEmpty() || !op.all { it.isUpperCase() || it == '_' || it.isDigit() }) {
                 return@forEach
             }
 
-            modes[op] = OpMode.from(
-                fields.last().trim().substringBefore(';').trim().substringBefore(' ')
-            )
+            val modeRaw = trimmed.substring(lastColon + 1).trim()
+            val cleanMode = modeRaw.substringBefore(';').trim().substringBefore(' ')
+            modes[op] = OpMode.from(cleanMode)
         }
         return modes
     }

@@ -170,7 +170,7 @@ object AutoStartGate {
             for (user in users) {
                 val apps = ShizukuSystemApis.getInstalledPackagesAsShellOrNull(0L, user.id) ?: return null
                 for (app in apps) {
-                    val uid = app.applicationInfo?.uid ?: return null
+                    val uid = app.applicationInfo?.uid ?: continue
                     val labels = listOf(appOpsUidLabel(uid), uid.toString())
                     val uidMode = labels.firstNotNullOfOrNull { dump[it to null] }
                     val mode = uidMode ?: labels.firstNotNullOfOrNull { dump[it to app.packageName] }
@@ -184,13 +184,14 @@ object AutoStartGate {
     // this join, and older appops get commands omit UID overrides.
     internal fun parseDump(output: String): Map<Pair<String, String?>, String>? {
         // One UI 9 prints the same dump without the leading "Current".
-        val first = output.lineSequence().firstOrNull()
+        val first = output.lineSequence().firstOrNull()?.trimEnd()
         if (first != "Current AppOps Service state:" && first != "AppOps Service state:") return null
         if (output.lineSequence().none { it.trim() == "Settings:" }) return null
         val entries = mutableMapOf<Pair<String, String?>, String>()
         var uid = ""
         var pkg: String? = null
-        for (raw in output.lineSequence()) {
+        for (rawLine in output.lineSequence()) {
+            val raw = rawLine.trimEnd()
             val line = raw.trimStart()
             when {
                 raw.startsWith("***") -> return null
@@ -205,6 +206,9 @@ object AutoStartGate {
                     .takeIf { line.endsWith(':') && packageName.matches(it) } ?: return null
                 line.startsWith("$OP: mode=") && pkg == null ->
                     entries[uid to null] = line.substringAfter("mode=")
+                        .substringBefore(';')
+                        .substringBefore(' ')
+                        .trim()
                 line.startsWith("$OP (") && pkg != null ->
                     entries[uid to pkg] = packageMode.matchEntire(line)?.groupValues?.get(1) ?: return null
                 line == "$OP: WATCHER" || line == "$OP: SILENT" -> Unit

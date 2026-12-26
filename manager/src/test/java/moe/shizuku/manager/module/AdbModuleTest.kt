@@ -115,6 +115,26 @@ class AdbModuleTest {
     }
 
     @Test
+    fun `setEnabled toggles the disable marker and refuses missing module directories`() {
+        val root = newRoot()
+        val installed = root.moveIn(moduleDir())
+        val module = installedModules(root).single()
+
+        assertTrue(module.enabled)
+        assertTrue(AdbModuleManager.setEnabled(module, false))
+        assertFalse(module.enabled)
+        assertTrue(File(installed, AdbModule.DISABLE_MARKER).isFile)
+
+        assertTrue(AdbModuleManager.setEnabled(module, true))
+        assertTrue(module.enabled)
+        assertFalse(File(installed, AdbModule.DISABLE_MARKER).exists())
+
+        assertTrue(installed.deleteRecursively())
+        assertFalse(AdbModuleManager.setEnabled(module, false))
+        assertFalse(installed.exists())
+    }
+
+    @Test
     fun `a directory that is not a module is skipped`() {
         val root = folder.newFolder("adb_modules")
         File(root, ".installing").mkdirs()

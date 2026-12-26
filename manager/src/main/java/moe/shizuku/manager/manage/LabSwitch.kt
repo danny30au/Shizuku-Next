@@ -168,7 +168,7 @@ enum class LabSwitch(
 
         FIREWALL -> FirewallChain.isOn()
 
-        AUTOSTART -> if (AutoStartGate.supported && Shizuku.pingBinder()) !AutoStartGate.isOn() else null
+        AUTOSTART -> if (AutoStartGate.supported && Shizuku.pingBinder()) AutoStartGate.isOn() else null
 
         // Any of the six being on counts, because the switch is about the feature doing
         // something: turning it off is how a phone stops hiding, and that is the direction
@@ -213,7 +213,7 @@ enum class LabSwitch(
 
         FIREWALL -> if (FirewallChain.setOn(on)) on else FirewallChain.isOn()
 
-        AUTOSTART -> if (isOn() != null && AutoStartGate.setOn(!on)) on else isOn()
+        AUTOSTART -> if (isOn() != null && AutoStartGate.setOn(on)) on else isOn()
 
         HIDING -> {
             Signal.entries.forEach { Hiding.setSignalEnabled(it, on) }

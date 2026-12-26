@@ -65,6 +65,26 @@ class AutoStartGateTest {
     }
 
     @Test
+    fun `parses dumpsys output with CRLF line endings and trailing uid mode metadata`() {
+        val dump = listOf(
+            "Current AppOps Service state:  ",
+            "  Settings:",
+            "  Uid u0a42:",
+            "    RUN_ANY_IN_BACKGROUND: mode=ignore; duration=+5m",
+            "    Package com.example.crlf:",
+            "      RUN_ANY_IN_BACKGROUND (deny): time=+1s ago  ",
+            "APPOPS_OK"
+        ).joinToString("\r\n")
+
+        val parsed = AutoStartGate.parseDump(dump)
+
+        assertNotNull(parsed)
+        parsed!!
+        assertEquals("ignore", parsed["u0a42" to null])
+        assertEquals("deny", parsed["u0a42" to "com.example.crlf"])
+    }
+
+    @Test
     fun `rejects missing header, missing Settings marker, or error banners`() {
         assertNull(AutoStartGate.parseDump(""))
         assertNull(AutoStartGate.parseDump("Something else\n  Settings:"))

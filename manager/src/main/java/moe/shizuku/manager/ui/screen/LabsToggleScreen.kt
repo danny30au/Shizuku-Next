@@ -291,7 +291,7 @@ fun LabsToggleScreen(
                 ?: BlockedGates.isEnabled(feature.name)
         )
     }
-    val gateOn = if (autostart) supported else applyingRestrictions
+    val gateOn = if (autostart) supported && applyingRestrictions else applyingRestrictions
     val canChangeAutostart = supported && running && !busy && !loading
     val canEditAutostartApps = canChangeAutostart && applyingRestrictions
     // The name rather than the package, with the package as the fallback: what a person chose is
@@ -330,14 +330,19 @@ fun LabsToggleScreen(
     LaunchedEffect(version, if (autostart) revision to server else null, busy) {
         if (busy) return@LaunchedEffect
         val readRevision = revision
-        loading = true
+        val initialLoad = apps.isEmpty()
+        if (initialLoad) loading = true
         Log.d(AppConstants.TAG, "${feature.name}: reading the apps and their state")
 
-        val installed = withContext(Dispatchers.IO) {
-            if (feature == AppToggleFeature.FIREWALL) {
-                InstalledPackages.allUsers(context, 0)
-            } else {
-                InstalledPackages.all(context, 0)
+        val installed = if (autostart && !initialLoad) {
+            apps
+        } else {
+            withContext(Dispatchers.IO) {
+                if (feature == AppToggleFeature.FIREWALL) {
+                    InstalledPackages.allUsers(context, 0)
+                } else {
+                    InstalledPackages.all(context, 0)
+                }
             }
         }
         val restrictions = if (autostart) withContext(Dispatchers.IO) { AutoStartGate.restrictions() } else null
@@ -366,7 +371,10 @@ fun LabsToggleScreen(
         // Read back the same way it is first read, and for both kinds of list: the two that are about
         // an app op keep their gate in this app's settings, and reading "on" for them here would put
         // the switch back wherever it was before the tap that changed it.
-        if (autostart && (busy || readRevision != AutoStartGate.revision.value)) return@LaunchedEffect
+        if (autostart && (busy || readRevision != AutoStartGate.revision.value)) {
+            if (initialLoad) loading = false
+            return@LaunchedEffect
+        }
         readFailed = actual == null
         apps = if (readFailed) emptyList() else installed
         if (actual != null) blocked = actual
@@ -391,7 +399,9 @@ fun LabsToggleScreen(
         }
     }
 
-    fun toggle(packageName: String, shouldBlock: Boolean) =
+    fun toggle(packageName: String, shouldBlock: Boolean) {
+        if (busy) return
+        blocked = if (shouldBlock) blocked + packageName else blocked - packageName
         launchChange {
             val applied = withContext(Dispatchers.IO) {
                 when {
@@ -416,6 +426,9 @@ fun LabsToggleScreen(
                 }
             }
             if (!applied) {
+                if (autostart) {
+                    blocked = if (shouldBlock) blocked - packageName else blocked + packageName
+                }
                 Diag.warn(AppConstants.TAG, "${feature.name}: $packageName would not change")
                 Toast.makeText(context, R.string.app_action_failed, Toast.LENGTH_SHORT).show()
             }
@@ -424,6 +437,7 @@ fun LabsToggleScreen(
             }
             if (!autostart) blocked = withContext(Dispatchers.IO) { readBlocked(feature, context).orEmpty() }
         }
+    }
 
     // The one list that cannot be applied: the setting hides, and takes the shell that hid it
     // with it, so nothing is left to notice the app is gone. Saying so beats a switch that
@@ -545,7 +559,8 @@ fun LabsToggleScreen(
     // the header: the setting, what the list applies, the screen's own state and telling the watch
     // to look again are four things that must not drift apart.
     fun setGate(checked: Boolean) {
-        if (!autostart) applyingRestrictions = checked
+        if (busy) return
+        applyingRestrictions = checked
         launchChange {
             // Whether the platform refused to put something back, which is the one outcome the
             // switch is not allowed to hide.
@@ -558,7 +573,7 @@ fun LabsToggleScreen(
                     // The one gate that also exists outside this screen, on a tile and a widget: the
                     // same code answers both, so a list disarmed from one place is disarmed in all
                     // of them and a refusal reads the same wherever it was asked for.
-                    refused = !AutoStartGate.setOn(!checked)
+                    refused = !AutoStartGate.setOn(checked)
                     LabSwitch.notifyChanged(context, LabSwitch.AUTOSTART)
                     return@withContext emptySet<String>()
                 } else {
@@ -592,11 +607,15 @@ fun LabsToggleScreen(
                 HidingWatchService.refresh(context)
                 readBlocked(feature, context)
             }
-            if (!autostart) blocked = now.orEmpty()
+            if (autostart) {
+                applyingRestrictions = AutoStartGate.isOn()
+            } else {
+                blocked = now.orEmpty()
+            }
             if (refused) {
                 val message = when {
-                    autostart && checked && uidWide.any { it in blocked } -> R.string.labs_autostart_uid_rule
-                    autostart && !checked -> R.string.labs_bulk_failed_hint
+                    autostart && !checked && uidWide.any { it in blocked } -> R.string.labs_autostart_uid_rule
+                    autostart && checked -> R.string.labs_bulk_failed_hint
                     else -> R.string.labs_gate_stays_on
                 }
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -767,8 +786,9 @@ fun LabsToggleScreen(
                 // Every list here has a gate: the hiding ones had it already, and the two that are
                 // about an app op have one now, which keeps the list itself.
                 ExpressiveSwitch(
-                    checked = if (autostart) supported && !applyingRestrictions else gateOn,
+                    checked = gateOn,
                     enabled = !autostart || canChangeAutostart,
+                    focusableWhenDisabled = autostart,
                     onCheckedChange = { checked -> setGate(checked) },
                     // Inset the way the title is, rather than hard against the edge: the bar has no
                     // padding of its own, so a switch put in it lands on the glass.
@@ -1170,8 +1190,8 @@ fun LabsToggleScreen(
                                         enabled = (!feature.needsShell || running) &&
                                             !carriesSession && slot !in uidWide &&
                                             (if (autostart) canEditAutostartApps else gateOn),
+                                        focusableWhenDisabled = autostart,
                                         onCheckedChange = { checked ->
-                                            if (!autostart) blocked = if (checked) blocked + slot else blocked - slot
                                             toggle(slot, if (autostart) !checked else checked)
                                         }
                                     )

@@ -76,9 +76,9 @@ import moe.shizuku.manager.ui.component.televisionEnterOnRight
 import moe.shizuku.manager.ui.component.televisionFocusShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import moe.shizuku.manager.ui.component.ExpressiveSwitch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -187,6 +187,16 @@ fun ModulesScreen(
     var errorRes by remember { mutableStateOf<Int?>(null) }
     var pendingDelete by remember { mutableStateOf<AdbModule?>(null) }
     var running by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var disabledIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var trustedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var togglingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(tuneDialog) {
+        if (tuneDialog) {
+            fullAccess = ModuleSettings.getAccessMode() == ModuleAccessMode.FULL
+            backgroundAllowed = ModuleSettings.allowsBackground()
+        }
+    }
 
     /**
      * Reads the list back, and with it which services are actually running.
@@ -196,7 +206,13 @@ fun ModulesScreen(
      */
     suspend fun refreshNow() {
         val listed = AdbModuleManager.list(context)
+        val disabled = withContext(Dispatchers.IO) {
+            listed.filterNot { it.enabled }.map { it.id }.toSet()
+        }
+        val trusted = listed.filter { ModuleSettings.isTrusted(it.id) }.map { it.id }.toSet()
         modules = listed
+        disabledIds = disabled
+        trustedIds = trusted
         reads++
         running = listed.filter { AdbModuleManager.isServiceRunning(it) }.map { it.id }.toSet()
     }
@@ -247,7 +263,7 @@ fun ModulesScreen(
     }
 
     /** What the list shows, which is all of them until something is typed. */
-    val shown = remember(modules, query, sort, reads) {
+    val shown = remember(modules, disabledIds, query, sort, reads) {
         if (query.isBlank()) {
             modules
         } else {
@@ -256,7 +272,7 @@ fun ModulesScreen(
                     module.id.contains(query, ignoreCase = true) ||
                     module.prop.description?.contains(query, ignoreCase = true) == true
             }
-        }.sortedWith(sort.order())
+        }.sortedWith(sort.order(disabledIds))
     }
 
     // A module's page, its action console and the catalog each take the whole tab. While one of
@@ -534,8 +550,9 @@ fun ModulesScreen(
                             // read off disk, so two reads of it are equal objects, and the card
                             // that draws the switch could be reused as it was with the state it
                             // had. A value in the parameters cannot be reused when it differs.
-                            enabled = module.enabled,
-                            trusted = ModuleSettings.isTrusted(module.id),
+                            enabled = module.id !in disabledIds,
+                            toggleEnabled = module.id !in togglingIds,
+                            trusted = module.id in trustedIds,
                             trustRevealed = module.id in trustRevealed,
                             expanded = module.id in expanded,
                             serviceRunning = module.id in running,
@@ -548,10 +565,33 @@ fun ModulesScreen(
                                 }
                             },
                             onEnabledChange = { checked ->
-                                if (!AdbModuleManager.setEnabled(module, checked)) {
-                                    errorRes = R.string.modules_error_set_enabled
+                                if (module.id !in togglingIds) {
+                                    togglingIds = togglingIds + module.id
+                                    disabledIds = if (checked) {
+                                        disabledIds - module.id
+                                    } else {
+                                        disabledIds + module.id
+                                    }
+                                    if (!checked) running = running - module.id
+                                    scope.launch {
+                                        val changed = try {
+                                            withContext(Dispatchers.IO) {
+                                                AdbModuleManager.setEnabled(module, checked)
+                                            }
+                                        } finally {
+                                            togglingIds = togglingIds - module.id
+                                        }
+                                        if (!changed) {
+                                            disabledIds = if (checked) {
+                                                disabledIds + module.id
+                                            } else {
+                                                disabledIds - module.id
+                                            }
+                                            errorRes = R.string.modules_error_set_enabled
+                                        }
+                                        refreshNow()
+                                    }
                                 }
-                                reload()
                             },
                             onTrustReveal = {
                                 trustRevealed = if (module.id in trustRevealed) {
@@ -571,6 +611,7 @@ fun ModulesScreen(
                                     pendingTrust = module
                                 } else {
                                     ModuleSettings.setTrusted(module.id, false)
+                                    trustedIds = trustedIds - module.id
                                     reload()
                                 }
                             },
@@ -699,7 +740,7 @@ fun ModulesScreen(
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
-                        Switch(
+                        ExpressiveSwitch(
                             checked = fullAccess,
                             onCheckedChange = { checked ->
                                 fullAccess = checked
@@ -728,7 +769,7 @@ fun ModulesScreen(
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
-                        Switch(
+                        ExpressiveSwitch(
                             checked = backgroundAllowed,
                             enabled = fullAccess,
                             onCheckedChange = { checked ->
@@ -752,7 +793,10 @@ fun ModulesScreen(
         CommandReviewDialog(
             request = request,
             onApprove = { trust ->
-                if (trust) ModuleSettings.setTrusted(request.module.id, true)
+                if (trust) {
+                    ModuleSettings.setTrusted(request.module.id, true)
+                    trustedIds = trustedIds + request.module.id
+                }
                 pendingCommand = null
                 approval?.complete(true)
                 approval = null
@@ -803,6 +847,7 @@ fun ModulesScreen(
                 PillButton(onClick = {
                     pendingTrust = null
                     ModuleSettings.setTrusted(module.id, true)
+                    trustedIds = trustedIds + module.id
                     reload()
                 }) { Text(stringResource(R.string.modules_trust)) }
             },
@@ -894,6 +939,7 @@ private fun decodeSampledBannerFile(path: String, targetPx: Int): ImageBitmap? {
 private fun ModuleCard(
     module: AdbModule,
     enabled: Boolean,
+    toggleEnabled: Boolean = true,
     trusted: Boolean,
     trustRevealed: Boolean,
     expanded: Boolean,
@@ -1001,8 +1047,10 @@ private fun ModuleCard(
                         )
                     }
 
-                    Switch(
+                    ExpressiveSwitch(
                         checked = enabled,
+                        enabled = toggleEnabled,
+                        focusableWhenDisabled = true,
                         onCheckedChange = onEnabledChange
                     )
                 }
@@ -1271,7 +1319,7 @@ private data class ModuleSort(
     val actionFirst: Boolean = false,
     val webUiFirst: Boolean = false,
 ) {
-    fun order(): Comparator<AdbModule> {
+    fun order(disabledIds: Set<String> = emptySet()): Comparator<AdbModule> {
         val byDirection = when {
             zToA -> compareByDescending<AdbModule> { it.name.lowercase() }
             sizeLowToHigh -> compareBy { it.sizeBytes }
@@ -1279,7 +1327,7 @@ private data class ModuleSort(
             else -> compareBy { it.name.lowercase() }
         }
 
-        return compareByDescending<AdbModule> { enabledFirst && it.enabled }
+        return compareByDescending<AdbModule> { enabledFirst && it.id !in disabledIds }
             .thenByDescending { actionFirst && it.hasAction }
             .thenByDescending { webUiFirst && it.hasWebUi }
             .then(byDirection)

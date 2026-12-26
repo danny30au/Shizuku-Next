@@ -319,10 +319,13 @@ private fun activeFeatures(context: Context): Set<Detail> = buildSet {
                 if (Hiding.isSignalEnabled(feature.signal)) Hiding.appsFor(feature.signal).size
                 else 0
 
-            // The autostart switch, tile and widget all read On as allowing autostart, so its
-            // dot follows that gate instead of counting apps the platform blocks on its own.
+            // Active when the autostart gate is on and at least one app is currently blocked.
             feature == AppToggleFeature.AUTOSTART ->
-                if (AutoStartGate.supported && !AutoStartGate.isOn()) 1 else 0
+                if (AutoStartGate.supported && AutoStartGate.isOn()) {
+                    AutoStartGate.restrictions()?.blocked?.size ?: 0
+                } else {
+                    0
+                }
             else -> PackageTools.readFirewallBlockedInstalled(context).size
         }
 

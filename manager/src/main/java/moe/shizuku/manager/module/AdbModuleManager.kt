@@ -122,13 +122,15 @@ object AdbModuleManager {
 
     /** Switches a module on or off, which is the one marker file the format uses. */
     fun setEnabled(module: AdbModule, enabled: Boolean): Boolean = runCatching {
+        if (!module.directory.isDirectory) return false
         val marker = File(module.directory, AdbModule.DISABLE_MARKER)
 
         if (enabled) {
             !marker.exists() || marker.delete()
         } else {
-            marker.parentFile?.mkdirs()
-            marker.exists() || marker.createNewFile()
+            val created = marker.exists() || marker.createNewFile()
+            if (created) stopService(module)
+            created
         }
     }.getOrDefault(false)
 

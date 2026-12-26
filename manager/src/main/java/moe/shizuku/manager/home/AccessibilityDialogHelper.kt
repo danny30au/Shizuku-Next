@@ -3,6 +3,7 @@ package moe.shizuku.manager.home
 import android.Manifest.permission.WRITE_SECURE_SETTINGS
 import android.app.Dialog
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -19,6 +20,9 @@ import android.view.Window
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.R
@@ -194,7 +198,7 @@ private fun Context.showEnableDialog() {
             SettingsPage.ApplicationDetails.launch(this)
         }
     }
-    builder.show()
+    showBoundToLifecycle(builder.create())
 }
 
 /**
@@ -255,7 +259,7 @@ private fun Context.showNavigateDialog() {
         return
     }
 
-    MaterialAlertDialogBuilder(this)
+    val dialog = MaterialAlertDialogBuilder(this)
         .setTitle(R.string.dialog_adb_pairing_title)
         .setMessage(
             if (isTelevision) R.string.dialog_adb_pairing_accessibility_navigate
@@ -263,7 +267,8 @@ private fun Context.showNavigateDialog() {
         )
         .setPositiveButton(R.string.development_settings) { _, _ -> startAutomaticPairing() }
         .setNegativeButton(R.string.auto_pair_manual) { _, _ -> startManualPairing() }
-        .show()
+        .create()
+    showBoundToLifecycle(dialog)
 }
 
 /** The version of the declaration in accessibility_service_config.xml. */
@@ -364,7 +369,7 @@ private fun Context.showWatchPairingDialog(
     bind(R.id.neutral, neutral)
     bind(R.id.negative, negative)
 
-    dialog.show()
+    if (!showBoundToLifecycle(dialog)) return
 
     // A square that leaves the corners of the circle empty, so the title and the last button
     // are not cut by the bezel. In pixels because the window takes no dp.
@@ -375,6 +380,38 @@ private fun Context.showWatchPairingDialog(
         setGravity(Gravity.CENTER)
         setLayout(side, side)
     }
+}
+
+private fun Context.findLifecycleOwner(): LifecycleOwner? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is LifecycleOwner) return current
+        current = current.baseContext
+    }
+    return current as? LifecycleOwner
+}
+
+private fun Context.showBoundToLifecycle(dialog: Dialog): Boolean {
+    val lifecycle = findLifecycleOwner()?.lifecycle
+    if (lifecycle != null && lifecycle.currentState == Lifecycle.State.DESTROYED) {
+        return false
+    }
+    dialog.show()
+    if (lifecycle != null) {
+        val observer = object : LifecycleEventObserver {
+            override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
+                if (event == Lifecycle.Event.ON_DESTROY) {
+                    lifecycle.removeObserver(this)
+                    if (dialog.isShowing) {
+                        dialog.dismiss()
+                    }
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        dialog.setOnDismissListener { lifecycle.removeObserver(observer) }
+    }
+    return true
 }
 
 /**

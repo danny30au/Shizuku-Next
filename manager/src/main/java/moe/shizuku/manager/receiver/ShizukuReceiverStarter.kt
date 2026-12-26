@@ -546,7 +546,8 @@ object ShizukuReceiverStarter {
         // transition can still match it.
         val sender = ShizukuManagerProvider.lastSender ?: return
         pendingRootStop = null
-        if (sender.uid == 0 && sender.pid == pid && sender.binder === Shizuku.getBinder()) {
+        val currentBinder = Shizuku.getBinder()
+        if (sender.uid == 0 && sender.pid == pid && currentBinder != null && sender.binder === currentBinder) {
             stopShizuku(context)
         }
     }
@@ -571,8 +572,9 @@ object ShizukuReceiverStarter {
             activeAdbSent = -1L
             activeAdbPid = null
         }
+        val currentBinder = Shizuku.getBinder()
         if ((sender.uid == 0 || sender.uid == SHELL_UID) &&
-            (pid == null || sender.pid == pid) && sender.binder === Shizuku.getBinder()
+            (pid == null || sender.pid == pid) && currentBinder != null && sender.binder === currentBinder
         ) {
             stopShizuku(context)
         }

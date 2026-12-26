@@ -321,8 +321,13 @@ object ModuleCatalog {
     private val checkedApps = MutableStateFlow<Map<String, ModuleRepo.RepoRelease>>(emptyMap())
     internal val appReleases = checkedApps.asStateFlow()
     private const val APP_RELEASE_PAGE_SIZE = 20
+    private const val MAX_CHECKED_APPS = 256
     private val repoName = Regex("[A-Za-z0-9-]+/(?!\\.{1,2}$)[A-Za-z0-9_.-]+")
     private val releaseApiUrl = Regex("""https://api\.github\.com/repos/([^/]+/[^/]+)/releases/\d+""")
+
+    internal fun clearReleaseCache() {
+        checkedApps.value = emptyMap()
+    }
 
     internal suspend fun checkAppRelease(repo: String, explicit: Boolean = false, refresh: Boolean = false) = withContext(Dispatchers.IO) {
         if (!repoName.matches(repo)) return@withContext
@@ -344,7 +349,18 @@ object ModuleCatalog {
                 val selected = appRelease(releases, Build.SUPPORTED_ABIS.orEmpty().toList(), repo)
                 // Older pages may still contain the last compatible release we saw.
                 if (selected == null && releases.size >= APP_RELEASE_PAGE_SIZE) return@withLock
-                checkedApps.value = if (selected == null) checkedApps.value - key else checkedApps.value + (key to selected)
+                checkedApps.value = if (selected == null) {
+                    checkedApps.value - key
+                } else {
+                    val updated = LinkedHashMap(checkedApps.value)
+                    updated.remove(key)
+                    updated[key] = selected
+                    while (updated.size > MAX_CHECKED_APPS) {
+                        val oldest = updated.keys.firstOrNull() ?: break
+                        updated.remove(oldest)
+                    }
+                    updated
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (e is HttpStatusException && e.code in RATE_LIMIT_HTTP_CODES) {

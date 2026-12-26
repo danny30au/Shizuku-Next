@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.appcompat.app.AlertDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
@@ -12,6 +13,8 @@ import moe.shizuku.manager.ktx.toHtml
 import rikka.html.text.HtmlCompat
 
 class LegacyIsNotSupportedActivity : AppActivity() {
+
+    private var dialog: AlertDialog? = null
 
     companion object {
 
@@ -50,7 +53,7 @@ class LegacyIsNotSupportedActivity : AppActivity() {
         }
 
         val v3Support = ai.metaData?.getBoolean("moe.shizuku.client.V3_SUPPORT") == true
-        if (v3Support) {
+        dialog = if (v3Support) {
             MaterialAlertDialogBuilder(this)
                     .setTitle(getString(R.string.dialog_requesting_legacy_title, label))
                     .setMessage(getString(R.string.dialog_requesting_legacy_message, label).toHtml(HtmlCompat.FROM_HTML_OPTION_TRIM_WHITESPACE))
@@ -77,5 +80,16 @@ class LegacyIsNotSupportedActivity : AppActivity() {
                     .setCancelable(false)
                     .show()
         }
+    }
+
+    override fun onDestroy() {
+        dialog?.let {
+            it.setOnDismissListener(null)
+            if (it.isShowing) {
+                it.dismiss()
+            }
+        }
+        dialog = null
+        super.onDestroy()
     }
 }

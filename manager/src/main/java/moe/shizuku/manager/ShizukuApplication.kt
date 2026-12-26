@@ -16,6 +16,7 @@ import moe.shizuku.manager.manage.Activities
 import moe.shizuku.manager.manage.LabSwitch
 import moe.shizuku.manager.manage.Logcat
 import moe.shizuku.manager.manage.SwitchIcon
+import moe.shizuku.manager.module.ModuleCatalog
 import moe.shizuku.manager.receiver.UserUnlockedStarter
 import moe.shizuku.manager.receiver.WatchdogAlarmReceiver
 import moe.shizuku.manager.service.HidingWatchService
@@ -239,6 +240,7 @@ class ShizukuApplication : Application() {
         clearModuleBannerCache()
         clearRepoBannerCache()
         clearCatalogAvatarCache()
+        ModuleCatalog.clearReleaseCache()
         SwitchIcon.clearCache()
         NetworkModeTileIcon.clearCache()
         Logcat.clearIdleBuffer()

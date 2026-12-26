@@ -4,6 +4,7 @@ import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
 import androidx.core.os.bundleOf
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.flow.first
@@ -21,7 +22,10 @@ import rikka.shizuku.server.ktx.workerHandler
 
 class ShizukuManagerProvider : ShizukuProvider() {
 
-    internal data class Sender(val uid: Int, val pid: Int, val binder: IBinder)
+    internal class Sender(val uid: Int, val pid: Int, binder: IBinder) {
+        private val binderRef = WeakReference(binder)
+        val binder: IBinder? get() = binderRef.get()
+    }
 
     companion object {
         private const val EXTRA_BINDER = "moe.shizuku.privileged.api.intent.extra.BINDER"

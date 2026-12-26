@@ -14,6 +14,10 @@ class BugReportDialogActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        BugReportDialog().show(supportFragmentManager, "BugReportDialog")
+        if (savedInstanceState == null &&
+            supportFragmentManager.findFragmentByTag("BugReportDialog") == null
+        ) {
+            BugReportDialog().show(supportFragmentManager, "BugReportDialog")
+        }
     }
 }

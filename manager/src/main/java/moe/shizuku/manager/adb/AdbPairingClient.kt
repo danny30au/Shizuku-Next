@@ -137,7 +137,12 @@ private class PairingContext private constructor(nativePtr: Long) {
     val msg: ByteArray
 
     init {
-        msg = nativeMsg(nativePtr)
+        msg = try {
+            nativeMsg(nativePtr) ?: throw IllegalStateException("nativeMsg returned null")
+        } catch (t: Throwable) {
+            destroy()
+            throw t
+        }
     }
 
     fun initCipher(theirMsg: ByteArray): Boolean {
@@ -160,7 +165,7 @@ private class PairingContext private constructor(nativePtr: Long) {
         if (ptr != 0L) nativeDestroy(ptr)
     }
 
-    private external fun nativeMsg(nativePtr: Long): ByteArray
+    private external fun nativeMsg(nativePtr: Long): ByteArray?
 
     private external fun nativeInitCipher(nativePtr: Long, theirMsg: ByteArray): Boolean
 

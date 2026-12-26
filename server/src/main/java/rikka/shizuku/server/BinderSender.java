@@ -17,6 +17,7 @@ import androidx.annotation.RequiresApi;
 import java.io.File;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -103,7 +104,16 @@ public class BinderSender {
     @RequiresApi(api = Build.VERSION_CODES.N)
     private static class UidObserver extends UidObserverAdapter {
 
-        private static final Set<Integer> UID_LIST = new HashSet<>();
+        private static final int MAX_TRACKED_UIDS = 1024;
+        private static final int PER_USER_RANGE = 100000;
+        private static final int FIRST_ISOLATED_APP_ID = 90000;
+        private static final int LAST_ISOLATED_APP_ID = 99999;
+        private static final Set<Integer> UID_LIST = new LinkedHashSet<>();
+
+        private static boolean isIsolatedUid(int uid) {
+            int appId = uid % PER_USER_RANGE;
+            return appId >= FIRST_ISOLATED_APP_ID && appId <= LAST_ISOLATED_APP_ID;
+        }
 
         @Override
         public void onUidActive(int uid) throws RemoteException {
@@ -136,11 +146,22 @@ public class BinderSender {
         }
 
         private void uidStarts(int uid) throws RemoteException {
+            if (isIsolatedUid(uid)) {
+                return;
+            }
             synchronized (UID_LIST) {
-                if (!UID_LIST.add(uid)) {
+                if (UID_LIST.contains(uid)) {
                     LOGGER.v("Uid %d already starts", uid);
                     return;
                 }
+                if (UID_LIST.size() >= MAX_TRACKED_UIDS) {
+                    Iterator<Integer> it = UID_LIST.iterator();
+                    if (it.hasNext()) {
+                        it.next();
+                        it.remove();
+                    }
+                }
+                UID_LIST.add(uid);
                 LOGGER.v("Uid %d starts", uid);
             }
 

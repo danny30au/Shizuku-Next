@@ -51,6 +51,8 @@ fun runShellCommand(cmd: String): String? {
         Log.w(TAG, "Shell command via Shizuku failed: $cmd", e)
         null
     } finally {
+        runCatching { process.outputStream.close() }
+        runCatching { process.inputStream.close() }
         runCatching { process.errorStream.close() }
         runCatching { process.destroy() }
     }

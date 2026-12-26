@@ -79,7 +79,8 @@ class AdbMdns(
         usingSystemPicker = false
         discoveryActive = false
         lastNotified = null
-        listener = DiscoveryListener(this)
+        val currentListener = DiscoveryListener(this)
+        listener = currentListener
 
         val hasLocalNetworkPermission = localNetworkPermission()?.let {
             appContext.hasPermission(it)
@@ -94,18 +95,29 @@ class AdbMdns(
                 nsdManager = nsdManager,
                 serviceType = serviceType,
                 executor = Dispatchers.IO.asExecutor(),
-                listener = listener
+                listener = currentListener
             )
             if (pickerResult == Android17NsdCompat.PickerDiscoveryResult.STARTED) {
                 usingSystemPicker = true
                 discoveryActive = true
+                if (!running) {
+                    usingSystemPicker = false
+                    discoveryActive = false
+                    runCatching { nsdManager.stopServiceDiscovery(currentListener) }
+                }
                 return
             }
         }
 
+        if (!running) return
+
         try {
             discoveryActive = true
-            nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+            nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, currentListener)
+            if (!running) {
+                discoveryActive = false
+                runCatching { nsdManager.stopServiceDiscovery(currentListener) }
+            }
         } catch (e: Exception) {
             // Discovery that could not be started is not discovery that is running: leaving
             // this set made every later start() in this instance return as if the search were
@@ -121,6 +133,7 @@ class AdbMdns(
         running = false
         usingSystemPicker = false
         val shouldStopDiscovery = discoveryActive
+        val currentListener = listener
         discoveryActive = false
         lastNotified = null
         // Anything still queued belongs to a search that is over, and resolving it would hand
@@ -146,7 +159,7 @@ class AdbMdns(
         // The old check only stopped a search this class had been told had started, so a stop
         // in the moment before that callback left it running for the rest of the process.
         try {
-            nsdManager.stopServiceDiscovery(listener)
+            nsdManager.stopServiceDiscovery(currentListener)
         } catch (e: Exception) {
             Log.w(TAG, "onStopDiscoveryFailed: $serviceType", e)
         }
@@ -183,6 +196,12 @@ class AdbMdns(
         if (!registered) return
         try {
             nsdManager.registerServiceInfoCallback(info, Dispatchers.IO.asExecutor(), callback)
+            val stale = synchronized(resolveLock) {
+                !running || serviceInfoCallbacks[name] !== callback
+            }
+            if (stale) {
+                unregisterServiceInfoCallbackApi34(callback)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "registerServiceInfoCallback failed: $name", e)
             synchronized(resolveLock) {

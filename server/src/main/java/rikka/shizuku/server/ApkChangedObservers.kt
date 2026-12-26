@@ -93,7 +93,16 @@ class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) 
     override fun onEvent(event: Int, path: String?) {
         Log.d("ShizukuServer", "onEvent: ${eventToString(event)} $path")
 
-        if ((event and 0x00008000 /* IN_IGNORED */) != 0 || path == null) {
+        if ((event and 0x00008000 /* IN_IGNORED */) != 0) {
+            synchronized(observers) {
+                if (observers.remove(this.path, this)) {
+                    listeners.clear()
+                }
+            }
+            return
+        }
+
+        if (path == null) {
             return
         }
 

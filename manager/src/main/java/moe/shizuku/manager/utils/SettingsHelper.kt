@@ -1,13 +1,18 @@
 package moe.shizuku.manager.utils
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.activity.result.ActivityResultLauncher
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import android.os.PowerManager
 import android.provider.Settings
 import com.topjohnwu.superuser.Shell
+import java.lang.ref.WeakReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,6 +61,9 @@ object SettingsHelper {
         if (launcher != null) {
             launcher.launch(intent)
         } else {
+            if (context.findActivity() == null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(intent)
         }
     }
@@ -70,17 +78,48 @@ object SettingsHelper {
         launcher: ActivityResultLauncher<Intent>? = null,
         onComplete: ((Boolean) -> Unit)? = null
     ) {
-        scope.launch {
+        val appContext = context.applicationContext
+        val launchScope = context.findLifecycleOwner()?.lifecycleScope ?: scope
+        val contextRef = WeakReference(context)
+        val launcherRef = launcher?.let(::WeakReference)
+        launchScope.launch {
+            val granted = tryGrantBatteryExemption(appContext)
+            val host = contextRef.get()
+            val hostActivity = host?.findActivity()
+            if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) {
+                return@launch
+            }
             when {
-                tryGrantBatteryExemption(context) -> onComplete?.invoke(true)
+                granted -> onComplete?.invoke(true)
                 // Let the provided launcher deliver the dialog result.
-                launcher != null -> requestIgnoreBatteryOptimizations(context, launcher)
+                launcherRef != null -> {
+                    val activeLauncher = launcherRef.get() ?: return@launch
+                    requestIgnoreBatteryOptimizations(host ?: appContext, activeLauncher)
+                }
                 else -> {
-                    requestIgnoreBatteryOptimizations(context)
+                    requestIgnoreBatteryOptimizations(host ?: appContext)
                     onComplete?.invoke(false)
                 }
             }
         }
+    }
+
+    private fun Context.findLifecycleOwner(): LifecycleOwner? {
+        var current: Context? = this
+        while (current != null) {
+            if (current is LifecycleOwner) return current
+            current = (current as? ContextWrapper)?.baseContext
+        }
+        return null
+    }
+
+    private fun Context.findActivity(): Activity? {
+        var current: Context? = this
+        while (current != null) {
+            if (current is Activity) return current
+            current = (current as? ContextWrapper)?.baseContext
+        }
+        return null
     }
 
     internal suspend fun tryGrantBatteryExemption(context: Context): Boolean {

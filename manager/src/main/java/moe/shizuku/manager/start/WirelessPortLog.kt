@@ -15,12 +15,15 @@ import moe.shizuku.manager.utils.Diag
  */
 object WirelessPortLog {
 
+    private const val MAX_SEEN_KEYS = 512
+
     private val seen = ConcurrentHashMap.newKeySet<String>()
 
     fun reset() = seen.clear()
 
     /** Writes [message] unless a line with this [key] has been written since the last [reset]. */
     fun once(key: String, message: String) {
+        if (seen.size >= MAX_SEEN_KEYS) seen.clear()
         if (seen.add(key)) Diag.info(AppConstants.TAG, message)
     }
 

@@ -37,7 +37,7 @@ import java.net.ConnectException
 @RequiresApi(VERSION_CODES.R)
 class AdbPairDialogFragment : DialogFragment() {
 
-    private lateinit var binding: AdbPairDialogBinding
+    private var _binding: AdbPairDialogBinding? = null
 
     /** Run when the dialog closes, including a successful pairing. */
     var dismissAction: (() -> Unit)? = null
@@ -46,11 +46,12 @@ class AdbPairDialogFragment : DialogFragment() {
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         val context = requireContext()
-        binding = AdbPairDialogBinding.inflate(LayoutInflater.from(context))
+        val dialogBinding = AdbPairDialogBinding.inflate(LayoutInflater.from(context))
+        _binding = dialogBinding
 
         val builder = MaterialAlertDialogBuilder(context).apply {
             setTitle(R.string.dialog_adb_pairing_title)
-            setView(binding.root)
+            setView(dialogBinding.root)
             setNegativeButton(android.R.string.cancel, null)
             setPositiveButton(android.R.string.ok, null)
         }
@@ -63,8 +64,9 @@ class AdbPairDialogFragment : DialogFragment() {
     private var observingPort = false
 
     private fun onDialogShow(dialog: AlertDialog) {
+        val binding = _binding ?: return
         binding.pairingCode.editText?.doAfterTextChanged {
-            binding.pairingCode.error = null
+            _binding?.pairingCode?.error = null
         }
 
         binding.pairingCode.error = null
@@ -74,14 +76,15 @@ class AdbPairDialogFragment : DialogFragment() {
         }
 
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val currentBinding = _binding ?: return@setOnClickListener
             val context = it.context
-            val port = binding.port.editText?.text?.toString()?.trim()?.toIntOrNull() ?: -1
+            val port = currentBinding.port.editText?.text?.toString()?.trim()?.toIntOrNull() ?: -1
             if (port > 65535 || port < 1) {
-                binding.port.error = context.getString(R.string.dialog_adb_invalid_port)
+                currentBinding.port.error = context.getString(R.string.dialog_adb_invalid_port)
                 return@setOnClickListener
             }
 
-            val password = binding.pairingCode.editText?.text?.toString().orEmpty()
+            val password = currentBinding.pairingCode.editText?.text?.toString().orEmpty()
 
             viewModel.run(port, password)
         }
@@ -91,7 +94,7 @@ class AdbPairDialogFragment : DialogFragment() {
         if (!observingPort) {
             observingPort = true
             viewModel.port.observe(this) { port ->
-                val field = binding.port.editText ?: return@observe
+                val field = _binding?.port?.editText ?: return@observe
                 if (port > 0 && field.text.isNullOrEmpty()) {
                     field.setText(port.toString())
                 }
@@ -102,21 +105,20 @@ class AdbPairDialogFragment : DialogFragment() {
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         super.onActivityCreated(savedInstanceState)
 
-        val context = requireContext()
-
         viewModel.result.observe(this) {
             if (it == null) {
                 dismissAllowingStateLoss()
             } else {
+                val ctx = context ?: return@observe
                 when (it) {
                     is ConnectException -> {
-                        binding.port.error = context.getString(R.string.cannot_connect_port)
+                        _binding?.port?.error = ctx.getString(R.string.cannot_connect_port)
                     }
                     is AdbInvalidPairingCodeException -> {
-                        binding.pairingCode.error = context.getString(R.string.paring_code_is_wrong)
+                        _binding?.pairingCode?.error = ctx.getString(R.string.paring_code_is_wrong)
                     }
                     is AdbKeyException -> {
-                        Toast.makeText(context, context.getString(R.string.adb_error_key_store), Toast.LENGTH_LONG)
+                        Toast.makeText(ctx, ctx.getString(R.string.adb_error_key_store), Toast.LENGTH_LONG)
                             .apply { setGravity(Gravity.CENTER, 0, 0) }.show()
                     }
                 }
@@ -132,6 +134,17 @@ class AdbPairDialogFragment : DialogFragment() {
     override fun onDismiss(dialog: DialogInterface) {
         super.onDismiss(dialog)
         dismissAction?.invoke()
+    }
+
+    override fun onDestroyView() {
+        _binding = null
+        observingPort = false
+        super.onDestroyView()
+    }
+
+    override fun onDetach() {
+        dismissAction = null
+        super.onDetach()
     }
 
     override fun getDialog(): AlertDialog? {

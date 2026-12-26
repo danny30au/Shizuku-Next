@@ -176,7 +176,7 @@ object Logcat {
             val started = System.currentTimeMillis()
 
             if (!runCatching { file.writeText(header(scope, started)) }.isSuccess) {
-                runCatching { proc.destroy() }
+                closeProcess(proc)
                 return false
             }
 
@@ -194,7 +194,7 @@ object Logcat {
             var selfJob: Job? = null
             selfJob = work.launch {
                 var writer: Writer? = null
-                val stderrDrainer = work.launch {
+                val stderrDrainer = launch {
                     runCatching {
                         proc.errorStream.use { err ->
                             val buf = ByteArray(1024)
@@ -232,7 +232,7 @@ object Logcat {
                 } finally {
                     runCatching { writer?.flush() }
                     runCatching { writer?.close() }
-                    runCatching { proc.destroy() }
+                    closeProcess(proc)
                     stderrDrainer.cancel()
                 }
             }
@@ -267,7 +267,7 @@ object Logcat {
             snapshotWritten = written
         }
 
-        runCatching { proc?.destroy() }
+        proc?.let(::closeProcess)
 
         _state.value = _state.value.copy(
             running = false,
@@ -285,6 +285,13 @@ object Logcat {
         // above does. Cancelled as well so a reader parked on a stream that never ends is not
         // left holding a coroutine.
         stopped.cancel()
+    }
+
+    private fun closeProcess(proc: Process) {
+        runCatching { proc.outputStream.close() }
+        runCatching { proc.inputStream.close() }
+        runCatching { proc.errorStream.close() }
+        runCatching { proc.destroy() }
     }
 
     /**

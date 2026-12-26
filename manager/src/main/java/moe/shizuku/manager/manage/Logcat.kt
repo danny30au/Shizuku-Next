@@ -2,6 +2,7 @@ package moe.shizuku.manager.manage
 
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -191,8 +192,8 @@ object Logcat {
 
             Diag.info(TAG, "started a capture of ${scope.label}")
 
-            var selfJob: Job? = null
-            selfJob = work.launch {
+            val createdJob = work.launch(start = CoroutineStart.LAZY) {
+                val selfJob = coroutineContext[Job]
                 var writer: Writer? = null
                 val stderrDrainer = launch {
                     runCatching {
@@ -236,7 +237,8 @@ object Logcat {
                     stderrDrainer.cancel()
                 }
             }
-            job = selfJob
+            job = createdJob
+            createdJob.start()
 
             return true
         }

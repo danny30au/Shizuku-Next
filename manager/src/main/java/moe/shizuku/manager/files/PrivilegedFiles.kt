@@ -89,6 +89,7 @@ object PrivilegedFiles {
 
     /** Set while a bind is in flight, so callers racing each other wait on the same one. */
     private var binding: CountDownLatch? = null
+    private var bindWanted = false
 
     /** Number of binder calls currently executing or awaiting a bind. */
     private val activeCalls = AtomicInteger(0)
@@ -100,22 +101,52 @@ object PrivilegedFiles {
             if (runCatching { newBinder.linkToDeath(recipient, 0) }.isFailure) {
                 // Without the death watch a stale interface would be handed out after Shizuku's
                 // process is gone, so this connection is refused rather than kept.
-                complete(null)
+                abandonBind(expected = null, unbind = true)
                 return
             }
 
+            var duplicate = false
+            var rejected = false
+            var previousBinder: IBinder? = null
+            var previousRecipient: IBinder.DeathRecipient? = null
             val latch = synchronized(lock) {
-                val previousBinder = binder
-                val previousRecipient = deathRecipient
+                if (binder === newBinder) {
+                    duplicate = true
+                    val pending = binding
+                    binding = null
+                    bindWanted = false
+                    return@synchronized pending
+                }
+                if (!bindWanted) {
+                    rejected = true
+                    return@synchronized null
+                }
+                previousBinder = binder
+                previousRecipient = deathRecipient
                 binder = newBinder
                 deathRecipient = recipient
                 service = connected
+                bindWanted = false
                 val pending = binding
                 binding = null
-                if (previousBinder != null && previousRecipient != null && previousBinder !== newBinder) {
-                    runCatching { previousBinder.unlinkToDeath(previousRecipient, 0) }
-                }
                 pending
+            }
+
+            if (duplicate) {
+                runCatching { newBinder.unlinkToDeath(recipient, 0) }
+                latch?.countDown()
+                return
+            }
+            if (rejected) {
+                runCatching { newBinder.unlinkToDeath(recipient, 0) }
+                runCatching { connected.destroy() }
+                runCatching { Shizuku.unbindUserService(args, connection, false) }
+                return
+            }
+            val oldBinder = previousBinder
+            val oldRecipient = previousRecipient
+            if (oldBinder != null && oldRecipient != null && oldBinder !== newBinder) {
+                runCatching { oldBinder.unlinkToDeath(oldRecipient, 0) }
             }
             latch?.countDown()
         }
@@ -124,13 +155,11 @@ object PrivilegedFiles {
 
         override fun onBindingDied(name: ComponentName) {
             drop(null)
-            complete(null)
         }
 
         override fun onNullBinding(name: ComponentName) {
             // A null binding can never answer a call; let whoever is waiting stop waiting.
             drop(null)
-            complete(null)
         }
     }
 
@@ -207,7 +236,9 @@ object PrivilegedFiles {
     fun openRead(path: String): ParcelFileDescriptor =
         open(path, ParcelFileDescriptor.MODE_READ_ONLY)
 
-    fun isBound(): Boolean = synchronized(lock) { service != null || binding != null }
+    fun isBound(): Boolean = synchronized(lock) {
+        service != null || binding != null || bindWanted
+    }
 
     /**
      * Unbinds the service and tells it to stop.
@@ -231,7 +262,7 @@ object PrivilegedFiles {
         val heldRecipient: IBinder.DeathRecipient?
         val pendingLatch: CountDownLatch?
         synchronized(lock) {
-            if (onlyIfIdle && (activeCalls.get() > 0 || (service == null && binding == null))) {
+            if (onlyIfIdle && (activeCalls.get() > 0 || (service == null && binding == null && !bindWanted))) {
                 return
             }
             current = service
@@ -242,6 +273,7 @@ object PrivilegedFiles {
             binder = null
             deathRecipient = null
             binding = null
+            bindWanted = false
         }
 
         if (heldBinder != null && heldRecipient != null) {
@@ -285,6 +317,7 @@ object PrivilegedFiles {
             if (pending == null) {
                 pending = CountDownLatch(1)
                 binding = pending
+                bindWanted = true
                 startBinding = true
             }
             latch = pending
@@ -294,7 +327,7 @@ object PrivilegedFiles {
             val asked = runCatching { Shizuku.bindUserService(args, connection) }
             if (asked.isFailure) {
                 Diag.warn(TAG, "binding the privileged file service failed", asked.exceptionOrNull())
-                complete(latch)
+                abandonBind(expected = latch, unbind = false)
             }
         }
 
@@ -310,20 +343,24 @@ object PrivilegedFiles {
         }
         if (!connected) {
             Diag.warn(TAG, "the privileged file service did not bind in ${BIND_TIMEOUT_SECONDS}s")
-            complete(latch)
+            abandonBind(expected = latch, unbind = true)
         }
 
         return service?.takeIf { it.asBinder().isBinderAlive }
     }
 
-    private fun complete(expected: CountDownLatch?) {
+    private fun abandonBind(expected: CountDownLatch?, unbind: Boolean) {
         val latch = synchronized(lock) {
             if (expected != null && binding !== expected) return
             val pending = binding
             binding = null
+            bindWanted = false
             pending
         }
         latch?.countDown()
+        if (unbind) {
+            runCatching { Shizuku.unbindUserService(args, connection, false) }
+        }
     }
 
     private fun drop(expected: IBinder?) {
@@ -339,6 +376,7 @@ object PrivilegedFiles {
             deathRecipient = null
             latch = binding
             binding = null
+            bindWanted = false
         }
         if (held != null && recipient != null) {
             runCatching { held.unlinkToDeath(recipient, 0) }

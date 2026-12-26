@@ -203,6 +203,7 @@ object ShizukuReceiverStarter {
         reason: String = "unspecified",
         replaceInFlight: Boolean = false
     ) {
+        val appContext = context.applicationContext
         // Who asked, written down for every request: a server replaced out of the blue has no
         // other trace of what replaced it.
         Diag.info(
@@ -231,7 +232,7 @@ object ShizukuReceiverStarter {
         // Before the first unlock nothing below may touch WorkManager: its database is in storage
         // that cannot be read yet, and asking for it takes the process down. A wireless start is
         // made in the foreground service instead; any other waits for the unlock to ask again.
-        val userUnlocked = context.isUserUnlockedCompat()
+        val userUnlocked = appContext.isUserUnlockedCompat()
         // A USB start has the classic port to reach or it has nothing: the port that is
         // already there is what makes it a locked start rather than one waiting for a cable.
         val canStartLocked = canStartBeforeUnlock(startMethod, EnvironmentUtils.getAdbTcpPort() > 0)
@@ -288,7 +289,7 @@ object ShizukuReceiverStarter {
             LockedBootStartService.cancelRun("replaced by a restart requested by $reason") {
                 if (!isCurrentStart(generation)) return@cancelRun
                 start(
-                    context,
+                    appContext,
                     forceStart,
                     userInitiated,
                     startMethod,
@@ -326,12 +327,12 @@ object ShizukuReceiverStarter {
             // Probing root spawns a shell, and a tap or a broadcast reaches this on the main
             // thread. Resolved where the root start itself runs.
             StartStatusReporter.starting(startMethod)
-            rootStart(context, userInitiated, lockedStart, generation, forceStart)
+            rootStart(appContext, userInitiated, lockedStart, generation, forceStart)
             return
         }
 
         startResolved(
-            context,
+            appContext,
             if (lockedStart) startMethod else StartMethodGuard.resolve(startMethod),
             userInitiated,
             lockedStart,

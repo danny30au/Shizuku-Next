@@ -170,6 +170,7 @@ object AutoStartGate {
             for (user in users) {
                 val apps = ShizukuSystemApis.getInstalledPackagesAsShellOrNull(0L, user.id) ?: return null
                 for (app in apps) {
+                    val uid = app.applicationInfo?.uid ?: continue
                     val l1 = appOpsUidLabel(uid)
                     val l2 = uid.toString()
                     val uidMode = dump[l1 to null] ?: dump[l2 to null]

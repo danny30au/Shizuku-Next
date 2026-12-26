@@ -322,6 +322,7 @@ object Hiding {
         return runCatching {
             val manager = ShizukuApplication.application
                 .getSystemService(ActivityManager::class.java) ?: return null
+            val packageName = FirewallKey.packageOf(key)
             val rawExits = manager.getHistoricalProcessExitReasons(packageName, 0, EXIT_RECORDS)
             val exits = ArrayList<Long>(rawExits.size)
             for (info in rawExits) {

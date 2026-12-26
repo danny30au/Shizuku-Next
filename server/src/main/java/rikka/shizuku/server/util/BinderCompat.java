@@ -127,6 +127,77 @@ public final class BinderCompat {
         return existing != null ? existing : immutable;
     }
 
+    /** Cached winning Method + variant index for a fixed target proxy class. */
+    public static final class ResolvedMethod {
+        public final Class<?> ownerClass;
+        public final Method method;
+        public final int variant;
+
+        ResolvedMethod(Class<?> ownerClass, Method method, int variant) {
+            this.ownerClass = ownerClass;
+            this.method = method;
+            this.variant = variant;
+        }
+    }
+
+    /**
+     * Resolves the first overload of [methodName] on [target] matching one of [paramSignatures]
+     * in priority order, returning null if none match.
+     */
+    public static ResolvedMethod resolveFirst(Object target, String methodName, Class<?>[]... paramSignatures) {
+        if (target == null || methodName == null || paramSignatures == null || paramSignatures.length == 0) {
+            return null;
+        }
+        List<CachedMethod> methods = cachedOverloads(target, methodName);
+        if (methods.isEmpty()) {
+            return null;
+        }
+        Class<?> ownerClass = target.getClass();
+        for (int variant = 0; variant < paramSignatures.length; variant++) {
+            Class<?>[] expected = paramSignatures[variant];
+            if (expected == null) {
+                continue;
+            }
+            for (CachedMethod entry : methods) {
+                if (exactParameterTypesMatch(entry.paramTypes, expected)) {
+                    return new ResolvedMethod(ownerClass, entry.method, variant);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Invokes an already-resolved [method] on [target] with [args], unwrapping InvocationTargetException. */
+    public static Invocation invokeResolved(Method method, Object target, Object... args) {
+        if (method == null || target == null) {
+            return Invocation.unmatched();
+        }
+        try {
+            return Invocation.succeeded(method.invoke(target, args));
+        } catch (IllegalArgumentException ignored) {
+            return Invocation.unmatched();
+        } catch (InvocationTargetException ex) {
+            Throwable cause = ex.getCause() != null ? ex.getCause() : ex;
+            Log.w(TAG, method.getName() + " was refused by the platform", cause);
+            return Invocation.refused(cause);
+        } catch (Throwable tr) {
+            Log.w(TAG, method.getName() + " could not be invoked", tr);
+            return Invocation.refused(tr);
+        }
+    }
+
+    private static boolean exactParameterTypesMatch(Class<?>[] declared, Class<?>[] expected) {
+        if (declared == null || expected == null || declared.length != expected.length) {
+            return false;
+        }
+        for (int i = 0; i < declared.length; i++) {
+            if (declared[i] != expected[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Invokes the first overload of [methodName] on [target] that accepts one of [candidates] in
      * priority order.

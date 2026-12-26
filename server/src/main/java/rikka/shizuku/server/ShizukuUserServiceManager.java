@@ -32,7 +32,7 @@ public class ShizukuUserServiceManager extends UserServiceManager {
         if (use32Bits && HAS_APP_PROCESS_32) {
             appProcess = "/system/bin/app_process32";
         }
-        ApplicationInfo managerInfo = ShizukuService.getManagerApplicationInfo();
+        ApplicationInfo managerInfo = ShizukuService.getManagerApplicationInfoCached();
         if (managerInfo == null || managerInfo.sourceDir == null) {
             throw new IllegalStateException("Manager application info not found");
         }

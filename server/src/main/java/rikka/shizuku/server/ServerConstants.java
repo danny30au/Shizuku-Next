@@ -28,6 +28,8 @@ public class ServerConstants {
     public static final int BINDER_TRANSACTION_getApplications = 10001;
     public static final int BINDER_TRANSACTION_getClientProcesses = 10002;
     public static final int BINDER_TRANSACTION_stopClientProcess = 10003;
+    public static final int BINDER_TRANSACTION_getClientProcessesCompact = 10004;
+    public static final int BINDER_TRANSACTION_getFlagsForUids = 10005;
 
     public static final String KEY_CLIENT_PROCESS_UID = "client_process_uid";
     public static final String KEY_CLIENT_PROCESS_PID = "client_process_pid";

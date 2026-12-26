@@ -6,18 +6,21 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.util.AtomicFile;
+import android.util.JsonReader;
+import android.util.JsonToken;
+import android.util.JsonWriter;
 
 import androidx.annotation.Nullable;
 
-import com.google.gson.Gson;
-import com.google.gson.GsonBuilder;
-
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,12 +40,6 @@ import rikka.shizuku.server.util.UsersCompat;
 import rikka.shizuku.server.ktx.HandlerKt;
 
 public class ShizukuConfigManager extends ConfigManager {
-
-    private static final Gson GSON_IN = new GsonBuilder()
-            .create();
-    private static final Gson GSON_OUT = new GsonBuilder()
-            .setVersion(ShizukuConfig.LATEST_VERSION)
-            .create();
 
     private static final long WRITE_DELAY = 10 * 1000;
 
@@ -73,26 +70,127 @@ public class ShizukuConfigManager extends ConfigManager {
         }
 
         ShizukuConfig config = null;
-        try {
-            config = GSON_IN.fromJson(new InputStreamReader(stream, StandardCharsets.UTF_8), ShizukuConfig.class);
+        try (JsonReader reader = new JsonReader(
+                new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8)))) {
+            config = readConfig(reader);
         } catch (Throwable tr) {
             LOGGER.w(tr, "load config");
         } finally {
             try {
                 stream.close();
-            } catch (IOException e) {
-                LOGGER.w("failed to close: " + e);
+            } catch (IOException ignored) {
             }
         }
-        if (config != null) return config;
-        return new ShizukuConfig();
+        return config != null ? config : new ShizukuConfig();
+    }
+
+    @Nullable
+    private static ShizukuConfig readConfig(JsonReader reader) throws IOException {
+        if (reader.peek() == JsonToken.NULL) {
+            reader.nextNull();
+            return null;
+        }
+        ShizukuConfig config = new ShizukuConfig();
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String name = reader.nextName();
+            if ("version".equals(name)) {
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                } else {
+                    config.version = reader.nextInt();
+                }
+            } else if ("packages".equals(name)) {
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                    config.packages = new ArrayList<>();
+                } else {
+                    List<ShizukuConfig.PackageEntry> list = new ArrayList<>();
+                    reader.beginArray();
+                    while (reader.hasNext()) {
+                        ShizukuConfig.PackageEntry entry = readPackageEntry(reader);
+                        if (entry != null) {
+                            list.add(entry);
+                        }
+                    }
+                    reader.endArray();
+                    config.packages = list;
+                }
+            } else {
+                reader.skipValue();
+            }
+        }
+        reader.endObject();
+        return config;
+    }
+
+    @Nullable
+    private static ShizukuConfig.PackageEntry readPackageEntry(JsonReader reader) throws IOException {
+        if (reader.peek() == JsonToken.NULL) {
+            reader.nextNull();
+            return null;
+        }
+        int uid = 0;
+        int flags = 0;
+        List<String> packages = new ArrayList<>();
+        reader.beginObject();
+        while (reader.hasNext()) {
+            String name = reader.nextName();
+            if ("uid".equals(name)) {
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                } else {
+                    uid = reader.nextInt();
+                }
+            } else if ("flags".equals(name)) {
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                } else {
+                    flags = reader.nextInt();
+                }
+            } else if ("packages".equals(name)) {
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                } else {
+                    reader.beginArray();
+                    while (reader.hasNext()) {
+                        if (reader.peek() == JsonToken.NULL) {
+                            reader.nextNull();
+                        } else {
+                            packages.add(reader.nextString());
+                        }
+                    }
+                    reader.endArray();
+                }
+            } else {
+                reader.skipValue();
+            }
+        }
+        reader.endObject();
+        ShizukuConfig.PackageEntry entry = new ShizukuConfig.PackageEntry(uid, flags);
+        entry.packages = packages;
+        return entry;
     }
 
     public static void write(ShizukuConfig config) {
-        writeJson(GSON_OUT.toJson(config));
+        if (config == null) {
+            return;
+        }
+        List<ShizukuConfig.PackageEntry> snapshot = new ArrayList<>(
+                config.packages != null ? config.packages.size() : 0);
+        if (config.packages != null) {
+            for (ShizukuConfig.PackageEntry entry : config.packages) {
+                ShizukuConfig.PackageEntry copy = new ShizukuConfig.PackageEntry(entry.uid, entry.flags);
+                if (entry.packages != null && !entry.packages.isEmpty()) {
+                    copy.packages = new ArrayList<>(entry.packages);
+                }
+                snapshot.add(copy);
+            }
+        }
+        writeSnapshot(config.version, snapshot);
     }
 
-    private static void writeJson(String json) {
+    private static void writeSnapshot(int version, List<ShizukuConfig.PackageEntry> entries) {
         synchronized (ATOMIC_FILE) {
             FileOutputStream stream;
             try {
@@ -103,7 +201,28 @@ public class ShizukuConfigManager extends ConfigManager {
             }
 
             try {
-                stream.write(json.getBytes(StandardCharsets.UTF_8));
+                JsonWriter writer = new JsonWriter(
+                        new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8)));
+                writer.beginObject();
+                writer.name("version").value(version);
+                writer.name("packages").beginArray();
+                for (int i = 0, count = entries.size(); i < count; i++) {
+                    ShizukuConfig.PackageEntry entry = entries.get(i);
+                    writer.beginObject();
+                    writer.name("uid").value(entry.uid);
+                    writer.name("flags").value(entry.flags);
+                    writer.name("packages").beginArray();
+                    if (entry.packages != null) {
+                        for (int j = 0, pCount = entry.packages.size(); j < pCount; j++) {
+                            writer.value(entry.packages.get(j));
+                        }
+                    }
+                    writer.endArray();
+                    writer.endObject();
+                }
+                writer.endArray();
+                writer.endObject();
+                writer.flush();
 
                 ATOMIC_FILE.finishWrite(stream);
                 LOGGER.v("config saved");
@@ -118,11 +237,21 @@ public class ShizukuConfigManager extends ConfigManager {
 
         @Override
         public void run() {
-            String json;
+            int version;
+            List<ShizukuConfig.PackageEntry> snapshot;
             synchronized (ShizukuConfigManager.this) {
-                json = GSON_OUT.toJson(config);
+                version = config.version;
+                snapshot = new ArrayList<>(config.packages.size());
+                for (int i = 0, count = config.packages.size(); i < count; i++) {
+                    ShizukuConfig.PackageEntry entry = config.packages.get(i);
+                    ShizukuConfig.PackageEntry copy = new ShizukuConfig.PackageEntry(entry.uid, entry.flags);
+                    if (entry.packages != null && !entry.packages.isEmpty()) {
+                        copy.packages = new ArrayList<>(entry.packages);
+                    }
+                    snapshot.add(copy);
+                }
             }
-            writeJson(json);
+            writeSnapshot(version, snapshot);
         }
     };
 

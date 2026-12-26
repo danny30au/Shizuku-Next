@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +65,7 @@ object ShizukuStateMachine {
 
     private val stateRecord = AtomicReference(StateRecord(State.STOPPED, 0L))
     private val listeners = CopyOnWriteArrayList<(State) -> Unit>()
+    private val sessionGrantsApplied = AtomicBoolean(false)
 
     init {
         Shizuku.addBinderReceivedListenerSticky(
@@ -140,7 +142,10 @@ object ShizukuStateMachine {
             // Post-start housekeeping runs after listeners have been woken (including Starter's
             // waitForBinder and AdbStarter's earlyDoneWatcher) so slow IPCs and disk reads do not
             // delay startup completion.
-            if (newState == State.RUNNING) {
+            if (newState != State.RUNNING) {
+                sessionGrantsApplied.set(false)
+            } else {
+                sessionGrantsApplied.set(true)
                 // A start this app queued and is still waiting to make is answered by the server
                 // being up, whoever started it: the queued work goes, and with it the "Waiting for
                 // Wi-Fi" notification it left behind over a service that is already running. Left
@@ -341,13 +346,13 @@ object ShizukuStateMachine {
             }
             resolvePolledState(record.state, alive, age, STARTING_GRACE_MS)
         }
-        // Also covers a server that was already running when this process started, or a
-        // permission that was revoked behind our back: there is no transition to hook then.
-        if (state == State.RUNNING) {
-            grantWriteSecureSettingsIfNeeded()
-            grantLocalHotspotPermissionIfNeeded()
-            grantLocalNetworkPermissionIfNeeded()
+        // Covers a server that was already running when this process started without a
+        // transition to hook; gated once per RUNNING session so polling does not repeat work.
+        if (state == State.RUNNING && sessionGrantsApplied.compareAndSet(false, true)) {
             afterStartScope.launch {
+                runCatching { grantWriteSecureSettingsIfNeeded() }
+                runCatching { grantLocalHotspotPermissionIfNeeded() }
+                runCatching { grantLocalNetworkPermissionIfNeeded() }
                 runCatching { grantHidingAccessIfListsAreInUse() }
             }
         }

@@ -92,6 +92,8 @@ object AuthorizationManager {
         if (uids.isEmpty()) return emptyList()
         val binder = Shizuku.getBinder() ?: return emptyList()
 
+        getClientProcessesCompact(binder, uids)?.let { return it }
+
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
@@ -104,20 +106,64 @@ object AuthorizationManager {
             reply.readException()
             @Suppress("UNCHECKED_CAST")
             val slice = ParcelableListSlice.CREATOR.createFromParcel(reply) as ParcelableListSlice<Bundle>
-            slice.list.orEmpty().mapNotNull { bundle ->
+            val list = slice.list.orEmpty()
+            val out = ArrayList<ClientProcessInfo>(list.size)
+            for (bundle in list) {
                 val pid = bundle.getInt(ServerConstants.KEY_CLIENT_PROCESS_PID, 0)
-                if (pid <= 0) return@mapNotNull null
-                ClientProcessInfo(
-                    uid = bundle.getInt(ServerConstants.KEY_CLIENT_PROCESS_UID, 0),
-                    pid = pid,
-                    packageName = bundle.getString(ServerConstants.KEY_CLIENT_PROCESS_PACKAGE) ?: "",
-                    apiVersion = bundle.getInt(ServerConstants.KEY_CLIENT_PROCESS_API_VERSION, 0),
-                    allowed = bundle.getBoolean(ServerConstants.KEY_CLIENT_PROCESS_ALLOWED, false)
+                if (pid <= 0) continue
+                out.add(
+                    ClientProcessInfo(
+                        uid = bundle.getInt(ServerConstants.KEY_CLIENT_PROCESS_UID, 0),
+                        pid = pid,
+                        packageName = bundle.getString(ServerConstants.KEY_CLIENT_PROCESS_PACKAGE) ?: "",
+                        apiVersion = bundle.getInt(ServerConstants.KEY_CLIENT_PROCESS_API_VERSION, 0),
+                        allowed = bundle.getBoolean(ServerConstants.KEY_CLIENT_PROCESS_ALLOWED, false)
+                    )
                 )
             }
+            out
         } catch (e: Throwable) {
             LOGGER.w(e, "getClientProcesses")
             emptyList()
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    private fun getClientProcessesCompact(binder: android.os.IBinder, uids: IntArray): List<ClientProcessInfo>? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
+            data.writeInt(uids.size)
+            data.writeIntArray(uids)
+            val handled = binder.transact(
+                ServerConstants.BINDER_TRANSACTION_getClientProcessesCompact, data, reply, 0
+            )
+            if (!handled || reply.dataSize() == 0) {
+                return null
+            }
+            reply.readException()
+            val count = reply.readInt()
+            if (count <= 0) {
+                return emptyList()
+            }
+            val result = ArrayList<ClientProcessInfo>(count.coerceAtMost(256))
+            for (i in 0 until count) {
+                val uid = reply.readInt()
+                val pid = reply.readInt()
+                val pkg = reply.readString() ?: ""
+                val apiVersion = reply.readInt()
+                val allowed = reply.readInt() != 0
+                if (pid > 0) {
+                    result.add(ClientProcessInfo(uid, pid, pkg, apiVersion, allowed))
+                }
+            }
+            result
+        } catch (e: Throwable) {
+            LOGGER.w(e, "getClientProcessesCompact")
+            null
         } finally {
             reply.recycle()
             data.recycle()
@@ -143,6 +189,66 @@ object AuthorizationManager {
         } catch (e: Throwable) {
             LOGGER.w(e, "stopClientProcess")
             false
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    /**
+     * Batch-resolves which packages in [packages] currently hold Shizuku permission using a single
+     * server transaction on supported servers, falling back to per-UID queries on legacy servers.
+     */
+    fun grantedKeys(packages: List<PackageInfo>, rowKey: (PackageInfo) -> String): Set<String> {
+        if (packages.isEmpty()) return emptySet()
+        if (!Shizuku.isPreV11()) {
+            val binder = Shizuku.getBinder()
+            if (binder != null) {
+                val uids = IntArray(packages.size)
+                for (i in packages.indices) {
+                    uids[i] = packages[i].applicationInfo?.uid ?: -1
+                }
+                val flags = getFlagsForUids(binder, uids)
+                if (flags != null && flags.size == packages.size) {
+                    val out = HashSet<String>(packages.size)
+                    for (i in packages.indices) {
+                        if ((flags[i] and FLAG_ALLOWED) == FLAG_ALLOWED) {
+                            out.add(rowKey(packages[i]))
+                        }
+                    }
+                    return out
+                }
+            }
+        }
+        val out = HashSet<String>(packages.size)
+        for (pi in packages) {
+            val uid = pi.applicationInfo?.uid ?: continue
+            if (runCatching { granted(pi.packageName, uid) }.getOrDefault(false)) {
+                out.add(rowKey(pi))
+            }
+        }
+        return out
+    }
+
+    private fun getFlagsForUids(binder: android.os.IBinder, uids: IntArray): IntArray? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
+            data.writeInt(MASK_PERMISSION)
+            data.writeInt(uids.size)
+            data.writeIntArray(uids)
+            val handled = binder.transact(
+                ServerConstants.BINDER_TRANSACTION_getFlagsForUids, data, reply, 0
+            )
+            if (!handled || reply.dataSize() == 0) {
+                return null
+            }
+            reply.readException()
+            reply.createIntArray()
+        } catch (e: Throwable) {
+            LOGGER.w(e, "getFlagsForUids")
+            null
         } finally {
             reply.recycle()
             data.recycle()

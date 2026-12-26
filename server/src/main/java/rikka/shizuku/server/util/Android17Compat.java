@@ -42,6 +42,54 @@ public class Android17Compat {
     /** What the platform records as the caller of a permission change made from here. */
     private static final String CALLER = "shizuku";
 
+    private static final Class<?>[][] SIG_GET_PACKAGE_INFO = {
+            {String.class, long.class, int.class},
+            {String.class, long.class, int.class, int.class},
+            {String.class, int.class, int.class}
+    };
+    private static final Class<?>[][] SIG_GET_APPLICATION_INFO = {
+            {String.class, long.class, int.class},
+            {String.class, long.class, int.class, int.class},
+            {String.class, int.class, int.class}
+    };
+    private static final Class<?>[][] SIG_GET_PACKAGES_FOR_UID = {
+            {int.class},
+            {int.class, int.class}
+    };
+    private static final Class<?>[][] SIG_CHECK_PERMISSION_PKG = {
+            {String.class, String.class, int.class},
+            {String.class, String.class, int.class}, // arg order swapped at call site if needed
+            {String.class, String.class, int.class, int.class},
+            {String.class, String.class, String.class, int.class}
+    };
+    private static final Class<?>[][] SIG_CHECK_PERMISSION_PID_UID = {
+            {String.class, int.class, int.class},
+            {String.class, int.class, int.class, int.class}
+    };
+    private static final Class<?>[][] SIG_CHECK_PERMISSION_UID = {
+            {String.class, int.class, int.class},
+            {String.class, String.class, int.class},
+            {String.class, int.class}
+    };
+    private static final Class<?>[][] SIG_CHECK_UID_PERMISSION = {
+            {int.class, String.class},
+            {String.class, int.class}
+    };
+    private static final Class<?>[][] SIG_GRANT_PERMISSION = {
+            {String.class, String.class, int.class, int.class},
+            {String.class, String.class, String.class, int.class},
+            {String.class, String.class, int.class},
+            {String.class, String.class, int.class, int.class, String.class},
+            {String.class, String.class, String.class, int.class, String.class}
+    };
+    private static final Class<?>[][] SIG_REVOKE_PERMISSION = {
+            {String.class, String.class, int.class, int.class, String.class},
+            {String.class, String.class, String.class, int.class, String.class},
+            {String.class, String.class, int.class, int.class},
+            {String.class, String.class, String.class, int.class},
+            {String.class, String.class, int.class}
+    };
+
     private static volatile Object sPackageManager;
     private static volatile boolean sPackageManagerFailed;
 
@@ -59,6 +107,17 @@ public class Android17Compat {
     private static volatile boolean sCheckPermissionUidFallback;
     private static volatile boolean sGrantPermissionFallback;
     private static volatile boolean sRevokePermissionFallback;
+
+    private static volatile BinderCompat.ResolvedMethod sGetPackageInfoMethod;
+    private static volatile BinderCompat.ResolvedMethod sGetApplicationInfoMethod;
+    private static volatile BinderCompat.ResolvedMethod sGetPackagesForUidMethod;
+    private static volatile BinderCompat.ResolvedMethod sCheckPermPkgMethod;
+    private static volatile int sCheckPermPkgOrder; // 0 = perm,pkg ; 1 = pkg,perm ; -1 = unresolved
+    private static volatile BinderCompat.ResolvedMethod sCheckPermPidUidMethod;
+    private static volatile BinderCompat.ResolvedMethod sCheckPermUidMethod;
+    private static volatile BinderCompat.ResolvedMethod sCheckUidPermMethod;
+    private static volatile BinderCompat.ResolvedMethod sGrantPermMethod;
+    private static volatile BinderCompat.ResolvedMethod sRevokePermMethod;
 
     private static Object packageManager() {
         if (sPackageManager == null && !sPackageManagerFailed) {
@@ -127,15 +186,33 @@ public class Android17Compat {
         }
         Object pm = packageManager();
         if (pm != null) {
-            BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                    pm,
-                    "getPackageInfo",
-                    new Object[]{packageName, flags, userId},
-                    new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
-                    new Object[]{packageName, (int) flags, userId}
-            );
-            if (outcome.ran) {
-                return outcome.result instanceof PackageInfo ? (PackageInfo) outcome.result : null;
+            BinderCompat.ResolvedMethod resolved = sGetPackageInfoMethod;
+            if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                resolved = BinderCompat.resolveFirst(pm, "getPackageInfo", SIG_GET_PACKAGE_INFO);
+                sGetPackageInfoMethod = resolved;
+            }
+            if (resolved != null) {
+                BinderCompat.Invocation outcome;
+                switch (resolved.variant) {
+                    case 0:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, flags, userId);
+                        break;
+                    case 1:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, flags, DEVICE_ID_DEFAULT, userId);
+                        break;
+                    default:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, (int) flags, userId);
+                        break;
+                }
+                if (outcome.ran) {
+                    return outcome.result instanceof PackageInfo ? (PackageInfo) outcome.result : null;
+                }
+                if (outcome.thrown instanceof android.os.DeadObjectException) {
+                    sPackageManager = null;
+                }
+                if (outcome.thrown != null) {
+                    return null;
+                }
             }
             ServerLog.mark("could not read the package info of " + packageName
                     + ": no getPackageInfo signature on this platform accepted it");
@@ -153,15 +230,33 @@ public class Android17Compat {
         }
         Object pm = packageManager();
         if (pm != null) {
-            BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                    pm,
-                    "getApplicationInfo",
-                    new Object[]{packageName, flags, userId},
-                    new Object[]{packageName, flags, DEVICE_ID_DEFAULT, userId},
-                    new Object[]{packageName, (int) flags, userId}
-            );
-            if (outcome.ran) {
-                return outcome.result instanceof ApplicationInfo ? (ApplicationInfo) outcome.result : null;
+            BinderCompat.ResolvedMethod resolved = sGetApplicationInfoMethod;
+            if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                resolved = BinderCompat.resolveFirst(pm, "getApplicationInfo", SIG_GET_APPLICATION_INFO);
+                sGetApplicationInfoMethod = resolved;
+            }
+            if (resolved != null) {
+                BinderCompat.Invocation outcome;
+                switch (resolved.variant) {
+                    case 0:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, flags, userId);
+                        break;
+                    case 1:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, flags, DEVICE_ID_DEFAULT, userId);
+                        break;
+                    default:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, (int) flags, userId);
+                        break;
+                }
+                if (outcome.ran) {
+                    return outcome.result instanceof ApplicationInfo ? (ApplicationInfo) outcome.result : null;
+                }
+                if (outcome.thrown instanceof android.os.DeadObjectException) {
+                    sPackageManager = null;
+                }
+                if (outcome.thrown != null) {
+                    return null;
+                }
             }
             ServerLog.mark("could not read the application info of " + packageName
                     + ": no getApplicationInfo signature on this platform accepted it");
@@ -189,14 +284,24 @@ public class Android17Compat {
         try {
             Object pm = packageManager();
             if (pm != null) {
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        pm,
-                        "getPackagesForUid",
-                        new Object[]{uid},
-                        new Object[]{uid, DEVICE_ID_DEFAULT}
-                );
-                if (outcome.ran) {
-                    return outcome.result instanceof String[] ? (String[]) outcome.result : new String[0];
+                BinderCompat.ResolvedMethod resolved = sGetPackagesForUidMethod;
+                if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                    resolved = BinderCompat.resolveFirst(pm, "getPackagesForUid", SIG_GET_PACKAGES_FOR_UID);
+                    sGetPackagesForUidMethod = resolved;
+                }
+                if (resolved != null) {
+                    BinderCompat.Invocation outcome = resolved.variant == 0
+                            ? BinderCompat.invokeResolved(resolved.method, pm, uid)
+                            : BinderCompat.invokeResolved(resolved.method, pm, uid, DEVICE_ID_DEFAULT);
+                    if (outcome.ran) {
+                        return outcome.result instanceof String[] ? (String[]) outcome.result : new String[0];
+                    }
+                    if (outcome.thrown instanceof android.os.DeadObjectException) {
+                        sPackageManager = null;
+                    }
+                    if (outcome.thrown != null) {
+                        return null;
+                    }
                 }
                 ServerLog.mark("could not read packages for uid " + uid
                         + ": no getPackagesForUid signature on this platform accepted it");
@@ -239,23 +344,75 @@ public class Android17Compat {
             Object pm = permissionManager();
             if (pm == null) return android.content.pm.PackageManager.PERMISSION_DENIED;
 
-            BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                    pm,
-                    "checkPermission",
-                    new Object[]{permissionName, packageName, userId},
-                    new Object[]{packageName, permissionName, userId},
-                    new Object[]{permissionName, packageName, DEVICE_ID_DEFAULT, userId},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
-                    new Object[]{permissionName, packageName, DEVICE_ID_DEFAULT_STRING, userId},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId}
-            );
-            if (outcome.ran && outcome.result instanceof Integer) {
-                return (Integer) outcome.result;
+            BinderCompat.ResolvedMethod resolved = sCheckPermPkgMethod;
+            if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                resolved = BinderCompat.resolveFirst(pm, "checkPermission", SIG_CHECK_PERMISSION_PKG);
+                sCheckPermPkgMethod = resolved;
+                sCheckPermPkgOrder = -1;
+            }
+            if (resolved != null) {
+                int order = sCheckPermPkgOrder;
+                if (order == 0) {
+                    BinderCompat.Invocation out = invokeCheckPermPkg(resolved, pm, permissionName, packageName, userId);
+                    if (out.ran && out.result instanceof Integer) {
+                        return (Integer) out.result;
+                    }
+                    if (out.thrown instanceof android.os.DeadObjectException) {
+                        sPermissionManager = null;
+                    }
+                    return android.content.pm.PackageManager.PERMISSION_DENIED;
+                } else if (order == 1) {
+                    BinderCompat.Invocation out = invokeCheckPermPkg(resolved, pm, packageName, permissionName, userId);
+                    if (out.ran && out.result instanceof Integer) {
+                        return (Integer) out.result;
+                    }
+                    if (out.thrown instanceof android.os.DeadObjectException) {
+                        sPermissionManager = null;
+                    }
+                    return android.content.pm.PackageManager.PERMISSION_DENIED;
+                } else {
+                    BinderCompat.Invocation first = invokeCheckPermPkg(resolved, pm, permissionName, packageName, userId);
+                    if (first.ran && first.result instanceof Integer) {
+                        int val = (Integer) first.result;
+                        if (val == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            sCheckPermPkgOrder = 0;
+                            return val;
+                        }
+                        BinderCompat.Invocation second = invokeCheckPermPkg(resolved, pm, packageName, permissionName, userId);
+                        if (second.ran && second.result instanceof Integer) {
+                            int val2 = (Integer) second.result;
+                            if (val2 == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                sCheckPermPkgOrder = 1;
+                                return val2;
+                            }
+                        }
+                        return val;
+                    }
+                    BinderCompat.Invocation second = invokeCheckPermPkg(resolved, pm, packageName, permissionName, userId);
+                    if (second.ran && second.result instanceof Integer) {
+                        sCheckPermPkgOrder = 1;
+                        return (Integer) second.result;
+                    }
+                    return android.content.pm.PackageManager.PERMISSION_DENIED;
+                }
             }
             return android.content.pm.PackageManager.PERMISSION_DENIED;
         } catch (Throwable tr) {
             Log.w(TAG, "checkPermission failed", tr);
             return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+    }
+
+    private static BinderCompat.Invocation invokeCheckPermPkg(
+            BinderCompat.ResolvedMethod resolved, Object pm, String first, String second, int userId) {
+        switch (resolved.variant) {
+            case 0:
+            case 1:
+                return BinderCompat.invokeResolved(resolved.method, pm, first, second, userId);
+            case 2:
+                return BinderCompat.invokeResolved(resolved.method, pm, first, second, DEVICE_ID_DEFAULT, userId);
+            default:
+                return BinderCompat.invokeResolved(resolved.method, pm, first, second, DEVICE_ID_DEFAULT_STRING, userId);
         }
     }
 
@@ -274,14 +431,21 @@ public class Android17Compat {
         try {
             Object am = activityManager();
             if (am != null) {
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        am,
-                        "checkPermission",
-                        new Object[]{permissionName, pid, uid},
-                        new Object[]{permissionName, pid, uid, DEVICE_ID_DEFAULT}
-                );
-                if (outcome.ran && outcome.result instanceof Integer) {
-                    return (Integer) outcome.result;
+                BinderCompat.ResolvedMethod resolved = sCheckPermPidUidMethod;
+                if (resolved == null || resolved.ownerClass != am.getClass()) {
+                    resolved = BinderCompat.resolveFirst(am, "checkPermission", SIG_CHECK_PERMISSION_PID_UID);
+                    sCheckPermPidUidMethod = resolved;
+                }
+                if (resolved != null) {
+                    BinderCompat.Invocation outcome = resolved.variant == 0
+                            ? BinderCompat.invokeResolved(resolved.method, am, permissionName, pid, uid)
+                            : BinderCompat.invokeResolved(resolved.method, am, permissionName, pid, uid, DEVICE_ID_DEFAULT);
+                    if (outcome.ran && outcome.result instanceof Integer) {
+                        return (Integer) outcome.result;
+                    }
+                    if (outcome.thrown instanceof android.os.DeadObjectException) {
+                        sActivityManager = null;
+                    }
                 }
             }
             return checkPermission(permissionName, uid);
@@ -309,28 +473,50 @@ public class Android17Compat {
                 // The permission manager spells this one checkPermission(permission, deviceId, uid)
                 // and the package manager spells it checkUidPermission(uid, permission); both are
                 // tried because the one that exists is the one that answers.
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        pm,
-                        "checkPermission",
-                        new Object[]{permissionName, DEVICE_ID_DEFAULT, uid},
-                        new Object[]{permissionName, DEVICE_ID_DEFAULT_STRING, uid},
-                        new Object[]{permissionName, uid}
-                );
-                if (outcome.ran && outcome.result instanceof Integer) {
-                    return (Integer) outcome.result;
+                BinderCompat.ResolvedMethod resolved = sCheckPermUidMethod;
+                if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                    resolved = BinderCompat.resolveFirst(pm, "checkPermission", SIG_CHECK_PERMISSION_UID);
+                    sCheckPermUidMethod = resolved;
+                }
+                if (resolved != null) {
+                    BinderCompat.Invocation outcome;
+                    switch (resolved.variant) {
+                        case 0:
+                            outcome = BinderCompat.invokeResolved(resolved.method, pm, permissionName, DEVICE_ID_DEFAULT, uid);
+                            break;
+                        case 1:
+                            outcome = BinderCompat.invokeResolved(resolved.method, pm, permissionName, DEVICE_ID_DEFAULT_STRING, uid);
+                            break;
+                        default:
+                            outcome = BinderCompat.invokeResolved(resolved.method, pm, permissionName, uid);
+                            break;
+                    }
+                    if (outcome.ran && outcome.result instanceof Integer) {
+                        return (Integer) outcome.result;
+                    }
+                    if (outcome.thrown instanceof android.os.DeadObjectException) {
+                        sPermissionManager = null;
+                    }
                 }
             }
 
             Object npm = packageManager();
             if (npm != null) {
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        npm,
-                        "checkUidPermission",
-                        new Object[]{uid, permissionName},
-                        new Object[]{permissionName, uid}
-                );
-                if (outcome.ran && outcome.result instanceof Integer) {
-                    return (Integer) outcome.result;
+                BinderCompat.ResolvedMethod resolved = sCheckUidPermMethod;
+                if (resolved == null || resolved.ownerClass != npm.getClass()) {
+                    resolved = BinderCompat.resolveFirst(npm, "checkUidPermission", SIG_CHECK_UID_PERMISSION);
+                    sCheckUidPermMethod = resolved;
+                }
+                if (resolved != null) {
+                    BinderCompat.Invocation outcome = resolved.variant == 0
+                            ? BinderCompat.invokeResolved(resolved.method, npm, uid, permissionName)
+                            : BinderCompat.invokeResolved(resolved.method, npm, permissionName, uid);
+                    if (outcome.ran && outcome.result instanceof Integer) {
+                        return (Integer) outcome.result;
+                    }
+                    if (outcome.thrown instanceof android.os.DeadObjectException) {
+                        sPackageManager = null;
+                    }
                 }
             }
             return android.content.pm.PackageManager.PERMISSION_DENIED;
@@ -358,16 +544,39 @@ public class Android17Compat {
             Object pm = permissionManager();
             if (pm == null) return false;
 
-            if (BinderCompat.invokeFirst(
-                    pm,
-                    "grantRuntimePermission",
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId},
-                    new Object[]{packageName, permissionName, userId},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER}
-            ).ran) {
-                return true;
+            BinderCompat.ResolvedMethod resolved = sGrantPermMethod;
+            if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                resolved = BinderCompat.resolveFirst(pm, "grantRuntimePermission", SIG_GRANT_PERMISSION);
+                sGrantPermMethod = resolved;
+            }
+            if (resolved != null) {
+                BinderCompat.Invocation outcome;
+                switch (resolved.variant) {
+                    case 0:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT, userId);
+                        break;
+                    case 1:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId);
+                        break;
+                    case 2:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, userId);
+                        break;
+                    case 3:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER);
+                        break;
+                    default:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER);
+                        break;
+                }
+                if (outcome.ran) {
+                    return true;
+                }
+                if (outcome.thrown instanceof android.os.DeadObjectException) {
+                    sPermissionManager = null;
+                }
+                if (outcome.thrown != null) {
+                    return false;
+                }
             }
 
             ServerLog.mark("could not grant " + permissionName + " to " + packageName
@@ -397,16 +606,39 @@ public class Android17Compat {
             Object pm = permissionManager();
             if (pm == null) return false;
 
-            if (BinderCompat.invokeFirst(
-                    pm,
-                    "revokeRuntimePermission",
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT, userId},
-                    new Object[]{packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId},
-                    new Object[]{packageName, permissionName, userId}
-            ).ran) {
-                return true;
+            BinderCompat.ResolvedMethod resolved = sRevokePermMethod;
+            if (resolved == null || resolved.ownerClass != pm.getClass()) {
+                resolved = BinderCompat.resolveFirst(pm, "revokeRuntimePermission", SIG_REVOKE_PERMISSION);
+                sRevokePermMethod = resolved;
+            }
+            if (resolved != null) {
+                BinderCompat.Invocation outcome;
+                switch (resolved.variant) {
+                    case 0:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT, userId, CALLER);
+                        break;
+                    case 1:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId, CALLER);
+                        break;
+                    case 2:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT, userId);
+                        break;
+                    case 3:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, DEVICE_ID_DEFAULT_STRING, userId);
+                        break;
+                    default:
+                        outcome = BinderCompat.invokeResolved(resolved.method, pm, packageName, permissionName, userId);
+                        break;
+                }
+                if (outcome.ran) {
+                    return true;
+                }
+                if (outcome.thrown instanceof android.os.DeadObjectException) {
+                    sPermissionManager = null;
+                }
+                if (outcome.thrown != null) {
+                    return false;
+                }
             }
 
             ServerLog.mark("could not revoke " + permissionName + " from " + packageName

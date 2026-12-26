@@ -37,16 +37,16 @@ fun runShellCommand(cmd: String): String? {
         runCatching { process.outputStream.close() }
         val output = process.inputStream.bufferedReader().use { reader ->
             val sb = StringBuilder()
-            val buf = CharArray(8192)
+            val buf = CharArray(4096)
             while (sb.length < MAX_OUTPUT_CHARS) {
                 val maxRead = (MAX_OUTPUT_CHARS - sb.length).coerceAtMost(buf.size)
                 val n = reader.read(buf, 0, maxRead)
                 if (n <= 0) break
                 sb.append(buf, 0, n)
             }
-            sb.toString()
+            if (sb.isEmpty()) "" else sb.toString().trim()
         }
-        output.trim().ifEmpty { null }
+        output.ifEmpty { null }
     } catch (e: Throwable) {
         Log.w(TAG, "Shell command via Shizuku failed: $cmd", e)
         null

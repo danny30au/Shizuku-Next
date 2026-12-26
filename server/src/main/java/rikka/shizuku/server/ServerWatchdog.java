@@ -57,9 +57,9 @@ public final class ServerWatchdog {
 
     /**
      * Fallback system-service ping cadence (in check cycles) when all [IBinder.DeathRecipient]
-     * links are registered: 4 * 15s = 60s instead of polling every 5 seconds.
+     * links are registered: 8 * 15s = 120s instead of frequent polling.
      */
-    private static final int SERVICE_PING_EVERY_N_CHECKS = 4;
+    private static final int SERVICE_PING_EVERY_N_CHECKS = 8;
 
     /**
      * The system services this process cannot work without.
@@ -302,8 +302,16 @@ public final class ServerWatchdog {
 
     /** [ServerLog.mark] over several lines, because it writes one, and this has many. */
     private static void serverLog(String message) {
-        for (String line : message.split("\n")) {
-            ServerLog.mark(line);
+        int start = 0;
+        int len = message.length();
+        while (start <= len) {
+            int nl = message.indexOf('\n', start);
+            if (nl < 0) {
+                ServerLog.mark(message.substring(start));
+                break;
+            }
+            ServerLog.mark(message.substring(start, nl));
+            start = nl + 1;
         }
     }
 

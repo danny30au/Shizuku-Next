@@ -85,14 +85,19 @@ object ShizukuSystemApis {
             val binder = ref.userManagerBinderField.get(null) ?: return null
             val manager = ref.binderGetMethod.invoke(binder) ?: return null
             val list = ref.getUsersMethod.invoke(manager, *ref.getUsersArgs) as? List<*> ?: return null
-            list.filterNotNull().map { user ->
+            val out = ArrayList<UserInfoCompat>(list.size)
+            for (i in 0 until list.size) {
+                val user = list[i] ?: continue
                 val idField = ref.userIdField ?: user.javaClass.getField("id")
                 val nameField = ref.userNameField ?: user.javaClass.getField("name")
-                UserInfoCompat(
-                    idField.getInt(user),
-                    nameField.get(user) as? String ?: ""
+                out.add(
+                    UserInfoCompat(
+                        idField.getInt(user),
+                        nameField.get(user) as? String ?: ""
+                    )
                 )
             }
+            out
         }.getOrNull()
     }
 

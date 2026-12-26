@@ -23,6 +23,8 @@ import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.utils.DebugSwitchState
 import moe.shizuku.manager.utils.EnvironmentUtils
+import moe.shizuku.manager.utils.ShizukuSystemApis
+import moe.shizuku.manager.utils.UserHandleCompat
 import moe.shizuku.manager.utils.runShellCommand
 import moe.shizuku.manager.utils.Diag
 
@@ -231,7 +233,18 @@ fun grantWriteSecureSettingsIfNeeded() {
 
     scope.launch {
         try {
-            // `pm grant` prints nothing when it works, so the permission itself is the answer.
+            runCatching {
+                ShizukuSystemApis.grantRuntimePermission(
+                    context.packageName,
+                    WRITE_SECURE_SETTINGS,
+                    UserHandleCompat.myUserId()
+                )
+            }
+            if (context.hasWriteSecureSettings()) {
+                Diag.info(AppConstants.TAG, "Granted WRITE_SECURE_SETTINGS through the running server")
+                return@launch
+            }
+            // Fall back to `pm grant` when the direct permission-manager call is refused.
             val output = runShellCommand(
                 "pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
             )
@@ -316,6 +329,17 @@ private fun grantRuntimePermissionThroughServer(permission: String) {
 
     scope.launch {
         try {
+            runCatching {
+                ShizukuSystemApis.grantRuntimePermission(
+                    context.packageName,
+                    permission,
+                    UserHandleCompat.myUserId()
+                )
+            }
+            if (context.hasPermission(permission)) {
+                Diag.info(AppConstants.TAG, "Granted $permission through the running server")
+                return@launch
+            }
             val quotedPkg = "'" + context.packageName.replace("'", "'\\''") + "'"
             val quotedPerm = "'" + permission.replace("'", "'\\''") + "'"
             val output = runShellCommand("pm grant $quotedPkg $quotedPerm")

@@ -36,39 +36,90 @@ public class BinderSender {
     private static final String PERMISSION = "moe.shizuku.manager.permission.API_V23";
 
     private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
+    private static volatile boolean sUidObserverRegistered;
 
     private static volatile ShizukuService sShizukuService;
+
+    private static final int PER_USER_RANGE = 100000;
+    private static final int FIRST_ISOLATED_APP_ID = 90000;
+    private static final int LAST_ISOLATED_APP_ID = 99999;
+
+    /**
+     * Running UIDs verified not to declare Shizuku permissions. Cleared on `onUidGone` (including
+     * package upgrade/uninstall kills), so active non-Shizuku multi-process apps never repeat
+     * PackageManager IPCs while freshly updated apps are always re-evaluated.
+     */
+    private static final int MAX_NON_CLIENT_UIDS = 1024;
+    private static final LinkedHashSet<Integer> NON_CLIENT_UIDS = new LinkedHashSet<>(256);
+
+    private static boolean isIsolatedUid(int uid) {
+        int appId = uid % PER_USER_RANGE;
+        return appId >= FIRST_ISOLATED_APP_ID && appId <= LAST_ISOLATED_APP_ID;
+    }
+
+    private static boolean isKnownNonClientUid(int uid) {
+        if (!sUidObserverRegistered) {
+            return false;
+        }
+        synchronized (NON_CLIENT_UIDS) {
+            return NON_CLIENT_UIDS.contains(uid);
+        }
+    }
+
+    private static void markNonClientUid(int uid) {
+        if (!sUidObserverRegistered) {
+            return;
+        }
+        synchronized (NON_CLIENT_UIDS) {
+            if (NON_CLIENT_UIDS.contains(uid)) {
+                return;
+            }
+            if (NON_CLIENT_UIDS.size() >= MAX_NON_CLIENT_UIDS) {
+                Iterator<Integer> it = NON_CLIENT_UIDS.iterator();
+                if (it.hasNext()) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            NON_CLIENT_UIDS.add(uid);
+        }
+    }
+
+    static void clearNonClientUid(int uid) {
+        synchronized (NON_CLIENT_UIDS) {
+            NON_CLIENT_UIDS.remove(uid);
+        }
+    }
 
     private static class ProcessObserver extends ProcessObserverAdapter {
 
         private static final int MAX_TRACKED_PIDS = 1024;
-        private static final Set<Integer> PID_LIST = new HashSet<>();
+        private static final LinkedHashSet<Integer> PID_LIST = new LinkedHashSet<>(256);
 
-        private static void pruneDeadPidsLocked() {
-            if (PID_LIST.size() < MAX_TRACKED_PIDS) {
-                return;
+        private static boolean trackPidLocked(int pid) {
+            if (PID_LIST.contains(pid)) {
+                return false;
             }
-            Iterator<Integer> it = PID_LIST.iterator();
-            while (it.hasNext()) {
-                if (!new File("/proc/" + it.next()).exists()) {
+            if (PID_LIST.size() >= MAX_TRACKED_PIDS) {
+                Iterator<Integer> it = PID_LIST.iterator();
+                if (it.hasNext()) {
+                    it.next();
                     it.remove();
                 }
             }
-            if (PID_LIST.size() >= MAX_TRACKED_PIDS) {
-                PID_LIST.clear();
-            }
+            PID_LIST.add(pid);
+            return true;
         }
 
         @Override
         public void onForegroundActivitiesChanged(int pid, int uid, boolean foregroundActivities) throws RemoteException {
-            LOGGER.d("onForegroundActivitiesChanged: pid=%d, uid=%d, foregroundActivities=%s", pid, uid, foregroundActivities ? "true" : "false");
+            if (!foregroundActivities || isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
+                return;
+            }
+            LOGGER.d("onForegroundActivitiesChanged: pid=%d, uid=%d, foregroundActivities=true", pid, uid);
 
             synchronized (PID_LIST) {
-                if (!foregroundActivities) {
-                    return;
-                }
-                pruneDeadPidsLocked();
-                if (!PID_LIST.add(pid)) {
+                if (!trackPidLocked(pid)) {
                     return;
                 }
             }
@@ -78,8 +129,6 @@ public class BinderSender {
 
         @Override
         public void onProcessDied(int pid, int uid) {
-            LOGGER.d("onProcessDied: pid=%d, uid=%d", pid, uid);
-
             synchronized (PID_LIST) {
                 PID_LIST.remove(pid);
             }
@@ -87,11 +136,13 @@ public class BinderSender {
 
         @Override
         public void onProcessStateChanged(int pid, int uid, int procState) throws RemoteException {
+            if (isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
+                return;
+            }
             LOGGER.d("onProcessStateChanged: pid=%d, uid=%d, procState=%d", pid, uid, procState);
 
             synchronized (PID_LIST) {
-                pruneDeadPidsLocked();
-                if (!PID_LIST.add(pid)) {
+                if (!trackPidLocked(pid)) {
                     return;
                 }
             }
@@ -104,15 +155,7 @@ public class BinderSender {
     private static class UidObserver extends UidObserverAdapter {
 
         private static final int MAX_TRACKED_UIDS = 1024;
-        private static final int PER_USER_RANGE = 100000;
-        private static final int FIRST_ISOLATED_APP_ID = 90000;
-        private static final int LAST_ISOLATED_APP_ID = 99999;
-        private static final Set<Integer> UID_LIST = new LinkedHashSet<>();
-
-        private static boolean isIsolatedUid(int uid) {
-            int appId = uid % PER_USER_RANGE;
-            return appId >= FIRST_ISOLATED_APP_ID && appId <= LAST_ISOLATED_APP_ID;
-        }
+        private static final LinkedHashSet<Integer> UID_LIST = new LinkedHashSet<>(256);
 
         @Override
         public void onUidActive(int uid) throws RemoteException {
@@ -123,18 +166,15 @@ public class BinderSender {
 
         @Override
         public void onUidCachedChanged(int uid, boolean cached) throws RemoteException {
-            LOGGER.d("onUidCachedChanged: uid=%d, cached=%s", uid, Boolean.toString(cached));
-
             if (!cached) {
+                LOGGER.d("onUidCachedChanged: uid=%d, cached=false", uid);
                 uidStarts(uid);
             }
         }
 
         @Override
         public void onUidIdle(int uid, boolean disabled) throws RemoteException {
-            LOGGER.d("onUidIdle: uid=%d, disabled=%s", uid, Boolean.toString(disabled));
-
-            uidStarts(uid);
+            // No-op: idle transitions do not start new client processes needing binders.
         }
 
         @Override
@@ -145,7 +185,7 @@ public class BinderSender {
         }
 
         private void uidStarts(int uid) throws RemoteException {
-            if (isIsolatedUid(uid)) {
+            if (isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
             synchronized (UID_LIST) {
@@ -173,6 +213,7 @@ public class BinderSender {
                     LOGGER.v("Uid %d dead", uid);
                 }
             }
+            clearNonClientUid(uid);
         }
     }
 
@@ -188,8 +229,10 @@ public class BinderSender {
         LOGGER.d("sendBinder to uid %d: packages=%s", uid,
                 packages.size() == 1 ? packages.get(0) : TextUtils.join(", ", packages));
 
-        int userId = uid / 100000;
-        for (String packageName : packages) {
+        int userId = uid / PER_USER_RANGE;
+        boolean matchedAnyCandidate = false;
+        for (int i = 0, size = packages.size(); i < size; i++) {
+            String packageName = packages.get(i);
             PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
             if (pi == null || pi.requestedPermissions == null)
                 continue;
@@ -207,6 +250,7 @@ public class BinderSender {
             }
 
             if (hasManager) {
+                matchedAnyCandidate = true;
                 boolean granted;
                 if (pid == -1)
                     granted = Android17Compat.checkPermission(PERMISSION_MANAGER, uid) == PackageManager.PERMISSION_GRANTED;
@@ -218,9 +262,13 @@ public class BinderSender {
                     return;
                 }
             } else if (hasApi) {
+                matchedAnyCandidate = true;
                 ShizukuService.sendBinderToUserApp(service, packageName, userId);
                 return;
             }
+        }
+        if (!matchedAnyCandidate) {
+            markNonClientUid(uid);
         }
     }
 
@@ -237,7 +285,7 @@ public class BinderSender {
         }
 
         if (Build.VERSION.SDK_INT >= 26) {
-            int flags = UID_OBSERVER_GONE | UID_OBSERVER_IDLE | UID_OBSERVER_ACTIVE;
+            int flags = UID_OBSERVER_GONE | UID_OBSERVER_ACTIVE;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 flags |= UID_OBSERVER_CACHED;
             }
@@ -245,6 +293,7 @@ public class BinderSender {
                 ActivityManagerApis.registerUidObserver(new UidObserver(), flags,
                         ActivityManagerHidden.PROCESS_STATE_UNKNOWN,
                         null);
+                sUidObserverRegistered = true;
             } catch (Throwable tr) {
                 LOGGER.e(tr, "registerUidObserver");
             }

@@ -195,20 +195,23 @@ fun AppsScreen(
 
         loading = true
         Log.d(AppConstants.TAG, "Apps: reading the authorised apps")
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
+        val (loaded, processesByUid) = withContext(Dispatchers.IO) {
+            val pkgs = runCatching {
                 AuthorizationManager.getPackages(exclude = listOf(context.packageName))
             }.getOrDefault(emptyList())
-        }
-        all = loaded
-        clientProcessesByUid = withContext(Dispatchers.IO) {
-            val uids = loaded.mapNotNull { it.applicationInfo?.uid }.distinct().toIntArray()
-            if (uids.isEmpty()) {
+            val uidSet = HashSet<Int>(pkgs.size)
+            for (pkg in pkgs) {
+                pkg.applicationInfo?.uid?.let { uidSet.add(it) }
+            }
+            val procs = if (uidSet.isEmpty()) {
                 emptyMap()
             } else {
-                AuthorizationManager.getClientProcesses(uids).groupBy { it.uid }
+                AuthorizationManager.getClientProcesses(uidSet.toIntArray()).groupBy { it.uid }
             }
+            pkgs to procs
         }
+        all = loaded
+        clientProcessesByUid = processesByUid
         expandedProcessUid = null
         loadedFor = running to version
         loading = false
@@ -216,9 +219,9 @@ fun AppsScreen(
     }
 
     // Both sets are worked out once per loaded list, off the main thread: the granted one is
-    // a server round trip per app, and the chips want its size before anyone picks that
-    // filter. Recomputed when a toggle changes something (version), which is what keeps the
-    // counts honest. The grant set holds row keys, not package names: two copies of one app
+    // resolved in a single batch IPC on modern servers, and the chips want its size before anyone
+    // picks that filter. Recomputed when a toggle changes something (version), which is what keeps
+    // the counts honest. The grant set holds row keys, not package names: two copies of one app
     // are two grants, and a granted personal copy says nothing about its work copy.
     var permanentGrantedKeys by remember { mutableStateOf(emptySet<String>()) }
     var launcherless by remember { mutableStateOf(emptySet<String>()) }
@@ -235,10 +238,7 @@ fun AppsScreen(
         }
         if (derivedFor == (running to version)) return@LaunchedEffect
         val (granted, withoutLauncher) = withContext(Dispatchers.IO) {
-            val granted = all.filter {
-                val uid = it.applicationInfo?.uid ?: return@filter false
-                runCatching { AuthorizationManager.granted(it.packageName, uid) }.getOrDefault(false)
-            }.map { it.rowKey() }.toSet()
+            val granted = AuthorizationManager.grantedKeys(all) { it.rowKey() }
 
             // An app with no launcher entry is what "hidden" means: it is in the list, but
             // never in the app drawer. The leanback category counts as an entry on TV.

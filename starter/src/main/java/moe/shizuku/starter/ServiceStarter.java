@@ -67,6 +67,7 @@ public class ServiceStarter {
     }
 
     private static String managerPackageName = BuildConfig.MANAGER_APPLICATION_ID;
+    private static int fallbackUserId = 0;
 
     public static void main(String[] args) {
         if (Looper.getMainLooper() == null) {
@@ -76,6 +77,12 @@ public class ServiceStarter {
         for (String arg : args) {
             if (arg.startsWith("--manager=")) {
                 managerPackageName = arg.substring("--manager=".length());
+            } else if (arg.startsWith("--uid=")) {
+                try {
+                    int uid = Integer.parseInt(arg.substring("--uid=".length()));
+                    fallbackUserId = Math.max(0, uid / 100000);
+                } catch (NumberFormatException ignored) {
+                }
             }
         }
 
@@ -104,12 +111,14 @@ public class ServiceStarter {
     }
 
     private static boolean sendBinder(IBinder binder, String token) {
-        return sendBinder(binder, token, true);
+        if (sendBinder(binder, token, 0, true)) {
+            return true;
+        }
+        return fallbackUserId != 0 && sendBinder(binder, token, fallbackUserId, true);
     }
 
-    private static boolean sendBinder(IBinder binder, String token, boolean retry) {
+    private static boolean sendBinder(IBinder binder, String token, int userId, boolean retry) {
         String name = managerPackageName + ".shizuku";
-        int userId = 0;
         IContentProvider provider = null;
 
         try {
@@ -132,23 +141,33 @@ public class ServiceStarter {
                 return false;
             }
             if (!provider.asBinder().pingBinder()) {
-                Log.e(TAG, String.format("provider is dead %s %d", name, userId));
-
-                if (retry) {
-                    try {
-                        ActivityManagerApis.removeContentProviderExternal(name, null);
-                    } catch (Throwable tr) {
-                        Log.w(TAG, "removeContentProviderExternal", tr);
-                    }
-                    provider = null;
-                    // For unknown reason, sometimes this could happens
-                    // Kill Shizuku app and try again could work
-                    ActivityManagerApis.forceStopPackageNoThrow(managerPackageName, userId);
-                    Log.e(TAG, String.format("kill %s in user %d and try again", managerPackageName, userId));
-                    Thread.sleep(1000);
-                    return sendBinder(binder, token, false);
+                Log.w(TAG, String.format("provider ping failed %s %d", name, userId));
+                try {
+                    ActivityManagerApis.removeContentProviderExternal(name, null);
+                } catch (Throwable tr) {
+                    Log.w(TAG, "removeContentProviderExternal", tr);
                 }
-                return false;
+                provider = null;
+
+                // Brief wait + re-acquire before force-stopping an actively starting manager.
+                Thread.sleep(250);
+                provider = ActivityManagerApis.getContentProviderExternal(name, userId, null, name);
+                if (provider == null || !provider.asBinder().pingBinder()) {
+                    if (provider != null) {
+                        try {
+                            ActivityManagerApis.removeContentProviderExternal(name, null);
+                        } catch (Throwable ignored) {
+                        }
+                        provider = null;
+                    }
+                    if (retry) {
+                        ActivityManagerApis.forceStopPackageNoThrow(managerPackageName, userId);
+                        Log.e(TAG, String.format("kill %s in user %d and try again", managerPackageName, userId));
+                        Thread.sleep(1000);
+                        return sendBinder(binder, token, userId, false);
+                    }
+                    return false;
+                }
             }
 
             if (!retry) {

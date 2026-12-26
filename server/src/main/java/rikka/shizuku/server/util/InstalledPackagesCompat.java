@@ -26,6 +26,18 @@ public final class InstalledPackagesCompat {
     private static volatile Method sContextGetPackageManagerMethod;
     private static volatile Class<?> sLastListSliceClass;
     private static volatile Method sListSliceGetListMethod;
+    private static volatile BinderCompat.ResolvedMethod sGetInstalledPackages13Plus;
+    private static volatile BinderCompat.ResolvedMethod sGetInstalledPackagesLegacy;
+
+    private static final Class<?>[][] SIG_INSTALLED_13_PLUS = {
+            {long.class, int.class},
+            {long.class, int.class, int.class},
+            {int.class, int.class}
+    };
+    private static final Class<?>[][] SIG_INSTALLED_LEGACY = {
+            {int.class, int.class},
+            {long.class, int.class}
+    };
 
     private InstalledPackagesCompat() {
     }
@@ -118,20 +130,50 @@ public final class InstalledPackagesCompat {
 
         BinderCompat.Invocation outcome;
         if (Build.VERSION.SDK_INT >= ANDROID_13) {
-            outcome = BinderCompat.invokeFirst(
-                    packageManager,
-                    "getInstalledPackages",
-                    new Object[]{flags, userId},
-                    new Object[]{flags, 0, userId},
-                    new Object[]{(int) flags, userId}
-            );
+            BinderCompat.ResolvedMethod resolved = sGetInstalledPackages13Plus;
+            if (resolved == null || resolved.ownerClass != packageManager.getClass()) {
+                resolved = BinderCompat.resolveFirst(packageManager, "getInstalledPackages", SIG_INSTALLED_13_PLUS);
+                sGetInstalledPackages13Plus = resolved;
+            }
+            if (resolved != null) {
+                switch (resolved.variant) {
+                    case 0:
+                        outcome = BinderCompat.invokeResolved(resolved.method, packageManager, flags, userId);
+                        break;
+                    case 1:
+                        outcome = BinderCompat.invokeResolved(resolved.method, packageManager, flags, 0, userId);
+                        break;
+                    default:
+                        outcome = BinderCompat.invokeResolved(resolved.method, packageManager, (int) flags, userId);
+                        break;
+                }
+            } else {
+                outcome = BinderCompat.invokeFirst(
+                        packageManager,
+                        "getInstalledPackages",
+                        new Object[]{flags, userId},
+                        new Object[]{flags, 0, userId},
+                        new Object[]{(int) flags, userId}
+                );
+            }
         } else {
-            outcome = BinderCompat.invokeFirst(
-                    packageManager,
-                    "getInstalledPackages",
-                    new Object[]{(int) flags, userId},
-                    new Object[]{flags, userId}
-            );
+            BinderCompat.ResolvedMethod resolved = sGetInstalledPackagesLegacy;
+            if (resolved == null || resolved.ownerClass != packageManager.getClass()) {
+                resolved = BinderCompat.resolveFirst(packageManager, "getInstalledPackages", SIG_INSTALLED_LEGACY);
+                sGetInstalledPackagesLegacy = resolved;
+            }
+            if (resolved != null) {
+                outcome = resolved.variant == 0
+                        ? BinderCompat.invokeResolved(resolved.method, packageManager, (int) flags, userId)
+                        : BinderCompat.invokeResolved(resolved.method, packageManager, flags, userId);
+            } else {
+                outcome = BinderCompat.invokeFirst(
+                        packageManager,
+                        "getInstalledPackages",
+                        new Object[]{(int) flags, userId},
+                        new Object[]{flags, userId}
+                );
+            }
         }
 
         if (outcome.thrown != null) {

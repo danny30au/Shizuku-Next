@@ -46,8 +46,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.stream.Stream;
 
 import kotlin.collections.ArraysKt;
 import moe.shizuku.api.BinderContainer;
@@ -133,8 +135,23 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         }
     }
 
+    private static volatile ApplicationInfo sCachedManagerAppInfo;
+
     public static ApplicationInfo getManagerApplicationInfo() {
-        return Android17Compat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0);
+        ApplicationInfo ai = Android17Compat.getApplicationInfo(MANAGER_APPLICATION_ID, 0, 0);
+        if (ai != null) {
+            sCachedManagerAppInfo = ai;
+        }
+        return ai;
+    }
+
+    @Nullable
+    public static ApplicationInfo getManagerApplicationInfoCached() {
+        ApplicationInfo cached = sCachedManagerAppInfo;
+        if (cached != null) {
+            return cached;
+        }
+        return getManagerApplicationInfo();
     }
 
     @SuppressWarnings({"FieldCanBeLocal"})
@@ -369,11 +386,13 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
      * Returns true when the id changed, so the caller can move the APK watch to the new path.
      */
     private boolean updateManagerAppId(ApplicationInfo ai) {
+        sCachedManagerAppInfo = ai;
         int appId = UserHandleCompat.getAppId(ai.uid);
         if (appId != managerAppId) {
             LOGGER.i("manager app id changed from %d to %d", managerAppId, appId);
             managerAppId = appId;
             managerRecheckedAt.clear();
+            BinderSender.clearNonClientUid(ai.uid);
             return true;
         }
         return false;
@@ -868,6 +887,53 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             reply.writeInt(stopped ? 1 : 0);
             return true;
         }
+        if (code == ServerConstants.BINDER_TRANSACTION_getClientProcessesCompact) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            List<ClientRecord> matched = null;
+            if (isManagerAppId(Binder.getCallingUid())) {
+                int count = data.readInt();
+                if (count >= 0 && count <= data.dataAvail() / 4) {
+                    int[] uids = new int[count];
+                    data.readIntArray(uids);
+                    matched = new ArrayList<>();
+                    for (int uid : uids) {
+                        matched.addAll(clientManager.findClients(uid));
+                    }
+                }
+            }
+            reply.writeNoException();
+            if (matched == null) {
+                reply.writeInt(0);
+            } else {
+                reply.writeInt(matched.size());
+                for (int i = 0, size = matched.size(); i < size; i++) {
+                    ClientRecord record = matched.get(i);
+                    reply.writeInt(record.uid);
+                    reply.writeInt(record.pid);
+                    reply.writeString(record.packageName);
+                    reply.writeInt(record.apiVersion);
+                    reply.writeInt(record.allowed ? 1 : 0);
+                }
+            }
+            return true;
+        }
+        if (code == ServerConstants.BINDER_TRANSACTION_getFlagsForUids) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            int mask = data.readInt();
+            int count = data.readInt();
+            int[] flagsOut = null;
+            if (isManagerAppId(Binder.getCallingUid()) && count >= 0 && count <= data.dataAvail() / 4) {
+                int[] uids = new int[count];
+                data.readIntArray(uids);
+                flagsOut = new int[count];
+                for (int i = 0; i < count; i++) {
+                    flagsOut[i] = getFlagsForUidInternal(uids[i], mask, true);
+                }
+            }
+            reply.writeNoException();
+            reply.writeIntArray(flagsOut != null ? flagsOut : new int[0]);
+            return true;
+        }
         return super.onTransact(code, data, reply, flags);
     }
 
@@ -904,9 +970,35 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             }
 
             LOGGER.i("sending binders");
-            candidates.parallelStream()
-                .filter(pi -> isAppRunning(pi.packageName, userId))
-                .forEach(pi -> sendBinderToUserApp(binder, pi.packageName, userId));
+            if (candidates.size() <= 2) {
+                for (int i = 0, size = candidates.size(); i < size; i++) {
+                    String pkg = candidates.get(i).packageName;
+                    if (isAppRunning(pkg, userId)) {
+                        sendBinderToUserApp(binder, pkg, userId);
+                    }
+                }
+            } else {
+                ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, candidates.size()));
+                try {
+                    List<Future<?>> futures = new ArrayList<>(candidates.size());
+                    for (int i = 0, size = candidates.size(); i < size; i++) {
+                        final String pkg = candidates.get(i).packageName;
+                        futures.add(pool.submit(() -> {
+                            if (isAppRunning(pkg, userId)) {
+                                sendBinderToUserApp(binder, pkg, userId);
+                            }
+                        }));
+                    }
+                    for (int i = 0, size = futures.size(); i < size; i++) {
+                        try {
+                            futures.get(i).get();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } finally {
+                    pool.shutdownNow();
+                }
+            }
             LOGGER.i("sent binders");
         } catch (Throwable tr) {
             LOGGER.e("exception when call getInstalledPackages", tr);
@@ -959,9 +1051,6 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     static void sendBinderToManager(Binder binder, int userId) {
         ServerLog.mark("handing the binder to " + MANAGER_APPLICATION_ID + " in user " + userId);
         boolean success = sendBinderToUserApp(binder, MANAGER_APPLICATION_ID, userId);
-        ServerLog.mark(success
-                ? "the manager took the binder"
-                : "the manager did not take the binder: retrying, which force stops it first");
         if (!success) {
             // Nothing to retry in a user the manager is not installed in, and the retry force
             // stops it: on a device with a work profile that is a force stop, on every start,
@@ -980,8 +1069,19 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 return;
             }
 
-            // For unknown reason, sometimes this could happens
-            // Kill Shizuku app and try again could work
+            // Brief non-destructive retry before force-stopping in case the manager is mid-init.
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            success = sendBinderToUserApp(binder, MANAGER_APPLICATION_ID, userId);
+            if (success) {
+                ServerLog.mark("the manager took the binder on quick retry");
+                return;
+            }
+
+            ServerLog.mark("the manager did not take the binder: retrying, which force stops it first");
             try {
                 LOGGER.e("kill %s in user %d and try again", MANAGER_APPLICATION_ID, userId);
                 ActivityManagerApis.forceStopPackageNoThrow(MANAGER_APPLICATION_ID, userId);
@@ -999,6 +1099,8 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             } catch (Throwable tr) {
                 LOGGER.e(tr, "retry failed");
             }
+        } else {
+            ServerLog.mark("the manager took the binder");
         }
     }
 

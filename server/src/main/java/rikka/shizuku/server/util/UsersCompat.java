@@ -55,6 +55,10 @@ public final class UsersCompat {
     private static volatile Method sIsUserUnlockedMethod;
     private static volatile boolean sIsUserUnlockedResolved;
     private static volatile boolean sGetUserInfoFallback;
+    private static volatile CachedMethod sResolvedGetUsersMethod;
+    private static volatile Object[] sResolvedGetUsersArgs;
+    private static volatile String sLastLoggedUserIds;
+    private static volatile BinderCompat.ResolvedMethod sGetUserInfoMethod;
     private static final ConcurrentHashMap<Class<?>, ConcurrentHashMap<String, List<CachedMethod>>> OVERLOAD_CACHE =
             new ConcurrentHashMap<>();
 
@@ -103,25 +107,39 @@ public final class UsersCompat {
             return Collections.singletonList(0);
         }
 
+        CachedMethod cachedMethod = sResolvedGetUsersMethod;
+        Object[] cachedArgs = sResolvedGetUsersArgs;
+        if (cachedMethod != null && cachedArgs != null) {
+            try {
+                Object res = cachedMethod.method.invoke(um, cachedArgs);
+                Set<Integer> ids = extractUserIds(res);
+                if (!ids.isEmpty()) {
+                    return ids;
+                }
+            } catch (IllegalArgumentException ignored) {
+                sResolvedGetUsersMethod = null;
+                sResolvedGetUsersArgs = null;
+            } catch (Throwable tr) {
+                Log.w(TAG, "getUsers failed", tr);
+                return Collections.singletonList(0);
+            }
+        }
+
         for (CachedMethod method : overloads(um, "getUsers")) {
             Invocation outcome = invokeFirst(method, um, THREE_BOOLEANS, ONE_BOOLEAN);
             if (!outcome.ran) {
                 continue;
             }
 
-            List<?> users = outcome.result instanceof List
-                    ? (List<?>) outcome.result
-                    : Collections.emptyList();
-
-            Set<Integer> ids = new LinkedHashSet<>();
-            for (Object user : users) {
-                if (user instanceof UserInfo) {
-                    ids.add(((UserInfo) user).id);
-                }
-            }
-
+            Set<Integer> ids = extractUserIds(outcome.result);
             if (!ids.isEmpty()) {
-                Log.i(TAG, "users on this device: " + ids);
+                sResolvedGetUsersMethod = method;
+                sResolvedGetUsersArgs = method.paramCount == 3 ? THREE_BOOLEANS : ONE_BOOLEAN;
+                String summary = ids.toString();
+                if (!summary.equals(sLastLoggedUserIds)) {
+                    sLastLoggedUserIds = summary;
+                    Log.i(TAG, "users on this device: " + summary);
+                }
                 return ids;
             }
         }
@@ -129,6 +147,21 @@ public final class UsersCompat {
         ServerLog.mark("could not read the users of this device: no getUsers signature accepted "
                 + "the call, so apps belonging to any user other than the primary are not listed");
         return Collections.singletonList(0);
+    }
+
+    private static Set<Integer> extractUserIds(Object raw) {
+        if (!(raw instanceof List)) {
+            return Collections.emptySet();
+        }
+        List<?> users = (List<?>) raw;
+        Set<Integer> ids = new LinkedHashSet<>(users.size());
+        for (int i = 0, size = users.size(); i < size; i++) {
+            Object user = users.get(i);
+            if (user instanceof UserInfo) {
+                ids.add(((UserInfo) user).id);
+            }
+        }
+        return ids;
     }
 
     /**
@@ -151,13 +184,19 @@ public final class UsersCompat {
         try {
             Object um = userManager();
             if (um != null) {
-                BinderCompat.Invocation outcome = BinderCompat.invokeFirst(
-                        um,
-                        "getUserInfo",
-                        new Object[]{userId}
-                );
-                if (outcome.ran) {
-                    return outcome.result instanceof UserInfo ? (UserInfo) outcome.result : null;
+                BinderCompat.ResolvedMethod resolved = sGetUserInfoMethod;
+                if (resolved == null || resolved.ownerClass != um.getClass()) {
+                    resolved = BinderCompat.resolveFirst(um, "getUserInfo", new Class<?>[]{int.class});
+                    sGetUserInfoMethod = resolved;
+                }
+                if (resolved != null) {
+                    BinderCompat.Invocation outcome = BinderCompat.invokeResolved(resolved.method, um, userId);
+                    if (outcome.ran) {
+                        return outcome.result instanceof UserInfo ? (UserInfo) outcome.result : null;
+                    }
+                    if (outcome.thrown instanceof android.os.DeadObjectException) {
+                        sUserManager = null;
+                    }
                 }
             }
             return null;

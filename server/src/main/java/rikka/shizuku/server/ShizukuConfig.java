@@ -2,8 +2,6 @@ package rikka.shizuku.server;
 
 import androidx.annotation.NonNull;
 
-import com.google.gson.annotations.SerializedName;
-
 import java.util.ArrayList;
 import java.util.List;
 
@@ -11,21 +9,16 @@ public class ShizukuConfig {
 
     public static final int LATEST_VERSION = 2;
 
-    @SerializedName("version")
     public int version = LATEST_VERSION;
 
-    @SerializedName("packages")
     public List<PackageEntry> packages = new ArrayList<>();
 
     public static class PackageEntry extends ConfigPackageEntry {
 
-        @SerializedName("uid")
         public final int uid;
 
-        @SerializedName("flags")
         public int flags;
 
-        @SerializedName("packages")
         public List<String> packages;
 
         public PackageEntry(int uid, int flags) {

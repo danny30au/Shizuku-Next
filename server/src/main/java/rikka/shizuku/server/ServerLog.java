@@ -6,9 +6,8 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.text.FieldPosition;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
@@ -50,8 +49,13 @@ public class ServerLog {
     private static final Object WRITE_LOCK = new Object();
     private static final SimpleDateFormat TIMESTAMP_FORMAT =
             new SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US);
+    private static final Date REUSABLE_DATE = new Date();
+    private static final StringBuffer FORMAT_BUFFER = new StringBuffer(128);
+    private static final FieldPosition ZERO_POS = new FieldPosition(0);
+    private static final String PID_PREFIX = " server(" + Process.myPid() + "): ";
 
     private static File file;
+    private static long currentLogSize = -1L;
 
     /** Whether the last attempt to write the file failed, so that a failure is said once and not at every line. */
     private static boolean writeFailed;
@@ -89,14 +93,27 @@ public class ServerLog {
                     return;
                 }
 
-                boolean append = target.length() <= MAX_LOG_SIZE;
-                try (Writer writer = new OutputStreamWriter(
-                        new FileOutputStream(target, append), StandardCharsets.UTF_8)) {
-                    writer.write(TIMESTAMP_FORMAT.format(new Date())
-                            + " server(" + Process.myPid() + "): " + message + "\n");
+                if (currentLogSize < 0) {
+                    currentLogSize = target.length();
                 }
+                boolean append = currentLogSize <= MAX_LOG_SIZE;
+                if (!append) {
+                    currentLogSize = 0L;
+                }
+
+                FORMAT_BUFFER.setLength(0);
+                REUSABLE_DATE.setTime(System.currentTimeMillis());
+                TIMESTAMP_FORMAT.format(REUSABLE_DATE, FORMAT_BUFFER, ZERO_POS);
+                FORMAT_BUFFER.append(PID_PREFIX).append(message).append('\n');
+                byte[] bytes = FORMAT_BUFFER.toString().getBytes(StandardCharsets.UTF_8);
+
+                try (FileOutputStream fos = new FileOutputStream(target, append)) {
+                    fos.write(bytes);
+                }
+                currentLogSize += bytes.length;
                 writeFailed = false;
             } catch (Throwable tr) {
+                currentLogSize = -1L;
                 if (!writeFailed) {
                     writeFailed = true;
                     Log.w(TAG, "Couldn't append to the manager's log; will try again", tr);

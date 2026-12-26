@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import com.topjohnwu.superuser.Shell
+import moe.shizuku.manager.files.PrivilegedFiles
 import moe.shizuku.manager.ktx.logd
 import moe.shizuku.manager.ktx.isUserUnlockedCompat
 import moe.shizuku.manager.manage.Activities
@@ -242,6 +243,9 @@ class ShizukuApplication : Application() {
         NetworkModeTileIcon.clearCache()
         Logcat.clearIdleBuffer()
         SharedHttpClient.evictIdleConnections()
+        if (PrivilegedFiles.isBound()) {
+            thread(name = "privileged-files-close") { PrivilegedFiles.closeIfIdle() }
+        }
     }
 
 }

@@ -72,6 +72,9 @@ fun ModuleActionScreen(module: AdbModule, onBack: () -> Unit) {
             pendingCommand = null
             approval?.complete(false)
             approval = null
+            if (running) {
+                AdbModuleManager.stopAction(module)
+            }
         }
     }
 

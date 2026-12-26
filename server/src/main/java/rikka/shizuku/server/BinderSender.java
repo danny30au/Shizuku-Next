@@ -14,9 +14,12 @@ import android.text.TextUtils;
 
 import androidx.annotation.RequiresApi;
 
+import java.io.File;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import kotlin.collections.ArraysKt;
 import rikka.hidden.compat.ActivityManagerApis;
@@ -32,18 +35,40 @@ public class BinderSender {
     private static final String PERMISSION_MANAGER = "moe.shizuku.manager.permission.MANAGER";
     private static final String PERMISSION = "moe.shizuku.manager.permission.API_V23";
 
+    private static final AtomicBoolean REGISTERED = new AtomicBoolean(false);
+
     private static volatile ShizukuService sShizukuService;
 
     private static class ProcessObserver extends ProcessObserverAdapter {
 
+        private static final int MAX_TRACKED_PIDS = 1024;
         private static final Set<Integer> PID_LIST = new HashSet<>();
+
+        private static void pruneDeadPidsLocked() {
+            if (PID_LIST.size() < MAX_TRACKED_PIDS) {
+                return;
+            }
+            Iterator<Integer> it = PID_LIST.iterator();
+            while (it.hasNext()) {
+                if (!new File("/proc/" + it.next()).exists()) {
+                    it.remove();
+                }
+            }
+            if (PID_LIST.size() >= MAX_TRACKED_PIDS) {
+                PID_LIST.clear();
+            }
+        }
 
         @Override
         public void onForegroundActivitiesChanged(int pid, int uid, boolean foregroundActivities) throws RemoteException {
             LOGGER.d("onForegroundActivitiesChanged: pid=%d, uid=%d, foregroundActivities=%s", pid, uid, foregroundActivities ? "true" : "false");
 
             synchronized (PID_LIST) {
-                if (!foregroundActivities || !PID_LIST.add(pid)) {
+                if (!foregroundActivities) {
+                    return;
+                }
+                pruneDeadPidsLocked();
+                if (!PID_LIST.add(pid)) {
                     return;
                 }
             }
@@ -65,6 +90,7 @@ public class BinderSender {
             LOGGER.d("onProcessStateChanged: pid=%d, uid=%d, procState=%d", pid, uid, procState);
 
             synchronized (PID_LIST) {
+                pruneDeadPidsLocked();
                 if (!PID_LIST.add(pid)) {
                     return;
                 }
@@ -167,6 +193,9 @@ public class BinderSender {
 
     public static void register(ShizukuService shizukuService) {
         sShizukuService = shizukuService;
+        if (!REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
 
         try {
             ActivityManagerApis.registerProcessObserver(new ProcessObserver());

@@ -120,9 +120,10 @@ public class ShizukuConfigManager extends ConfigManager {
 
     private final ShizukuConfig config;
     private final Map<Integer, ShizukuConfig.PackageEntry> packageIndex = new HashMap<>();
-    /** UIDs updated or removed after construction, so deferred startup reconciliation does not overwrite them. */
+    /** UIDs updated or removed before startup reconciliation completes, so reconciliation does not overwrite them. */
     private final Set<Integer> mutatedUids = new HashSet<>();
     private final AtomicBoolean reconciled = new AtomicBoolean(false);
+    private boolean reconciliationFinished = false;
 
     /**
      * What this device had installed when the config was read, handed on once to whoever lists the
@@ -166,6 +167,17 @@ public class ShizukuConfigManager extends ConfigManager {
         if (!reconciled.compareAndSet(false, true)) {
             return;
         }
+        try {
+            reconcileInstalledPackagesInternal();
+        } finally {
+            synchronized (this) {
+                reconciliationFinished = true;
+                mutatedUids.clear();
+            }
+        }
+    }
+
+    private void reconcileInstalledPackagesInternal() {
         ServerLog.phase("ShizukuConfigManager: reconcile start");
 
         // What this device has installed, read once, before a single record is removed: the loop
@@ -386,6 +398,11 @@ public class ShizukuConfigManager extends ConfigManager {
         return snapshot;
     }
 
+    /** Drops any unconsumed startup package snapshot so the PackageInfo lists can be reclaimed. */
+    public synchronized void clearInstalledSnapshot() {
+        installedSnapshot = null;
+    }
+
     /**
      * The packages a UID still has, or null when nothing could be read about it.
      *
@@ -481,7 +498,9 @@ public class ShizukuConfigManager extends ConfigManager {
 
     public void update(int uid, List<String> packages, int mask, int values) {
         synchronized (this) {
-            mutatedUids.add(uid);
+            if (!reconciliationFinished) {
+                mutatedUids.add(uid);
+            }
             updateLocked(uid, packages, mask, values);
         }
     }
@@ -498,7 +517,9 @@ public class ShizukuConfigManager extends ConfigManager {
 
     public void remove(int uid) {
         synchronized (this) {
-            mutatedUids.add(uid);
+            if (!reconciliationFinished) {
+                mutatedUids.add(uid);
+            }
             removeLocked(uid);
         }
     }

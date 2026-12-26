@@ -87,6 +87,8 @@ import moe.shizuku.manager.utils.ApkUtils.requestPackageUninstall
 import moe.shizuku.manager.utils.ApkUtils.wakeStub
 import rikka.core.util.ClipboardUtils
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 
 private const val codeSnippet = """
 import android.content.Context
@@ -117,6 +119,14 @@ fun StealthScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var pendingUninstall by remember { mutableStateOf(false) }
 
+    val appContext = remember(context) { context.applicationContext }
+    val vmRef = remember(vm) { WeakReference(vm) }
+    val errorCallbackRef = remember { AtomicReference<((String) -> Unit)?>(null) }
+    errorCallbackRef.set { message -> error = message }
+    DisposableEffect(Unit) {
+        onDispose { errorCallbackRef.set(null) }
+    }
+
     fun refreshIfIdle() {
         if (vm.uiState.value is UiState.Idle) vm.refresh()
     }
@@ -141,7 +151,11 @@ fun StealthScreen(onBack: () -> Unit) {
 
     fun uninstallOriginalPackage() {
         try {
-            context.requestPackageUninstall(ORIGINAL_PACKAGE_NAME, ::refreshIfIdle)
+            val weakVm = vmRef
+            context.requestPackageUninstall(ORIGINAL_PACKAGE_NAME) {
+                val currentVm = weakVm.get() ?: return@requestPackageUninstall
+                if (currentVm.uiState.value is UiState.Idle) currentVm.refresh()
+            }
         } catch (e: Exception) {
             Diag.error("Stealth", "Could not start package uninstall", e)
             error = e.message ?: e.javaClass.simpleName
@@ -177,16 +191,18 @@ fun StealthScreen(onBack: () -> Unit) {
                 }
 
                 ApkType.STUB -> {
+                    val weakVm = vmRef
+                    val errorRef = errorCallbackRef
                     context.installPackage(s.apk) { ok, msg ->
-                        vm.refresh()
+                        weakVm.get()?.refresh()
                         if (ok) {
                             // Straight after the install, and not on first use: a stub that has
                             // never been started is stopped as far as the platform is concerned,
                             // and stops taking broadcasts - which for an automation app means
                             // silently doing nothing. See wakeStub.
-                            wakeStub(context, ORIGINAL_PACKAGE_NAME)
+                            wakeStub(appContext, ORIGINAL_PACKAGE_NAME)
                         } else {
-                            error = msg ?: "Install failed"
+                            errorRef.get()?.invoke(msg ?: "Install failed")
                         }
                     }
                 }

@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.newShellProcess
 
@@ -40,6 +41,9 @@ object AdbModuleManager {
 
     /** How much of a script's stream is read at a time, in bytes. */
     private const val READ_BUFFER_BYTES = 8 * 1024
+
+    /** How long stream readers get to drain after a process exits or is killed. */
+    private const val READER_DRAIN_TIMEOUT_MS = 1_000L
 
     /** The services started and not yet stopped, so a user cannot start the same one twice. */
     private val services = ConcurrentHashMap<String, Process>()
@@ -207,7 +211,7 @@ object AdbModuleManager {
             val existing = services.putIfAbsent(module.id, process) ?: break
             val existingAlive = runCatching { existing.exitValue() }.isFailure
             if (existingAlive) {
-                runCatching { process.destroy() }
+                closeProcess(process)
                 return ModuleActionResult(0, "Already running.", "")
             }
             if (services.replace(module.id, existing, process)) break
@@ -237,7 +241,7 @@ object AdbModuleManager {
                     module.lastServiceLog.writeText(combined)
                 }
             } finally {
-                runCatching { process.destroy() }
+                closeProcess(process)
                 services.remove(module.id, process)
                 Diag.info(TAG, "service for ${module.id} exited")
             }
@@ -249,10 +253,12 @@ object AdbModuleManager {
     fun stopService(module: AdbModule): Boolean {
         val process = services.remove(module.id) ?: return false
 
-        return runCatching {
+        val destroyed = runCatching {
             process.destroy()
             true
         }.getOrDefault(false)
+        closeProcessStreams(process)
+        return destroyed
     }
 
     /**
@@ -268,10 +274,12 @@ object AdbModuleManager {
     fun stopAction(module: AdbModule): Boolean {
         val process = actions.remove(module.id) ?: return false
 
-        return runCatching {
+        val destroyed = runCatching {
             process.destroy()
             true
         }.getOrDefault(false)
+        closeProcessStreams(process)
+        return destroyed
     }
 
     /**
@@ -367,7 +375,7 @@ object AdbModuleManager {
 
         if (moduleId != null) {
             actions.put(moduleId, process)?.let { previous ->
-                runCatching { previous.destroy() }
+                closeProcess(previous)
             }
         }
 
@@ -386,28 +394,46 @@ object AdbModuleManager {
                     launch { readCapped(process.errorStream, stderr, report) }
                 )
 
-                val exitCode = awaitExit(process, safeTimeoutSeconds * 1000L)
-                if (exitCode == null) {
-                    // Out of time: the process is killed and the reader coroutines end with their
-                    // streams. The exit code is the one the format uses for this, so a module can
-                    // tell the difference between a failure and running too long.
-                    runCatching { process.destroy() }
-                    readers.joinAll()
-                    ModuleActionResult(ModuleRunLimits.TIMEOUT_EXIT_CODE, stdout.toString(), stderr.toString())
-                } else {
-                    readers.joinAll()
-                    ModuleActionResult(exitCode, stdout.toString(), stderr.toString())
+                try {
+                    val exitCode = awaitExit(process, safeTimeoutSeconds * 1000L)
+                    if (exitCode == null) {
+                        // Out of time: kill the process and close its streams immediately so
+                        // reader coroutines unblock even if a background grandchild inherited FDs.
+                        closeProcess(process)
+                        if (withTimeoutOrNull(READER_DRAIN_TIMEOUT_MS) { readers.joinAll() } == null) {
+                            readers.forEach { it.cancel() }
+                        }
+                        ModuleActionResult(ModuleRunLimits.TIMEOUT_EXIT_CODE, stdout.toString(), stderr.toString())
+                    } else {
+                        if (withTimeoutOrNull(READER_DRAIN_TIMEOUT_MS) { readers.joinAll() } == null) {
+                            closeProcess(process)
+                            readers.forEach { it.cancel() }
+                        }
+                        ModuleActionResult(exitCode, stdout.toString(), stderr.toString())
+                    }
+                } catch (t: Throwable) {
+                    closeProcess(process)
+                    readers.forEach { it.cancel() }
+                    throw t
                 }
             }
         } finally {
-            runCatching { process.destroy() }
-            runCatching { process.outputStream.close() }
-            runCatching { process.inputStream.close() }
-            runCatching { process.errorStream.close() }
+            closeProcess(process)
             // A run that has ended is not something to stop, so the entry goes as soon as it does -
             // whether it ended on its own, on the clock, or on the stop button.
             if (moduleId != null) actions.remove(moduleId, process)
         }
+    }
+
+    private fun closeProcess(process: Process) {
+        runCatching { process.destroy() }
+        closeProcessStreams(process)
+    }
+
+    private fun closeProcessStreams(process: Process) {
+        runCatching { process.outputStream.close() }
+        runCatching { process.inputStream.close() }
+        runCatching { process.errorStream.close() }
     }
 
     /** The process's exit code, or null when it is still running when the time is up. */

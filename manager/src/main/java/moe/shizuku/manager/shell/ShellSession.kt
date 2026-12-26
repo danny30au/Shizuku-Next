@@ -4,6 +4,7 @@ import android.util.Log
 import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import java.io.BufferedReader
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import moe.shizuku.manager.AppConstants
 import moe.shizuku.manager.utils.ShizukuStateMachine
@@ -61,6 +62,8 @@ class ShellSession {
      * command runs inside a `su` job, which offers no handle on it the screen says so
      * rather than pretending the button works.
      */
+    private val shizukuBusy = AtomicBoolean(false)
+
     @Volatile
     private var running: Process? = null
 
@@ -69,7 +72,11 @@ class ShellSession {
 
     fun stop() {
         stoppedByUser = true
-        runCatching { running?.destroy() }
+        val process = running
+        runCatching { process?.destroy() }
+        runCatching { process?.outputStream?.close() }
+        runCatching { process?.inputStream?.close() }
+        runCatching { process?.errorStream?.close() }
     }
 
     fun exported(): Map<String, String> = synchronized(exportsLock) { LinkedHashMap(exports) }
@@ -177,6 +184,10 @@ class ShellSession {
             sink(ShellLine("Shizuku is not running.", ShellLine.Kind.ERROR))
             return -1
         }
+        if (!shizukuBusy.compareAndSet(false, true)) {
+            sink(ShellLine("Another command is already running.", ShellLine.Kind.ERROR))
+            return -1
+        }
         var process: Process? = null
         var out: Thread? = null
         var err: Thread? = null
@@ -193,8 +204,14 @@ class ShellSession {
             err = pump(process.errorStream.bufferedReader(), ShellLine.Kind.ERROR, safeSink)
 
             val code = process.waitFor()
-            out.join()
-            err.join()
+            out.join(STREAM_DRAIN_TIMEOUT_MS)
+            err.join(STREAM_DRAIN_TIMEOUT_MS)
+            if (out.isAlive || err.isAlive) {
+                runCatching { process.inputStream.close() }
+                runCatching { process.errorStream.close() }
+                out.join(STREAM_DRAIN_TIMEOUT_MS)
+                err.join(STREAM_DRAIN_TIMEOUT_MS)
+            }
             if (stoppedByUser) -1 else code
         } catch (e: Throwable) {
             if (e is InterruptedException) {
@@ -205,11 +222,13 @@ class ShellSession {
             -1
         } finally {
             runCatching { process?.destroy() }
+            runCatching { process?.outputStream?.close() }
             runCatching { process?.inputStream?.close() }
             runCatching { process?.errorStream?.close() }
-            runCatching { out?.join(1_000) }
-            runCatching { err?.join(1_000) }
+            runCatching { out?.join(STREAM_DRAIN_TIMEOUT_MS) }
+            runCatching { err?.join(STREAM_DRAIN_TIMEOUT_MS) }
             if (running === process) running = null
+            shizukuBusy.set(false)
         }
     }
 
@@ -252,6 +271,9 @@ class ShellSession {
     companion object {
         /** A directory that exists on every device and needs no permission to enter. */
         private const val DEFAULT_CWD = "/data/local/tmp"
+
+        /** How long stdout/stderr pump threads get to drain after the shell exits. */
+        private const val STREAM_DRAIN_TIMEOUT_MS = 1_000L
 
         private val EXPORT = Regex("""^\s*export\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$""")
 

@@ -11,6 +11,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.ShizukuStateMachine
@@ -89,6 +90,9 @@ object PrivilegedFiles {
     /** Set while a bind is in flight, so callers racing each other wait on the same one. */
     private var binding: CountDownLatch? = null
 
+    /** Number of binder calls currently executing or awaiting a bind. */
+    private val activeCalls = AtomicInteger(0)
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, newBinder: IBinder) {
             val connected = IPrivilegedFiles.Stub.asInterface(newBinder)
@@ -166,6 +170,17 @@ object PrivilegedFiles {
         if (!call { it.delete(path, recursive) }) throw IOException("cannot remove $path")
     }
 
+    /**
+     * Removes [path] if it exists. Succeeds when [path] is already absent; throws if the service is
+     * unavailable or the path still exists after the delete attempt.
+     */
+    @Throws(IOException::class)
+    internal fun deleteIfExists(path: String, recursive: Boolean = false) {
+        if (!call { !it.exists(path) || it.delete(path, recursive) }) {
+            throw IOException("cannot remove $path")
+        }
+    }
+
     /** Writes a file, making its parent directory if that is what is missing. */
     @Throws(IOException::class)
     fun openWrite(path: String): ParcelFileDescriptor {
@@ -192,18 +207,33 @@ object PrivilegedFiles {
     fun openRead(path: String): ParcelFileDescriptor =
         open(path, ParcelFileDescriptor.MODE_READ_ONLY)
 
+    fun isBound(): Boolean = synchronized(lock) { service != null || binding != null }
+
     /**
      * Unbinds the service and tells it to stop.
      *
      * Called when the app is done with it - the service is not a daemon, so leaving it behind
      * would leave a process running that nothing is going to use.
      */
-    fun close() {
+    fun close() = closeInternal(onlyIfIdle = false)
+
+    /**
+     * Unbinds the service when no caller is currently using it.
+     *
+     * Intended for background/memory-trim callbacks so an idle UserService process is not kept
+     * alive indefinitely without disrupting an in-flight file operation.
+     */
+    fun closeIfIdle() = closeInternal(onlyIfIdle = true)
+
+    private fun closeInternal(onlyIfIdle: Boolean) {
         val current: IPrivilegedFiles?
         val heldBinder: IBinder?
         val heldRecipient: IBinder.DeathRecipient?
         val pendingLatch: CountDownLatch?
         synchronized(lock) {
+            if (onlyIfIdle && (activeCalls.get() > 0 || (service == null && binding == null))) {
+                return
+            }
             current = service
             heldBinder = binder
             heldRecipient = deathRecipient
@@ -224,17 +254,22 @@ object PrivilegedFiles {
 
     /** Runs [call] against the service, binding first if there is nothing to run it against. */
     private fun <T> call(call: (IPrivilegedFiles) -> T): T {
-        val connected = connect() ?: throw IOException("the privileged file service is not running")
+        activeCalls.incrementAndGet()
         return try {
-            call(connected)
-        } catch (e: RemoteException) {
-            // The binder died mid-call. Forgotten so the next call binds a new one rather than
-            // replaying against a corpse; the call itself is not retried, because a retry of a
-            // command that already ran is how a write happens twice.
-            drop(connected.asBinder())
-            throw IOException("the privileged file service disconnected", e)
-        } catch (e: IllegalStateException) {
-            throw IOException(e.message ?: "the privileged file service refused", e)
+            val connected = connect() ?: throw IOException("the privileged file service is not running")
+            try {
+                call(connected)
+            } catch (e: RemoteException) {
+                // The binder died mid-call. Forgotten so the next call binds a new one rather than
+                // replaying against a corpse; the call itself is not retried, because a retry of a
+                // command that already ran is how a write happens twice.
+                drop(connected.asBinder())
+                throw IOException("the privileged file service disconnected", e)
+            } catch (e: IllegalStateException) {
+                throw IOException(e.message ?: "the privileged file service refused", e)
+            }
+        } finally {
+            activeCalls.decrementAndGet()
         }
     }
 

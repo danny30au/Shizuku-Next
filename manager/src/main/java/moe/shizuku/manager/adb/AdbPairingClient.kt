@@ -202,6 +202,7 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     private var state: State = State.Ready
 
     fun start(): Boolean {
+        check(state == State.Ready) { "AdbPairingClient cannot be started more than once" }
         setupTlsConnection()
 
         state = State.ExchangingMsgs
@@ -223,36 +224,41 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     }
 
     private fun setupTlsConnection() {
-        val (rawSocket, connectedHost) = connectRawSocket(pairingCandidateHosts(host), port)
-        socket = rawSocket
-        rawSocket.soTimeout = kSocketTimeoutMs
-        rawSocket.tcpNoDelay = true
+        try {
+            val (rawSocket, connectedHost) = connectRawSocket(pairingCandidateHosts(host), port)
+            socket = rawSocket
+            rawSocket.soTimeout = kSocketTimeoutMs
+            rawSocket.tcpNoDelay = true
 
-        val sslContext = key.sslContext
-        val tlsSocket = sslContext.socketFactory.createSocket(rawSocket, connectedHost, port, true) as SSLSocket
-        sslSocket = tlsSocket
-        tlsSocket.soTimeout = kSocketTimeoutMs
-        tlsSocket.startHandshake()
-        Log.d(TAG, "Handshake succeeded.")
+            val sslContext = key.sslContext
+            val tlsSocket = sslContext.socketFactory.createSocket(rawSocket, connectedHost, port, true) as SSLSocket
+            sslSocket = tlsSocket
+            tlsSocket.soTimeout = kSocketTimeoutMs
+            tlsSocket.startHandshake()
+            Log.d(TAG, "Handshake succeeded.")
 
-        inputStream = DataInputStream(tlsSocket.inputStream)
-        outputStream = DataOutputStream(tlsSocket.outputStream)
+            inputStream = DataInputStream(tlsSocket.inputStream)
+            outputStream = DataOutputStream(tlsSocket.outputStream)
 
-        // The bytes, not the character count: a non-ASCII code made the array too small.
-        val pairCodeBytes = pairCode.toByteArray(Charsets.UTF_8)
-        val keyMaterial = Conscrypt.exportKeyingMaterial(tlsSocket, kExportedKeyLabel, null, kExportedKeySize)
-        val passwordBytes = ByteArray(pairCodeBytes.size + keyMaterial.size)
-        val pairingContext = try {
-            pairCodeBytes.copyInto(passwordBytes)
-            keyMaterial.copyInto(passwordBytes, pairCodeBytes.size)
-            PairingContext.create(passwordBytes)
-        } finally {
-            pairCodeBytes.fill(0)
-            keyMaterial.fill(0)
-            passwordBytes.fill(0)
+            // The bytes, not the character count: a non-ASCII code made the array too small.
+            val pairCodeBytes = pairCode.toByteArray(Charsets.UTF_8)
+            val keyMaterial = Conscrypt.exportKeyingMaterial(tlsSocket, kExportedKeyLabel, null, kExportedKeySize)
+            val passwordBytes = ByteArray(pairCodeBytes.size + keyMaterial.size)
+            val pairingContext = try {
+                pairCodeBytes.copyInto(passwordBytes)
+                keyMaterial.copyInto(passwordBytes, pairCodeBytes.size)
+                PairingContext.create(passwordBytes)
+            } finally {
+                pairCodeBytes.fill(0)
+                keyMaterial.fill(0)
+                passwordBytes.fill(0)
+            }
+            checkNotNull(pairingContext) { "Unable to create PairingContext." }
+            this.pairingContext = pairingContext
+        } catch (t: Throwable) {
+            close()
+            throw t
         }
-        checkNotNull(pairingContext) { "Unable to create PairingContext." }
-        this.pairingContext = pairingContext
     }
 
     /**
@@ -346,6 +352,7 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
     }
 
     override fun close() {
+        state = State.Stopped
         if (::inputStream.isInitialized) {
             runCatching { inputStream.close() }
         }
@@ -353,7 +360,9 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
             runCatching { outputStream.close() }
         }
         runCatching { sslSocket?.close() }
+        sslSocket = null
         runCatching { socket?.close() }
+        socket = null
 
         if (::pairingContext.isInitialized) {
             runCatching { pairingContext.destroy() }

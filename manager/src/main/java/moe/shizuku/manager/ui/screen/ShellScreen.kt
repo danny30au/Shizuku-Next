@@ -217,8 +217,8 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         mutableStateOf(TextFieldValue(""))
     }
     var backend by rememberSaveable { mutableStateOf(ShellBackend.SHIZUKU) }
-    var running by remember { mutableStateOf(false) }
-    var cwd by remember { mutableStateOf(session.cwd) }
+    val running = ShellContinuity.running
+    val cwd = ShellContinuity.cwd
     // A chip that fills the input leaves the cursor in it, so the command can be finished
     // without reaching for the field again.
     val focus = remember { FocusRequester() }
@@ -325,13 +325,16 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         uid = withContext(Dispatchers.IO) {
             runCatching { if (Shizuku.pingBinder()) Shizuku.getUid() else -1 }.getOrDefault(-1)
         }
-        feed(ShellLine(context.getString(R.string.shell_intro), ShellLine.Kind.INFO))
-        // Where it opens is the shell's call: shared storage if the device has it, the tmp
-        // directory otherwise. Either way it is only a starting point.
-        val opened = withContext(Dispatchers.IO) {
-            runCatching { session.openInPreferredDirectory(::feed) }.getOrDefault(session.cwd)
+        if (!ShellContinuity.initialized && !ShellContinuity.running) {
+            ShellContinuity.initialized = true
+            feed(ShellLine(context.getString(R.string.shell_intro), ShellLine.Kind.INFO))
+            // Where it opens is the shell's call: shared storage if the device has it, the tmp
+            // directory otherwise. Either way it is only a starting point.
+            val opened = withContext(Dispatchers.IO) {
+                runCatching { session.openInPreferredDirectory { incoming.trySend(it) } }.getOrDefault(session.cwd)
+            }
+            ShellContinuity.cwd = opened
         }
-        cwd = opened
     }
 
     // A search that counted the matches without going to them would be a riddle, so each step
@@ -396,14 +399,18 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
 
         if (session.isPlainCd(command)) {
             val target = session.cdTarget(command)
-            running = true
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching { session.cd(target, ::feed) }.getOrDefault(false)
+            ShellContinuity.running = true
+            ShellContinuity.runningBackend = ShellBackend.SHIZUKU
+            ShellContinuity.scope.launch {
+                try {
+                    val ok = withContext(Dispatchers.IO) {
+                        runCatching { session.cd(target) { incoming.trySend(it) } }.getOrDefault(false)
+                    }
+                    if (!ok) incoming.trySend(ShellLine("cd: no such directory: $target", ShellLine.Kind.ERROR))
+                } finally {
+                    ShellContinuity.cwd = session.cwd
+                    ShellContinuity.running = false
                 }
-                if (!ok) feed(ShellLine("cd: no such directory: $target", ShellLine.Kind.ERROR))
-                cwd = session.cwd
-                running = false
             }
             return
         }
@@ -441,15 +448,19 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         }
         val targetBackend = backend
 
-        running = true
-        scope.launch {
-            val code = withContext(Dispatchers.IO) {
-                runCatching { session.run(targetBackend, command, ::feed) }.getOrDefault(-1)
+        ShellContinuity.running = true
+        ShellContinuity.runningBackend = targetBackend
+        ShellContinuity.scope.launch {
+            try {
+                val code = withContext(Dispatchers.IO) {
+                    runCatching { session.run(targetBackend, command) { incoming.trySend(it) } }.getOrDefault(-1)
+                }
+                if (code != 0) {
+                    incoming.trySend(ShellLine("exit $code", ShellLine.Kind.EXIT))
+                }
+            } finally {
+                ShellContinuity.running = false
             }
-            if (code != 0) {
-                feed(ShellLine("exit $code", ShellLine.Kind.EXIT))
-            }
-            running = false
         }
     }
 
@@ -1014,7 +1025,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                     // root shell's job and there is no handle on the process it ends up in.
                     IconButton(
                         onClick = { session.stop() },
-                        enabled = backend == ShellBackend.SHIZUKU
+                        enabled = ShellContinuity.runningBackend == ShellBackend.SHIZUKU
                     ) {
                         Icon(
                             Icons.Filled.Stop,

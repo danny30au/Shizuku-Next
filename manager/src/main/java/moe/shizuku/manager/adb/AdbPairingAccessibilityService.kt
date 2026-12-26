@@ -218,37 +218,49 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
             val root = settingsRoot()
             if (root != null) {
-                val pairRow = if (isWatch) {
-                    findText(root, PAIR_CODE_TEXTS)
-                } else {
-                    findText(root, PAIR_CODE_TEXT)
-                }
-                if (pairRow != null) {
-                    rememberWirelessPort(root)
-                    if (clickRow(pairRow, PAIR_CODE_TARGET)) {
-                        driveDone = true
-                        return
+                try {
+                    val pairRow = if (isWatch) {
+                        findText(root, PAIR_CODE_TEXTS)
+                    } else {
+                        findText(root, PAIR_CODE_TEXT)
                     }
-                } else if (isWatch &&
-                    (wirelessOpened ||
-                        findTextAnywhere(root, PAIR_CODE_TEXTS) != null ||
-                        findTextAnywhere(root, PAIRED_DEVICES_TEXT) != null)
-                ) {
-                    // The Wireless debugging page, where the pair row sits below the fold on a
-                    // watch. Its own title says "Wireless debugging" too, so it must not be
-                    // clicked again: that is the switch row, not a way into the page.
-                    scrollForward(root)
-                } else {
-                    // Developer options. The title's clickable parent is the left side of
-                    // the row; the switch beside it is a sibling, so this opens the screen
-                    // rather than toggling wireless debugging.
-                    val wirelessRow = findText(root, WIRELESS_TEXT)
-                    if (wirelessRow != null) {
-                        if (clickRow(wirelessRow, WIRELESS_TARGET)) wirelessOpened = true
-                    } else if (isWatch) {
-                        // Wear OS puts Wireless debugging under the fold of a short watch list.
+                    if (pairRow != null) {
+                        try {
+                            rememberWirelessPort(root)
+                            if (clickRow(pairRow, PAIR_CODE_TARGET)) {
+                                driveDone = true
+                                return
+                            }
+                        } finally {
+                            if (pairRow !== root) pairRow.recycleCompat()
+                        }
+                    } else if (isWatch &&
+                        (wirelessOpened ||
+                            hasTextAnywhere(root, PAIR_CODE_TEXTS) ||
+                            hasTextAnywhere(root, PAIRED_DEVICES_TEXT))
+                    ) {
+                        // The Wireless debugging page, where the pair row sits below the fold on a
+                        // watch. Its own title says "Wireless debugging" too, so it must not be
+                        // clicked again: that is the switch row, not a way into the page.
                         scrollForward(root)
+                    } else {
+                        // Developer options. The title's clickable parent is the left side of
+                        // the row; the switch beside it is a sibling, so this opens the screen
+                        // rather than toggling wireless debugging.
+                        val wirelessRow = findText(root, WIRELESS_TEXT)
+                        if (wirelessRow != null) {
+                            try {
+                                if (clickRow(wirelessRow, WIRELESS_TARGET)) wirelessOpened = true
+                            } finally {
+                                if (wirelessRow !== root) wirelessRow.recycleCompat()
+                            }
+                        } else if (isWatch) {
+                            // Wear OS puts Wireless debugging under the fold of a short watch list.
+                            scrollForward(root)
+                        }
                     }
+                } finally {
+                    root.recycleCompat()
                 }
             }
 
@@ -261,8 +273,20 @@ class AdbPairingAccessibilityService : AccessibilityService() {
                 // from one where the service never saw Settings at all.
                 val packages = runCatching { windows }
                     .getOrNull()
-                    ?.map { it?.root?.packageName?.toString() }
-                val active = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                    ?.map { window ->
+                        val windowRoot = window?.root
+                        try {
+                            windowRoot?.packageName?.toString()
+                        } finally {
+                            windowRoot.recycleCompat()
+                        }
+                    }
+                val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+                val active = try {
+                    activeRoot?.packageName?.toString()
+                } finally {
+                    activeRoot.recycleCompat()
+                }
                 Diag.warn(
                     TAG,
                     "No pairing row found in Settings after $DRIVE_ATTEMPTS attempts; " +
@@ -303,12 +327,16 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         // bars, while the page in front was opened before this service connected; the active
         // root is the page itself and does not come from that list.
         val active = runCatching { rootInActiveWindow }.getOrNull()
-        if (active != null && hostsPairingDialog(active.packageName?.toString())) return active
+        if (active != null) {
+            if (hostsPairingDialog(active.packageName?.toString())) return active
+            active.recycleCompat()
+        }
 
         val openWindows = runCatching { windows }.getOrNull().orEmpty()
         for (window in openWindows.sortedByDescending { it?.isActive == true }) {
             val root = window?.root ?: continue
             if (hostsPairingDialog(root.packageName?.toString())) return root
+            root.recycleCompat()
         }
         return null
     }
@@ -325,27 +353,37 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         if (node.text?.toString() in texts && node.isVisibleToUser) return node
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            findText(child, texts, depth + 1)?.let { return it }
+            val match = findText(child, texts, depth + 1)
+            if (match != null) {
+                if (match !== child) child.recycleCompat()
+                return match
+            }
+            child.recycleCompat()
         }
         return null
     }
 
     /** The same walk, for deciding which Settings page is open rather than what to tap. */
-    private fun findTextAnywhere(node: AccessibilityNodeInfo, text: String): AccessibilityNodeInfo? =
-        findTextAnywhere(node, setOf(text))
+    private fun hasTextAnywhere(node: AccessibilityNodeInfo, text: String): Boolean =
+        hasTextAnywhere(node, setOf(text))
 
-    private fun findTextAnywhere(
+    private fun hasTextAnywhere(
         node: AccessibilityNodeInfo,
         texts: Set<String>,
         depth: Int = 0
-    ): AccessibilityNodeInfo? {
-        if (depth >= MAX_TREE_DEPTH) return null
-        if (node.text?.toString() in texts) return node
+    ): Boolean {
+        if (depth >= MAX_TREE_DEPTH) return false
+        if (node.text?.toString() in texts) return true
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            findTextAnywhere(child, texts, depth + 1)?.let { return it }
+            val found = try {
+                hasTextAnywhere(child, texts, depth + 1)
+            } finally {
+                child.recycleCompat()
+            }
+            if (found) return true
         }
-        return null
+        return false
     }
 
     /**
@@ -356,9 +394,13 @@ class AdbPairingAccessibilityService : AccessibilityService() {
      */
     private fun scrollForward(root: AccessibilityNodeInfo): Boolean {
         val scrollable = findScrollable(root) ?: return false
-        return runCatching {
-            scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-        }.getOrDefault(false)
+        return try {
+            runCatching {
+                scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }.getOrDefault(false)
+        } finally {
+            if (scrollable !== root) scrollable.recycleCompat()
+        }
     }
 
     private fun findScrollable(node: AccessibilityNodeInfo, depth: Int = 0): AccessibilityNodeInfo? {
@@ -366,7 +408,12 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         if (node.isScrollable) return node
         for (index in 0 until node.childCount) {
             val child = node.getChild(index) ?: continue
-            findScrollable(child, depth + 1)?.let { return it }
+            val match = findScrollable(child, depth + 1)
+            if (match != null) {
+                if (match !== child) child.recycleCompat()
+                return match
+            }
+            child.recycleCompat()
         }
         return null
     }
@@ -385,13 +432,19 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
         if (!tapNode(node)) {
             var clickable: AccessibilityNodeInfo? = node
-            while (clickable != null && !clickable.isClickable) {
-                clickable = clickable.parent
+            try {
+                while (clickable != null && !clickable.isClickable) {
+                    val next = clickable.parent
+                    if (clickable !== node) clickable.recycleCompat()
+                    clickable = next
+                }
+                val clicked = runCatching {
+                    clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                }.getOrDefault(false)
+                if (!clicked) return false
+            } finally {
+                if (clickable !== node) clickable.recycleCompat()
             }
-            val clicked = runCatching {
-                clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
-            }.getOrDefault(false)
-            if (!clicked) return false
         }
 
         lastDriveTarget = target
@@ -421,39 +474,50 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         // The window in front first, for the same reason as [settingsRoot]: the list of open
         // windows can be stale and can leave the dialog that is plainly on screen out of it.
         val roots = mutableListOf<AccessibilityNodeInfo>()
-        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
-            ?.takeIf { hostsPairingDialog(it.packageName?.toString()) }
-        if (activeRoot != null) roots.add(activeRoot)
+        try {
+            val rawActive = runCatching { rootInActiveWindow }.getOrNull()
+            val activeRoot = if (rawActive != null && hostsPairingDialog(rawActive.packageName?.toString())) {
+                roots.add(rawActive)
+                rawActive
+            } else {
+                rawActive.recycleCompat()
+                null
+            }
 
-        // The same test as the events, now applied to what is about to be read: the walk is
-        // bounded by the app it is willing to look at, and not only by what the text in the
-        // window happens to say. An app open beside the dialog is not read at all.
-        val windows = runCatching { windows }.getOrNull().orEmpty()
-        for (window in windows) {
-            val root = window?.root ?: continue
-            if (!hostsPairingDialog(root.packageName?.toString())) continue
-            if (activeRoot != null && root == activeRoot) continue
-            roots.add(root)
+            // The same test as the events, now applied to what is about to be read: the walk is
+            // bounded by the app it is willing to look at, and not only by what the text in the
+            // window happens to say. An app open beside the dialog is not read at all.
+            val windows = runCatching { windows }.getOrNull().orEmpty()
+            for (window in windows) {
+                val root = window?.root ?: continue
+                if (!hostsPairingDialog(root.packageName?.toString()) || (activeRoot != null && root == activeRoot)) {
+                    root.recycleCompat()
+                    continue
+                }
+                roots.add(root)
+            }
+
+            // The usual shape: title, code and address are siblings in one window.
+            for (root in roots) {
+                val texts = mutableListOf<String>()
+                collectText(root, texts)
+                parsePairingDialog(texts)?.let { return it }
+            }
+
+            // A skin that draws the code in its own popup: neither window has the marker and the
+            // code together, which is how a dialog that is plainly on screen is never read. Only
+            // tried when a single window did not answer, so the ordinary case stays as strict as it
+            // was about what counts as the dialog.
+            if (roots.size > 1) {
+                val texts = mutableListOf<String>()
+                roots.forEach { collectText(it, texts) }
+                parsePairingDialog(texts)?.let { return it }
+            }
+
+            return null
+        } finally {
+            roots.forEach { it.recycleCompat() }
         }
-
-        // The usual shape: title, code and address are siblings in one window.
-        for (root in roots) {
-            val texts = mutableListOf<String>()
-            collectText(root, texts)
-            parsePairingDialog(texts)?.let { return it }
-        }
-
-        // A skin that draws the code in its own popup: neither window has the marker and the
-        // code together, which is how a dialog that is plainly on screen is never read. Only
-        // tried when a single window did not answer, so the ordinary case stays as strict as it
-        // was about what counts as the dialog.
-        if (roots.size > 1) {
-            val texts = mutableListOf<String>()
-            roots.forEach { collectText(it, texts) }
-            parsePairingDialog(texts)?.let { return it }
-        }
-
-        return null
     }
 
     private fun parsePairingDialog(texts: List<String>): PairingDialog? {
@@ -521,7 +585,19 @@ class AdbPairingAccessibilityService : AccessibilityService() {
 
         for (index in 0 until node.childCount) {
             if (out.size >= MAX_TREE_NODES) break
-            node.getChild(index)?.let { collectText(it, out, depth + 1) }
+            val child = node.getChild(index) ?: continue
+            try {
+                collectText(child, out, depth + 1)
+            } finally {
+                child.recycleCompat()
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun AccessibilityNodeInfo?.recycleCompat() {
+        if (this != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            runCatching { recycle() }
         }
     }
 

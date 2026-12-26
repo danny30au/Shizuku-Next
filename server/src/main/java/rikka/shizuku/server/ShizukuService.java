@@ -155,9 +155,17 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     /** When each caller was last looked up because it did not match, for the rate limit. */
     private final Map<Integer, Long> managerRecheckedAt = new ConcurrentHashMap<>();
 
+    /** Coalesced callback for APK observer events so rapid reinstall events do not stack. */
+    private final Runnable managerApkChangedRunnable = this::onManagerApkChanged;
+
     /** The listener on the manager's APK, kept so a moved watch leaves no stale listener behind. */
-    private final ApkChangedListener managerApkListener = () ->
-            mainHandler.postDelayed(this::onManagerApkChanged, MANAGER_APK_SETTLE_MS);
+    private final ApkChangedListener managerApkListener = () -> {
+        mainHandler.removeCallbacks(managerApkChangedRunnable);
+        mainHandler.postDelayed(managerApkChangedRunnable, MANAGER_APK_SETTLE_MS);
+    };
+
+    /** Pending delayed settle check posted by [watchManagerApk], cancelled before re-posting. */
+    private Runnable managerApkSettleRunnable;
 
     /** True while a watch that could not be registered is waiting to be retried. */
     private final AtomicBoolean managerApkRetryPending = new AtomicBoolean();
@@ -208,10 +216,14 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 ServerLog.phase("handing the binder to the manager");
                 sendBinderToManager();
                 ServerLog.phase("handed the binder to the manager");
-                configManager.reconcileInstalledPackages();
-                ServerLog.phase("handing the binder to the clients");
-                sendBinderToClient();
-                ServerLog.phase("handed the binder to the clients");
+                try {
+                    configManager.reconcileInstalledPackages();
+                    ServerLog.phase("handing the binder to the clients");
+                    sendBinderToClient();
+                    ServerLog.phase("handed the binder to the clients");
+                } finally {
+                    configManager.clearInstalledSnapshot();
+                }
                 mainHandler.post(this::scheduleBinderSweepAfterUnlock);
             }, "binder-bootstrap");
             worker.setDaemon(true);
@@ -281,11 +293,16 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
      * old APK goes before the package manager has finished recording the new one.
      */
     private void watchManagerApk(String sourceDir) {
+        if (managerApkSettleRunnable != null) {
+            mainHandler.removeCallbacks(managerApkSettleRunnable);
+            managerApkSettleRunnable = null;
+        }
         if (sourceDir == null || !startManagerApkWatch(sourceDir)) {
             retryManagerApkWatch();
             return;
         }
-        mainHandler.postDelayed(() -> {
+        Runnable settle = () -> {
+            managerApkSettleRunnable = null;
             ApplicationInfo now = getManagerApplicationInfo();
             if (now == null) {
                 exitManagerMissing();
@@ -295,7 +312,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             if (!sourceDir.equals(now.sourceDir) || !new File(sourceDir).exists()) {
                 watchManagerApk(now.sourceDir);
             }
-        }, MANAGER_APK_SETTLE_MS);
+        };
+        managerApkSettleRunnable = settle;
+        mainHandler.postDelayed(settle, MANAGER_APK_SETTLE_MS);
     }
 
     /** Stops the old listener and arms [sourceDir], returning whether the folder was ready. */

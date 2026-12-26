@@ -75,6 +75,7 @@ fun ModuleWebUiScreen(
     var pendingCommand by remember { mutableStateOf<ModuleCommandRequest?>(null) }
     var approval by remember { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var bridge by remember { mutableStateOf<ModuleJsBridge?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
 
     val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
@@ -107,6 +108,8 @@ fun ModuleWebUiScreen(
             pendingCommand = null
             approval?.complete(false)
             approval = null
+            bridge?.dispose()
+            bridge = null
             webView?.apply {
                 removeJavascriptInterface("Shizuku")
                 stopLoading()
@@ -206,12 +209,11 @@ fun ModuleWebUiScreen(
                         }
                     }
 
-                    addJavascriptInterface(
-                        ModuleJsBridge(module, { currentOnOpenSettings() }) { command, timeoutSeconds ->
-                            AdbModuleManager.runWebUiCommand(module, command, approve, timeoutSeconds)
-                        },
-                        "Shizuku"
-                    )
+                    val jsBridge = ModuleJsBridge(module, { currentOnOpenSettings() }) { command, timeoutSeconds ->
+                        AdbModuleManager.runWebUiCommand(module, command, approve, timeoutSeconds)
+                    }
+                    bridge = jsBridge
+                    addJavascriptInterface(jsBridge, "Shizuku")
 
                     loadUrl(Uri.fromFile(File(webRoot, ModuleProp.WEB_UI_ENTRY)).toString())
                 }

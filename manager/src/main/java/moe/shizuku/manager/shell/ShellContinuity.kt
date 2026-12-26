@@ -1,6 +1,12 @@
 package moe.shizuku.manager.shell
 
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 
@@ -22,6 +28,9 @@ object ShellContinuity {
 
     private const val MAX_BUFFERED_LINES = 2000
 
+    /** Runs shell commands across screen navigation so running state and Stop control stay intact. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     /** The working directory and anything exported, carried from command to command. */
     val session: ShellSession by lazy { ShellSession() }
 
@@ -33,4 +42,16 @@ object ShellContinuity {
         capacity = MAX_BUFFERED_LINES,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+
+    /** Whether a command is currently executing in [session]. */
+    var running by mutableStateOf(false)
+
+    /** The backend running the active command, so Stop stays accurately enabled on re-entry. */
+    var runningBackend by mutableStateOf(ShellBackend.SHIZUKU)
+
+    /** The current working directory mirrored for Compose state. */
+    var cwd by mutableStateOf(session.cwd)
+
+    /** Whether the initial intro and preferred working directory have already been set up. */
+    var initialized: Boolean = false
 }

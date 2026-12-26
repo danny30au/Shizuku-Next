@@ -181,12 +181,19 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
     var installing by remember { mutableStateOf<ExternalApkInstaller.Source?>(null) }
     var probe by remember { mutableStateOf<Job?>(null) }
     // Files can leave composition before InstallerScreen takes ownership of the snapshot.
-    DisposableEffect(Unit) { onDispose { installing?.release() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            probe?.cancel()
+            probe = null
+            installing?.release()
+            installing = null
+        }
+    }
 
     val selecting = selected.isNotEmpty()
 
     fun openPackage(full: String) {
-        if (installing != null) return
+        if (installing != null || probe?.isActive == true) return
         val directory = path
         val source = ExternalApkInstaller.Source(full)
         if (!ShizukuSettings.getUseDefaultPackageHandler()) {
@@ -207,9 +214,11 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                 // A file that cannot be cached can still be installed from its shell path.
             } finally {
                 // Preview and install the same bytes even if the original shell path changes.
-                if (isActive && !dispatched && directory == path && selected.isEmpty()) {
+                if (isActive && !dispatched && directory == path && selected.isEmpty() && installing == null) {
                     installing = source
-                } else source.release()
+                } else {
+                    source.release()
+                }
             }
         }
     }

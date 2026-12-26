@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -444,27 +445,49 @@ object AppInstall {
         if (copied == 0L || (size != null && copied != size)) throw IOException("Incomplete package")
     }
 
+    private const val MAX_STAGED_REMOVAL_ATTEMPTS = 5
+
     // The screen's scope is cancelled on the way out, exactly when cleanup has to run.
     // Retry only the specific UUID we opened. Other apps share the shell workspace.
     private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val pendingRemovals = MutableStateFlow(emptySet<String>())
+    private val pendingRemovals = MutableStateFlow(emptyMap<String, Int>())
 
     internal fun removeStaged(path: String) {
         cleanup.launch {
             if (tryRemoveStaged(path)) return@launch
             // The first path starts one observer. Later arrivals wake it even if the
             // service stayed connected while the previous batch was being deleted.
-            if (pendingRemovals.getAndUpdate { it + path }.isNotEmpty()) return@launch
+            if (pendingRemovals.getAndUpdate { it + (path to 0) }.isNotEmpty()) return@launch
             pendingRemovals.combine(ShizukuStateMachine.asFlow()) { paths, state ->
                 if (state != ShizukuStateMachine.State.RUNNING) return@combine false
-                val removed = paths.filter(::tryRemoveStaged)
-                pendingRemovals.updateAndGet { it - removed }.isEmpty()
+                val done = mutableSetOf<String>()
+                val retried = mutableMapOf<String, Int>()
+                for ((pendingPath, attempts) in paths) {
+                    if (tryRemoveStaged(pendingPath)) {
+                        done += pendingPath
+                    } else if (ShizukuStateMachine.isRunning()) {
+                        val nextAttempt = attempts + 1
+                        if (nextAttempt >= MAX_STAGED_REMOVAL_ATTEMPTS) {
+                            Diag.warn(TAG, "Giving up removing $pendingPath after $nextAttempt attempts")
+                            done += pendingPath
+                        } else {
+                            retried[pendingPath] = nextAttempt
+                        }
+                    }
+                }
+                if (retried.isNotEmpty()) delay(500L)
+                pendingRemovals.updateAndGet { current ->
+                    val next = current.toMutableMap()
+                    done.forEach { next.remove(it) }
+                    retried.forEach { (k, v) -> if (k in next) next[k] = v }
+                    next
+                }.isEmpty()
             }.first { it }
         }
     }
 
     private fun tryRemoveStaged(path: String) = runCatching {
-        PrivilegedFiles.delete(path, recursive = false)
+        PrivilegedFiles.deleteIfExists(path, recursive = false)
     }.onFailure { Diag.warn(TAG, "Could not remove $path", it) }.isSuccess
 
     /**

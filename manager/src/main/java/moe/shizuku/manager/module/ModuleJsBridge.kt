@@ -3,6 +3,13 @@ package moe.shizuku.manager.module
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 
 /** Where a command a module's page asked for came from. */
@@ -32,9 +39,28 @@ data class ModuleCommandRequest(
  */
 class ModuleJsBridge(
     private val module: AdbModule,
-    private val openSettings: () -> Unit,
-    private val runCommand: suspend (String, Int) -> ModuleActionResult,
+    openSettings: () -> Unit,
+    runCommand: suspend (String, Int) -> ModuleActionResult,
 ) {
+    private val disposed = AtomicBoolean(false)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var openSettingsCallback: (() -> Unit)? = openSettings
+
+    @Volatile
+    private var runCommandCallback: (suspend (String, Int) -> ModuleActionResult)? = runCommand
+
+    /**
+     * Cancels any in-flight WebUI commands and clears UI callback references once the WebView
+     * hosting this bridge is disposed.
+     */
+    fun dispose() {
+        if (!disposed.compareAndSet(false, true)) return
+        openSettingsCallback = null
+        runCommandCallback = null
+        scope.cancel()
+    }
 
     @JavascriptInterface
     fun getModuleInfo(): String =
@@ -74,18 +100,31 @@ class ModuleJsBridge(
      */
     @JavascriptInterface
     fun openSettings(): String {
+        val callback = openSettingsCallback ?: return ModuleWebUi.refusedJson("WebUI closed.")
+        if (disposed.get()) return ModuleWebUi.refusedJson("WebUI closed.")
         // A JavascriptInterface method runs on the WebView's bridge thread; the screens do not.
-        mainHandler.post(openSettings)
+        mainHandler.post {
+            if (!disposed.get()) callback()
+        }
         return ModuleWebUi.ackJson()
     }
 
     private fun runCommandJson(command: String, timeoutSeconds: Int): String {
+        if (disposed.get()) {
+            return ModuleWebUi.refusedJson("WebUI closed.")
+        }
+        val runner = runCommandCallback ?: return ModuleWebUi.refusedJson("WebUI closed.")
         val mode = ModuleSettings.getAccessMode()
         if (!ModuleWebUi.canUseShellBridge(module, mode, ModuleSettings.isTrusted(module.id))) {
             return ModuleWebUi.refusedJson("This module has no shell bridge.")
         }
 
-        val result = runBlocking { runCommand(command, timeoutSeconds) }
+        val deferred = scope.async { runner(command, timeoutSeconds) }
+        val result = try {
+            runBlocking { deferred.await() }
+        } catch (_: CancellationException) {
+            return ModuleWebUi.refusedJson("WebUI closed.")
+        }
 
         return ModuleWebUi.execResultJson(result, result.exitCode == ModuleRunLimits.TIMEOUT_EXIT_CODE)
     }

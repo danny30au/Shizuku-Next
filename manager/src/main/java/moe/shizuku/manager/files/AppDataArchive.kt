@@ -180,24 +180,23 @@ object AppDataArchive {
                         continue
                     }
 
-                        zip.putNextEntry(ZipEntry(entryName))
-                        PrivilegedFiles.openRead(path).use { descriptor ->
-                            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                                val moved = pump(input, zip, cancelled, buffer)
-                                    ?: return Outcome.Cancelled
-                                done += moved
-                                onProgress(
-                                    FileOperations.Progress(
-                                        FileOperations.Stage.COMPRESSING,
-                                        File(path).name,
-                                        done,
-                                        total
-                                    )
+                    zip.putNextEntry(ZipEntry(entryName))
+                    PrivilegedFiles.openRead(path).use { descriptor ->
+                        ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
+                            val moved = pump(input, zip, cancelled, buffer)
+                                ?: return Outcome.Cancelled
+                            done += moved
+                            onProgress(
+                                FileOperations.Progress(
+                                    FileOperations.Stage.COMPRESSING,
+                                    File(path).name,
+                                    done,
+                                    total
                                 )
-                            }
+                            )
                         }
-                        zip.closeEntry()
                     }
+                    zip.closeEntry()
                 }
             }
         }

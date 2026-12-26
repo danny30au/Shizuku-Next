@@ -333,6 +333,8 @@ fun AppDetailScreen(
 
         // Non-null from here on: everything below reads it directly.
         val app = loaded
+        val privileged = remember(app.permissions) { app.permissions.filter { it.kind == PermissionKind.PRIVILEGED } }
+        val runtime = remember(app.permissions) { app.permissions.filter { it.kind == PermissionKind.RUNTIME } }
 
         Box(modifier = Modifier.fillMaxSize()) {
             val listState = rememberLazyListState()
@@ -383,9 +385,6 @@ fun AppDetailScreen(
 
                 // ---- permissions ------------------------------------------------------
                 item { SectionHeader(R.string.app_section_permissions) }
-
-                val privileged = remember(app.permissions) { app.permissions.filter { it.kind == PermissionKind.PRIVILEGED } }
-                val runtime = remember(app.permissions) { app.permissions.filter { it.kind == PermissionKind.RUNTIME } }
 
                 item { NoteCard(R.string.app_permissions_note) }
 

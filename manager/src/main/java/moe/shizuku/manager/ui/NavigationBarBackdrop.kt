@@ -85,6 +85,8 @@ internal class NavigationBarBackdrop(
             }
         }
 
+    private var lastAppliedEffect: RenderEffect? = null
+
     fun sample(background: Color): Modifier = Modifier
         .onGloballyPositioned { barOrigin = it.positionInRoot() }
         .drawWithCache {
@@ -97,11 +99,15 @@ internal class NavigationBarBackdrop(
                 val offset = (origin - target).round()
                 sample.clip = true
                 val bufferSize = IntSize(size.width.toInt() + 2 * margin, size.height.toInt() + 2 * margin)
-                sample.renderEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val nextEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     refraction?.effect(bufferSize, size.height / 2f, radius)
                 } else {
                     null
                 } ?: blurEffect(radius)
+                if (nextEffect != lastAppliedEffect) {
+                    sample.renderEffect = nextEffect
+                    lastAppliedEffect = nextEffect
+                }
                 sample.record(
                     density = this,
                     layoutDirection = layoutDirection,
@@ -149,6 +155,8 @@ private class GlassRefraction {
     private var lastBuffer = IntSize.Zero
     private var lastRadius = Float.NaN
     private var lastBlur = Float.NaN
+    private var lastFrostedBlur = Float.NaN
+    private var lastFrostedEffect: AndroidRenderEffect? = null
     private var lastEffect: RenderEffect? = null
 
     fun effect(buffer: IntSize, radius: Float, blur: Float): RenderEffect? {
@@ -162,7 +170,11 @@ private class GlassRefraction {
             shader.setFloatUniform("radius", radius)
             shader.setFloatUniform("edgeWidth", blur)
             shader.setFloatUniform("displacement", blur * 0.65f)
-            val frosted = AndroidRenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP)
+            val frosted = lastFrostedEffect?.takeIf { blur == lastFrostedBlur }
+                ?: AndroidRenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP).also {
+                    lastFrostedBlur = blur
+                    lastFrostedEffect = it
+                }
             val curved = AndroidRenderEffect.createRuntimeShaderEffect(shader, "backdrop")
             AndroidRenderEffect.createChainEffect(curved, frosted).asComposeRenderEffect()
         }.getOrNull()?.also {

@@ -188,7 +188,6 @@ fun CountBadge(count: Int, selected: Boolean) {
     Box(
         modifier = Modifier
             .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-            .clip(MaterialTheme.shapes.small)
             // Background before padding, so the tint covers the whole chip and not just
             // the space the digits take up inside it.
             .background(
@@ -196,7 +195,8 @@ fun CountBadge(count: Int, selected: Boolean) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerHighest
-                }
+                },
+                MaterialTheme.shapes.small
             )
             .padding(horizontal = 5.dp),
         contentAlignment = Alignment.Center
@@ -365,8 +365,7 @@ fun StatusChip(
         color = content,
         modifier = modifier
             .then(if (minWidth != null) Modifier.widthIn(min = minWidth) else Modifier)
-            .clip(MaterialTheme.shapes.small)
-            .background(container)
+            .background(container, MaterialTheme.shapes.small)
             .padding(horizontal = ChipPadding, vertical = 3.dp)
     )
 }
@@ -585,7 +584,9 @@ fun AppIcon(pi: PackageInfo) {
         if (value != null) return@produceState
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                pi.applicationInfo?.loadIcon(pm)?.toBitmap(96, 96)?.asImageBitmap()
+                pi.applicationInfo?.loadIcon(pm)?.toBitmap(96, 96)?.apply {
+                    prepareToDraw()
+                }?.asImageBitmap()
             }.getOrNull()
         }
         if (loaded != null) {
@@ -608,7 +609,9 @@ fun AppIcon(packageName: String) {
         if (value != null) return@produceState
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                pm.getApplicationIcon(packageName).toBitmap(96, 96).asImageBitmap()
+                pm.getApplicationIcon(packageName).toBitmap(96, 96).apply {
+                    prepareToDraw()
+                }.asImageBitmap()
             }.getOrNull()
         }
         if (loaded != null) {

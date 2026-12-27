@@ -38,7 +38,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -299,15 +298,13 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
         // A mode that is switched off keeps its list, dimmed: the list is what the gate exists to
         // preserve, and the per-app switches on it are one of the reasons to come back to a mode
         // that is off.
-        val contentAlpha = if (gateOn) 1f else GateOffAlpha
-
         val forcedCount = remember(apps, forced) { apps.count { it.firewallKey() in forced } }
         val notForcedCount = apps.size - forcedCount
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(contentAlpha)
+                .gateDimmed(gateOn)
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -358,7 +355,7 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
             onValueChange = { query = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(contentAlpha)
+                .gateDimmed(gateOn)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .televisionTextInput(MaterialTheme.shapes.extraLarge),
             // Shut with the list while the gate is off: what is shown then is what is being kept,
@@ -384,7 +381,7 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
             )
         )
 
-        Box(modifier = Modifier.fillMaxSize().alpha(contentAlpha)) {
+        Box(modifier = Modifier.fillMaxSize().gateDimmed(gateOn)) {
             val listState = rememberLazyListState()
             LazyColumn(
                 state = listState,

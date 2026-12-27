@@ -923,7 +923,7 @@ private fun decodeSampledBannerFile(path: String, targetPx: Int): ImageBitmap? {
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    return BitmapFactory.decodeFile(path, opts)?.asImageBitmap()
+    return BitmapFactory.decodeFile(path, opts)?.apply { prepareToDraw() }?.asImageBitmap()
 }
 
 /**

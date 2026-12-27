@@ -817,6 +817,13 @@ private fun MainTabs(
             )
         } else if (showPhoneBar) {
             val background = MaterialTheme.colorScheme.background
+            val scrimBrush = remember(background) {
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.65f to background.copy(alpha = 0.32f),
+                    1f to background
+                )
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -826,13 +833,7 @@ private fun MainTabs(
                     // hard edge beneath the bar before anyone scrolls. The fade leaves with it.
                     // Apply it before the insets so it reaches the bottom of the gesture area.
                     // The theme's page background lets it blend there, including in AMOLED.
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.65f to background.copy(alpha = 0.32f),
-                            1f to background
-                        )
-                    )
+                    .background(scrimBrush)
                     .windowInsetsPadding(
                         navigationInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
                     )

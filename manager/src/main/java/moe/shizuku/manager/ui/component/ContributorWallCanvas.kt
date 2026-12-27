@@ -323,14 +323,26 @@ internal fun ContributorWall(
                             .size(AvatarSize)
                             .graphicsLayer {
                                 val scale = fitScale * zoom()
-                                val bubble = wallBubbleTransform(
-                                    geometry.centers[index] * scale + offset,
+                                val pos = geometry.centers[index]
+                                withWallBubbleTransform(
+                                    pos.x * scale + offset.x,
+                                    pos.y * scale + offset.y,
                                     viewport
-                                )
-                                scaleX = scale * bubble.scale
-                                scaleY = scaleX
-                                translationX = bubble.position.x
-                                translationY = bubble.position.y
+                                ) { bx, by, bubbleScale ->
+                                    val drawnScale = scale * bubbleScale
+                                    val halfExtent = maxOf(size.width, size.height) * 0.5f * drawnScale + 2f
+                                    if (abs(bx) > viewport.width * 0.5f + halfExtent ||
+                                        abs(by) > viewport.height * 0.5f + halfExtent
+                                    ) {
+                                        alpha = 0f
+                                    } else {
+                                        alpha = 1f
+                                        scaleX = drawnScale
+                                        scaleY = drawnScale
+                                        translationX = bx
+                                        translationY = by
+                                    }
+                                }
                             }
                             // No clip of its own: the face clips itself to its circle, and a second
                             // clip here is a second graphics layer per face for no visible change.
@@ -408,8 +420,7 @@ internal fun ContributorAvatar(
 
     Box(
         modifier = modifier
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surface)
+            .background(MaterialTheme.colorScheme.surface, CircleShape)
             .border(
                 BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 CircleShape
@@ -422,7 +433,9 @@ internal fun ContributorAvatar(
                 bitmap = picture,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
             )
         } else {
             Text(

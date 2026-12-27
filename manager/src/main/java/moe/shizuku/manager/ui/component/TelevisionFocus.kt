@@ -35,6 +35,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import moe.shizuku.manager.ui.theme.LocalTelevision
@@ -88,6 +89,10 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
     val color = MaterialTheme.colorScheme.primary
     val cardShape = MaterialTheme.shapes.large
     val reusablePath = remember { Path() }
+    val density = LocalDensity.current
+    val stroke = remember(density) { Stroke(width = with(density) { OutlineWidth.toPx() }) }
+    val outlineGapPx = remember(density) { with(density) { OutlineGap.toPx() } }
+    val pillMaxHeightPx = remember(density) { with(density) { PillMaxHeight.toPx() } }
 
     Box(
         modifier = Modifier
@@ -110,11 +115,10 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
                 val bounds = focused ?: return@drawWithContent
                 if (bounds.isEmpty || state.hidden) return@drawWithContent
 
-                val gap = OutlineGap.toPx()
+                val gap = outlineGapPx
                 val outer = bounds.inflate(gap)
-                val stroke = Stroke(width = OutlineWidth.toPx())
                 val shape = state.shape
-                    ?: if (bounds.height <= PillMaxHeight.toPx()) null else cardShape
+                    ?: if (bounds.height <= pillMaxHeightPx) null else cardShape
 
                 if (shape == null) {
                     drawRoundRect(

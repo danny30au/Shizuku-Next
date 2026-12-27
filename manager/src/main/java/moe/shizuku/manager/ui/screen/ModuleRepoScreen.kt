@@ -547,7 +547,7 @@ private fun decodeSampledBanner(bytes: ByteArray, targetPx: Int): ImageBitmap? {
         inSampleSize = sample
         inPreferredConfig = Bitmap.Config.RGB_565
     }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.apply { prepareToDraw() }?.asImageBitmap()
 }
 
 /**

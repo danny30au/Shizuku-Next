@@ -178,6 +178,7 @@ internal object ContributorAvatars {
         val bitmap: Bitmap = runCatching {
             open().use { BitmapFactory.decodeStream(it, null, options) }
         }.getOrNull() ?: return null
+        bitmap.prepareToDraw()
         return bitmap.asImageBitmap()
     }
 

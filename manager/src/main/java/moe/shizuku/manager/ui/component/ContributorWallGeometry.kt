@@ -137,14 +137,35 @@ internal data class WallBubbleTransform(val position: Offset, val scale: Float)
  * The middle three tenths of the viewport are left alone; only the outer band is bent.
  */
 internal fun wallBubbleTransform(position: Offset, viewport: Size): WallBubbleTransform {
-    val distance = max(abs(position.x) / (viewport.width / 2), abs(position.y) / (viewport.height / 2))
-    if (distance <= 0.3f) return WallBubbleTransform(position, 1f)
+    var resultX = position.x
+    var resultY = position.y
+    var resultScale = 1f
+    withWallBubbleTransform(position.x, position.y, viewport) { x, y, scale ->
+        resultX = x
+        resultY = y
+        resultScale = scale
+    }
+    return WallBubbleTransform(Offset(resultX, resultY), resultScale)
+}
+
+internal inline fun withWallBubbleTransform(
+    posX: Float,
+    posY: Float,
+    viewport: Size,
+    block: (x: Float, y: Float, scale: Float) -> Unit
+) {
+    val distance = max(abs(posX) / (viewport.width / 2f), abs(posY) / (viewport.height / 2f))
+    if (distance <= 0.3f) {
+        block(posX, posY, 1f)
+        return
+    }
     val edgeDistance = distance - 0.3f
     val curve = tanh(edgeDistance / 0.42f)
     val compressedDistance = 0.3f + 0.35f * edgeDistance + 0.65f * 0.42f * curve
+    val factor = compressedDistance / distance
     // Position and scale share the one curve, so faces stay evenly spaced as they shrink.
     val scale = 0.35f + 0.65f * (1f - curve * curve)
-    return WallBubbleTransform(position * (compressedDistance / distance), scale)
+    block(posX * factor, posY * factor, scale)
 }
 
 /**

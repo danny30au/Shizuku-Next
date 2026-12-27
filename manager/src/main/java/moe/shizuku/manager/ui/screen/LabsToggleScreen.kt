@@ -67,9 +67,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -249,6 +250,16 @@ private sealed interface BulkToggleState {
  * effect rather than gone. Far enough down to read as out of effect, far enough up to read.
  */
 internal const val GateOffAlpha = 0.45f
+
+internal fun Modifier.gateDimmed(gateOn: Boolean): Modifier =
+    if (gateOn) {
+        this
+    } else {
+        graphicsLayer {
+            alpha = GateOffAlpha
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+        }
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -860,7 +871,6 @@ fun LabsToggleScreen(
         // A mode that is switched off keeps its list, dimmed. Letting go of it was the wrong thing
         // to lose: it is what the gate exists to preserve, and the rows stay usable, because taking
         // an app off a list is one of the reasons to come back to one that is switched off.
-        val contentAlpha = if (gateOn) 1f else GateOffAlpha
 
         if (feature == AppToggleFeature.FIREWALL && FirewallChain.canReadRule()) {
             FirewallModePicker(mode = firewallMode, enabled = gateOn && running)
@@ -891,7 +901,7 @@ fun LabsToggleScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .alpha(contentAlpha)
+                    .gateDimmed(gateOn)
                     .padding(horizontal = 16.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -938,7 +948,7 @@ fun LabsToggleScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(contentAlpha)
+                .gateDimmed(gateOn)
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -993,7 +1003,7 @@ fun LabsToggleScreen(
             onValueChange = { query = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(contentAlpha)
+                .gateDimmed(gateOn)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .televisionTextInput(MaterialTheme.shapes.extraLarge),
             // A search is part of working through the list, and the list is shut while the gate is
@@ -1019,7 +1029,7 @@ fun LabsToggleScreen(
             )
         )
 
-        Box(modifier = Modifier.fillMaxSize().alpha(contentAlpha)) {
+        Box(modifier = Modifier.fillMaxSize().gateDimmed(gateOn)) {
             val listState = rememberLazyListState()
             LazyColumn(
                 state = listState,

@@ -21,7 +21,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -136,7 +137,14 @@ fun SegmentedListItem(
     switchEnabled: Boolean = true,
     onSwitchChange: ((Boolean) -> Unit)? = null
 ) {
-    val dimmed = if (enabled) modifier else modifier.alpha(0.45f)
+    val dimmed = if (enabled) {
+        modifier
+    } else {
+        modifier.graphicsLayer {
+            alpha = 0.45f
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+        }
+    }
 
     // A row that carries a switch toggles from anywhere on it, which is what a settings row
     // is, and the switch becomes decoration: hidden from accessibility, so the row is read

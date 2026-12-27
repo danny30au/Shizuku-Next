@@ -665,7 +665,7 @@ private fun decodeSampledAvatar(bytes: ByteArray, targetPx: Int): ImageBitmap? {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.apply { prepareToDraw() }?.asImageBitmap()
 }
 
 /** A repository's avatar, fetched once and kept in a bounded memory cache. */
@@ -710,8 +710,7 @@ private fun Avatar(url: String?) {
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
         )
     }
 }

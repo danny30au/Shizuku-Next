@@ -49,7 +49,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -315,8 +314,6 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
             }
         )
 
-        val contentAlpha = if (gateOn) 1f else GateOffAlpha
-
         if (!LocalWatch.current) {
             Text(
                 text = stringResource(R.string.rotation_note),
@@ -330,7 +327,7 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(contentAlpha)
+                .gateDimmed(gateOn)
                 .padding(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -378,7 +375,7 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     onValueChange = { query = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .alpha(contentAlpha)
+                        .gateDimmed(gateOn)
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .televisionTextInput(MaterialTheme.shapes.extraLarge),
                     enabled = gateOn,
@@ -404,7 +401,7 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
             }
         }
 
-        Box(modifier = Modifier.fillMaxWidth().weight(1f).alpha(contentAlpha)) {
+        Box(modifier = Modifier.fillMaxWidth().weight(1f).gateDimmed(gateOn)) {
             val listState = rememberLazyListState()
             LazyColumn(
                 state = listState,

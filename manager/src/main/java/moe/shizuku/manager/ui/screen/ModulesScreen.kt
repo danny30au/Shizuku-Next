@@ -90,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -1007,14 +1008,13 @@ private fun ModuleCard(
                     contentDescription = null,
                     modifier = Modifier
                         .matchParentSize()
-                        .background(surfaceColor),
+                        .background(surfaceColor)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(scrimBrush)
+                        },
                     contentScale = ContentScale.Crop,
                     alpha = 0.18f
-                )
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(scrimBrush)
                 )
             }
 

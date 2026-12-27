@@ -918,7 +918,8 @@ fun AppsScreen(
                 val granted = permanentGranted || oneTime
                 val isSelected = rowKey in selected
                 val processes = if (uid >= 0) {
-                    clientProcessesByUid[uid].orEmpty().filter { it.allowed }
+                    val uidProcesses = clientProcessesByUid[uid]
+                    if (uidProcesses.isNullOrEmpty()) emptyList() else uidProcesses.filter { it.allowed }
                 } else {
                     emptyList()
                 }

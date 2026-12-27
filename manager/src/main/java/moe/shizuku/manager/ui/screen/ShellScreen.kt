@@ -260,12 +260,21 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
     val searchFocus = remember { FocusRequester() }
     LaunchedEffect(searching) { if (searching) runCatching { searchFocus.requestFocus() } }
 
-    // Recomputed when the output grows or the query changes, and never per frame.
-    // The size stops changing once the buffer trims at its cap, so the last line is part of the
-    // key as well: without it the marks stayed from before the trim and pointed at the wrong
-    // lines once the buffer was full.
-    val printed = remember(lines.size, lines.lastOrNull()?.text) { lines.map { it.text } }
-    val matches = remember(printed, searchQuery) { ShellOutput.matchingLines(printed, searchQuery) }
+    // Recomputed only while search is active when output grows or the query changes, and never
+    // per frame. Using line.id keeps buffer-full trims in sync in O(1) without copying line text.
+    val matches = remember(searching, searchQuery, lines.size, lines.lastOrNull()?.id) {
+        if (!searching || searchQuery.isEmpty() || lines.isEmpty()) {
+            emptyList()
+        } else {
+            buildList {
+                for (i in lines.indices) {
+                    if (lines[i].text.contains(searchQuery, ignoreCase = true)) {
+                        add(i)
+                    }
+                }
+            }
+        }
+    }
 
     // Writing the output out, through the system file picker: no storage permission, and the
     // file lands where the user chose rather than somewhere only this app can reach.
@@ -273,7 +282,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val snapshot = printed
+        val snapshot = lines.map { it.text }
         scope.launch {
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
@@ -716,7 +725,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                                 text = { Text(stringResource(R.string.shell_copy)) },
                                 onClick = {
                                     menuOpen = false
-                                    val text = ShellOutput.clipboardText(printed)
+                                    val text = ShellOutput.clipboardText(lines.map { it.text })
                                     if (text == null) {
                                         scope.launch {
                                             feedback.showSnackbar(

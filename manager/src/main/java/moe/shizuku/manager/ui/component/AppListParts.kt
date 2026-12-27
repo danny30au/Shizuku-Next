@@ -346,14 +346,19 @@ fun StatusChip(
     // The page the chip sits on decides the label, not the system setting: the app's own
     // night mode can differ from it. A light page makes the translucent tint pale, so the
     // near-white label disappears into it and the dark shade of the same hue is used instead.
-    val lightTheme = MaterialTheme.colorScheme.surface.luminance() > 0.5f
     val content = when (emphasis) {
         ChipEmphasis.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
         ChipEmphasis.SOFT -> MaterialTheme.colorScheme.onSecondaryContainer
         ChipEmphasis.WARN -> MaterialTheme.colorScheme.onErrorContainer
-        ChipEmphasis.SYSTEM -> if (lightTheme) ChipRedLabelLight else ChipRedLabel
-        ChipEmphasis.USER -> if (lightTheme) ChipGreenLabelLight else ChipGreenLabel
-        ChipEmphasis.HIDDEN -> if (lightTheme) ChipBrownLabelLight else ChipBrownLabel
+        ChipEmphasis.SYSTEM, ChipEmphasis.USER, ChipEmphasis.HIDDEN -> {
+            val surfaceColor = MaterialTheme.colorScheme.surface
+            val lightTheme = remember(surfaceColor) { surfaceColor.luminance() > 0.5f }
+            when (emphasis) {
+                ChipEmphasis.SYSTEM -> if (lightTheme) ChipRedLabelLight else ChipRedLabel
+                ChipEmphasis.USER -> if (lightTheme) ChipGreenLabelLight else ChipGreenLabel
+                else -> if (lightTheme) ChipBrownLabelLight else ChipBrownLabel
+            }
+        }
     }
     Text(
         text = text,
@@ -496,15 +501,36 @@ fun AppStatusChips(
     oneTime: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val chips = appStatusChips(pi, hidden, removed, oneTime)
+    val ai = pi.applicationInfo
 
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(ChipGap),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        chips.forEach { (label, emphasis) ->
-            StatusChip(stringResource(label), emphasis = emphasis)
+        if (removed || ai == null) {
+            StatusChip(stringResource(R.string.manage_status_removed), emphasis = ChipEmphasis.WARN)
+            return@Row
+        }
+
+        val flags = ai.flags
+        val system = flags and ApplicationInfo.FLAG_SYSTEM != 0
+        StatusChip(
+            stringResource(if (system) R.string.manage_status_system else R.string.manage_status_user),
+            emphasis = if (system) ChipEmphasis.SYSTEM else ChipEmphasis.USER
+        )
+        when {
+            flags and ApplicationInfo.FLAG_SUSPENDED != 0 ->
+                StatusChip(stringResource(R.string.manage_status_suspended), emphasis = ChipEmphasis.SOFT)
+
+            !ai.enabled ->
+                StatusChip(stringResource(R.string.manage_status_disabled), emphasis = ChipEmphasis.SOFT)
+
+            hidden ->
+                StatusChip(stringResource(R.string.manage_status_hidden), emphasis = ChipEmphasis.HIDDEN)
+        }
+        if (oneTime) {
+            StatusChip(stringResource(R.string.apps_status_one_time), emphasis = ChipEmphasis.SOFT)
         }
     }
 }

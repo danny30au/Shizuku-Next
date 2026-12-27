@@ -34,7 +34,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
@@ -97,7 +97,7 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { container = it }
+            .onPlaced { container = it }
             .onFocusedBoundsChanged { coordinates ->
                 val box = container
                 // Clipped to what is visible, so an item half scrolled under a bar is outlined

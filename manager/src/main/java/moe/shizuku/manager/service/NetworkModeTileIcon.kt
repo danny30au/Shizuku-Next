@@ -26,6 +26,15 @@ object NetworkModeTileIcon {
     private const val MAX_TEXT_WIDTH = 156f
     private const val START_TEXT_SIZE = 104f
 
+    private val mediumTypeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+    private val underlinePaint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            strokeWidth = 10f
+            strokeCap = Paint.Cap.ROUND
+        }
+    }
+
     fun get(text: String): Icon = cache.get(text) ?: create(text).also { cache.put(text, it) }
 
     fun clearCache() {
@@ -40,7 +49,7 @@ object NetworkModeTileIcon {
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = mediumTypeface
             textAlign = Paint.Align.CENTER
             textSize = START_TEXT_SIZE
         }
@@ -52,11 +61,6 @@ object NetworkModeTileIcon {
         val baseline = CANVAS_SIZE / 2f - (metrics.ascent + metrics.descent) / 2f
         canvas.drawText(text, CANVAS_SIZE / 2f, baseline, paint)
 
-        val underline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            strokeWidth = 10f
-            strokeCap = Paint.Cap.ROUND
-        }
         val halfBar = 34f
         val barY = CANVAS_SIZE * 0.84f
         canvas.drawLine(
@@ -64,8 +68,9 @@ object NetworkModeTileIcon {
             barY,
             CANVAS_SIZE / 2f + halfBar,
             barY,
-            underline
+            underlinePaint
         )
+        bitmap.prepareToDraw()
         return Icon.createWithBitmap(bitmap)
     }
 }

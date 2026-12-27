@@ -24,7 +24,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
@@ -72,7 +72,7 @@ internal class NavigationBarBackdrop(
     }
 
     fun source(): Modifier = Modifier
-        .onGloballyPositioned { pagerOrigin = it.positionInRoot() }
+        .onPlaced { pagerOrigin = it.positionInRoot() }
         .drawWithContent {
             if (drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
                 // The old bar used a gradient because blurring the scrolling page would redraw
@@ -88,7 +88,7 @@ internal class NavigationBarBackdrop(
     private var lastAppliedEffect: RenderEffect? = null
 
     fun sample(background: Color): Modifier = Modifier
-        .onGloballyPositioned { barOrigin = it.positionInRoot() }
+        .onPlaced { barOrigin = it.positionInRoot() }
         .drawWithCache {
             val origin = pagerOrigin
             val target = barOrigin

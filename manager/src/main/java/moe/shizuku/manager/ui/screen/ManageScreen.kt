@@ -628,13 +628,16 @@ fun ManageScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(shown, key = { it.rowKey() }) { pi ->
-                    val removed = pi.firewallKey() in removedPackages
+                    val key = pi.rowKey()
+                    val fwKey = pi.firewallKey()
+                    val removed = fwKey in removedPackages
+                    val isPinned = fwKey in pinned
+                    val isSelected = selecting && key in selected
 
                     SegmentedCard {
                         SegmentedListItem(
                             onClick = {
                                 if (selecting) {
-                                    val key = pi.rowKey()
                                     selected = if (key in selected) {
                                         selected - key
                                     } else {
@@ -642,7 +645,7 @@ fun ManageScreen(
                                     }
                                 } else {
                                     openPackage = pi.packageName
-                                    openUserId = FirewallKey.userIdOf(pi.firewallKey())
+                                    openUserId = FirewallKey.userIdOf(fwKey)
                                 }
                             },
                             leadingContent = {
@@ -660,30 +663,29 @@ fun ManageScreen(
                                     // knowing about it.
                                     AppStatusChips(
                                         pi,
-                                        hidden = pi.firewallKey() in launcherless,
+                                        hidden = fwKey in launcherless,
                                         removed = removed
                                     )
                                     IconButton(
                                         onClick = {
-                                            val key = pi.firewallKey()
-                                            val nowPinned = PinnedApps.toggle(key)
+                                            val nowPinned = PinnedApps.toggle(fwKey)
                                             pinned = if (nowPinned) {
-                                                pinned + key
+                                                pinned + fwKey
                                             } else {
-                                                pinned - key
+                                                pinned - fwKey
                                             }
                                             if (nowPinned) {
-                                                selected = selected - pi.rowKey()
+                                                selected = selected - key
                                             }
                                         }
                                     ) {
                                         Icon(
                                             Icons.Outlined.PushPin,
                                             contentDescription = stringResource(
-                                                if (pi.firewallKey() in pinned) R.string.manage_unpin_app
+                                                if (isPinned) R.string.manage_unpin_app
                                                 else R.string.manage_pin_app
                                             ),
-                                            tint = if (pi.firewallKey() in pinned) {
+                                            tint = if (isPinned) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -702,7 +704,7 @@ fun ManageScreen(
                             trailingContent = if (selecting) {
                                 {
                                     Checkbox(
-                                        checked = pi.rowKey() in selected,
+                                        checked = isSelected,
                                         onCheckedChange = null
                                     )
                                 }

@@ -10,7 +10,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -109,14 +108,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp as lerpFloat
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -714,9 +716,14 @@ private fun MainTabs(
     // whenever the bar re-measured mid-animation — a scroll, a tab change — which is what read
     // as the content bouncing and left a gap the size of the bar's largest frame.
     // The watch reserves its own 48dp bar plus the 24dp lift above the round display's bottom edge.
-    val navigationBottom = navigationInsets.asPaddingValues().calculateBottomPadding()
+    val navigationBottom = with(density) { navigationInsets.getBottom(this).toDp() }
+    val watchNavigationBottom = if (watch) {
+        with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    } else {
+        0.dp
+    }
     val bottomPadding = when {
-        watch -> 72.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        watch -> 72.dp + watchNavigationBottom
         imeOverlapsBar && !modulesFullscreen -> 0.dp
         else -> FloatingToolbarDefaults.ContainerSize +
             FloatingToolbarDefaults.ScreenOffset +
@@ -917,23 +924,19 @@ private fun PhoneTabBar(
 ) {
     val colors = MaterialTheme.colorScheme
     val expandedHeight = FloatingToolbarDefaults.ContainerSize
-    val height by animateDpAsState(
-        targetValue = if (compact) 52.dp else expandedHeight,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
-        label = "tabBarHeight"
-    )
-    val horizontalPadding by animateDpAsState(
-        targetValue = if (compact) 4.dp else 8.dp,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
-        label = "tabBarPadding"
-    )
-    val tabSpacing by animateDpAsState(
-        targetValue = if (compact) 0.dp else 4.dp,
-        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
-        label = "tabBarSpacing"
-    )
+    val compactHeight = 52.dp
+    val expandedPadding = 8.dp
+    val compactPadding = 4.dp
+    val expandedGap = 4.dp
+    val compactGap = 0.dp
     val tabSize = 48.dp
-    val width = tabSize * tabs.size + tabSpacing * (tabs.size - 1) + horizontalPadding * 2
+    // Animate a single scalar without delegating into composition so compact/expand runs
+    // strictly inside layout measurement and drawWithContent with zero tree recompositions.
+    val compactProgress = animateFloatAsState(
+        targetValue = if (compact) 1f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
+        label = "tabBarCompact"
+    )
     val hasBackdrop = backdrop != null
     val isAmoled = LocalAmoledTheme.current
     val tint = remember(colors, hasBackdrop) {
@@ -975,24 +978,27 @@ private fun PhoneTabBar(
             1f to lerp(colors.secondaryContainer, colors.secondary, 0.12f)
         )
     }
-    Row(
+    val visualSelected by remember(pillPosition) {
+        derivedStateOf { pillPosition.value.roundToInt().coerceIn(0, tabs.lastIndex) }
+    }
+    Layout(
         modifier = Modifier
-            .width(width)
-            .height(height)
             .shadow(4.dp, CircleShape, clip = false)
             .clip(CircleShape)
             .then(backdrop?.sample(colors.background) ?: Modifier)
             .background(tint)
             .border(1.dp, rim, CircleShape)
-            .padding(horizontal = horizontalPadding)
-            // Draw inside the horizontal padding so the pill shares the tabs' content bounds
-            // as their spacing changes or their order is mirrored.
+            // Compute the inset pill bounds from the same animated progress so the pill
+            // tracks the bar's padding and inter-tab spacing without recomposing.
             .drawWithContent {
-                val gap = tabSpacing.roundToPx().toFloat()
-                val pillWidth = (size.width - gap * tabs.lastIndex) / tabs.size
+                val p = compactProgress.value
+                val hPad = lerpFloat(expandedPadding.toPx(), compactPadding.toPx(), p)
+                val gap = lerpFloat(expandedGap.toPx(), compactGap.toPx(), p)
+                val contentWidth = (size.width - hPad * 2f).coerceAtLeast(0f)
+                val pillWidth = (contentWidth - gap * tabs.lastIndex) / tabs.size
                 val pillHeight = tabSize.roundToPx().toFloat().coerceAtMost(size.height)
                 val position = pillPosition.value.coerceIn(0f, tabs.lastIndex.toFloat())
-                val left = (pillWidth + gap) *
+                val left = hPad + (pillWidth + gap) *
                     if (layoutDirection == LayoutDirection.Ltr) position else tabs.lastIndex - position
                 if (pillWidth > 0f && pillHeight > 0f) {
                     drawRoundRect(
@@ -1004,69 +1010,85 @@ private fun PhoneTabBar(
                 }
                 drawContent()
             },
-        horizontalArrangement = Arrangement.spacedBy(tabSpacing),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val visualSelected by remember(pillPosition) {
-            derivedStateOf { pillPosition.value.roundToInt().coerceIn(0, tabs.lastIndex) }
-        }
-        tabs.forEachIndexed { index, tab ->
-            val selected = selectedTab == index
-            val iconSelected = visualSelected == index
-            val label = stringResource(tab.label)
-            // The pill is still travelling when the checked state flips. Following the pill's
-            // current nearest slot keeps its icon legible until the pill actually arrives.
-            val iconColor by animateColorAsState(
-                targetValue = if (iconSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
-                label = "tabIconColor"
-            )
-            ToggleButton(
-                checked = selected,
-                onCheckedChange = { onSelect(index) },
-                modifier = Modifier
-                    .weight(1f)
-                    .height(tabSize)
-                    // Keep the spoken name. A visible label on the selected tab would resize
-                    // the bar and move the page beneath it.
-                    .semantics { contentDescription = label },
-                contentPadding = PaddingValues(0.dp),
-                shapes = ToggleButtonShapes(
-                    shape = CircleShape,
-                    pressedShape = CircleShape,
-                    checkedShape = CircleShape
-                ),
-                // The bar draws one pill for the whole move. A checked fill here would draw
-                // a second highlight before that pill arrives.
-                colors = ToggleButtonDefaults.toggleButtonColors(
-                    containerColor = Color.Transparent,
-                    contentColor = iconColor,
-                    checkedContainerColor = Color.Transparent,
-                    checkedContentColor = iconColor
+        content = {
+            tabs.forEachIndexed { index, tab ->
+                val selected = selectedTab == index
+                val iconSelected = visualSelected == index
+                val label = stringResource(tab.label)
+                // The pill is still travelling when the checked state flips. Following the pill's
+                // current nearest slot keeps its icon legible until the pill actually arrives.
+                val iconColor by animateColorAsState(
+                    targetValue = if (iconSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
+                    label = "tabIconColor"
                 )
-            ) {
-                // Overlay the count so its number of digits cannot change the bar's width.
-                // The accent container keeps this informational count out of the error palette.
-                BadgedBox(
-                    badge = {
-                        if (index == 1 && grantedCount > 0) {
-                            Badge(containerColor = colors.primaryContainer) {
-                                Text(grantedCount.toString())
+                ToggleButton(
+                    checked = selected,
+                    onCheckedChange = { onSelect(index) },
+                    modifier = Modifier
+                        .height(tabSize)
+                        // Keep the spoken name. A visible label on the selected tab would resize
+                        // the bar and move the page beneath it.
+                        .semantics { contentDescription = label },
+                    contentPadding = PaddingValues(0.dp),
+                    shapes = ToggleButtonShapes(
+                        shape = CircleShape,
+                        pressedShape = CircleShape,
+                        checkedShape = CircleShape
+                    ),
+                    // The bar draws one pill for the whole move. A checked fill here would draw
+                    // a second highlight before that pill arrives.
+                    colors = ToggleButtonDefaults.toggleButtonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = iconColor,
+                        checkedContainerColor = Color.Transparent,
+                        checkedContentColor = iconColor
+                    )
+                ) {
+                    // Overlay the count so its number of digits cannot change the bar's width.
+                    // The accent container keeps this informational count out of the error palette.
+                    BadgedBox(
+                        badge = {
+                            if (index == 1 && grantedCount > 0) {
+                                Badge(containerColor = colors.primaryContainer) {
+                                    Text(grantedCount.toString())
+                                }
                             }
                         }
-                    }
-                ) {
-                    Crossfade(
-                        targetState = iconSelected,
-                        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>(),
-                        label = "tabIcon"
-                    ) { isSelected ->
-                        Icon(
-                            if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = null
-                        )
+                    ) {
+                        Crossfade(
+                            targetState = iconSelected,
+                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>(),
+                            label = "tabIcon"
+                        ) { isSelected ->
+                            Icon(
+                                if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = null
+                            )
+                        }
                     }
                 }
+            }
+        }
+    ) { measurables, _ ->
+        val p = compactProgress.value
+        val barHeight = lerpFloat(expandedHeight.toPx(), compactHeight.toPx(), p)
+            .roundToInt()
+            .coerceAtLeast(0)
+        val hPadPx = lerpFloat(expandedPadding.toPx(), compactPadding.toPx(), p).roundToInt()
+        val gapPx = lerpFloat(expandedGap.toPx(), compactGap.toPx(), p).roundToInt()
+        val tabWidthPx = tabSize.roundToPx()
+        val tabHeightPx = tabWidthPx.coerceAtMost(barHeight)
+        val count = measurables.size
+        val barWidth = (tabWidthPx * count + gapPx * (count - 1).coerceAtLeast(0) + hPadPx * 2)
+            .coerceAtLeast(0)
+        val childConstraints = Constraints.fixed(tabWidthPx, tabHeightPx)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        layout(barWidth, barHeight) {
+            val step = tabWidthPx + gapPx
+            val y = (barHeight - tabHeightPx) / 2
+            for (i in placeables.indices) {
+                placeables[i].placeRelative(hPadPx + i * step, y)
             }
         }
     }

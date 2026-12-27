@@ -57,32 +57,35 @@ object SwitchIcon {
             style = Paint.Style.FILL
         }
 
-        draw(canvas, image.root, paint, Matrix())
+        draw(canvas, image.root, paint, Matrix(), Path())
+        bitmap.prepareToDraw()
         return bitmap
     }
 
-    private fun draw(canvas: Canvas, group: VectorGroup, paint: Paint, parent: Matrix) {
-        val matrix = Matrix(parent)
-        if (group.translationX != 0f || group.translationY != 0f) {
-            matrix.postTranslate(group.translationX, group.translationY)
-        }
-        if (group.rotation != 0f) {
-            matrix.postRotate(group.rotation, group.pivotX, group.pivotY)
-        }
-        if (group.scaleX != 1f || group.scaleY != 1f) {
-            matrix.postScale(group.scaleX, group.scaleY, group.pivotX, group.pivotY)
+    private fun draw(canvas: Canvas, group: VectorGroup, paint: Paint, parent: Matrix, outline: Path) {
+        val hasTranslate = group.translationX != 0f || group.translationY != 0f
+        val hasRotate = group.rotation != 0f
+        val hasScale = group.scaleX != 1f || group.scaleY != 1f
+        val matrix = if (hasTranslate || hasRotate || hasScale) {
+            Matrix(parent).apply {
+                if (hasTranslate) postTranslate(group.translationX, group.translationY)
+                if (hasRotate) postRotate(group.rotation, group.pivotX, group.pivotY)
+                if (hasScale) postScale(group.scaleX, group.scaleY, group.pivotX, group.pivotY)
+            }
+        } else {
+            parent
         }
 
         for (child: VectorNode in group) {
             when (child) {
-                is VectorGroup -> draw(canvas, child, paint, matrix)
-                is VectorPath -> draw(canvas, child, paint, matrix)
+                is VectorGroup -> draw(canvas, child, paint, matrix, outline)
+                is VectorPath -> draw(canvas, child, paint, matrix, outline)
             }
         }
     }
 
-    private fun draw(canvas: Canvas, path: VectorPath, paint: Paint, matrix: Matrix) {
-        val outline = Path()
+    private fun draw(canvas: Canvas, path: VectorPath, paint: Paint, matrix: Matrix, outline: Path) {
+        outline.rewind()
         var x = 0f
         var y = 0f
         var startX = 0f

@@ -45,11 +45,12 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import kotlin.collections.ArraysKt;
 import moe.shizuku.api.BinderContainer;
@@ -186,6 +187,23 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     /** True while a watch that could not be registered is waiting to be retried. */
     private final AtomicBoolean managerApkRetryPending = new AtomicBoolean();
+
+    /** Ensures only the first manager attach writes a startup phase marker to disk. */
+    private final AtomicBoolean managerAttachLogged = new AtomicBoolean();
+
+    private static final class ManagerObserverEntry {
+        final IBinder binder;
+        final IBinder.DeathRecipient deathRecipient;
+
+        ManagerObserverEntry(IBinder binder, IBinder.DeathRecipient deathRecipient) {
+            this.binder = binder;
+            this.deathRecipient = deathRecipient;
+        }
+    }
+
+    private final CopyOnWriteArrayList<ManagerObserverEntry> managerObservers = new CopyOnWriteArrayList<>();
+    private final AtomicInteger pendingObserverEvents = new AtomicInteger(0);
+    private final Runnable notifyObserversRunnable = this::flushManagerObservers;
 
     private static final long MANAGER_RECHECK_INTERVAL_MS = 2000;
 
@@ -500,7 +518,6 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             return;
         }
 
-        ServerLog.mark("attachApplication from " + requestPackageName);
         int apiVersion = args.getInt(ATTACH_APPLICATION_API_VERSION, -1);
 
         int callingPid = Binder.getCallingPid();
@@ -515,24 +532,39 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         }
 
         isManager = Objects.equals(MANAGER_APPLICATION_ID, requestPackageName);
+        if (isManager && managerAttachLogged.compareAndSet(false, true)) {
+            ServerLog.mark("manager attached");
+        }
 
         // The existing client is taken, not just looked for: asking whether one is there and
         // adding one only when there is not left clientRecord null for a client that was already
         // registered, and the reply below dereferences it. A second attach from the same process
         // - a client that reconnected without its pid changing - threw that NPE before the
         // permission answer was written.
+        boolean newlyAdded = false;
         clientRecord = clientManager.findClient(callingUid, callingPid);
         if (clientRecord == null) {
             synchronized (this) {
                 clientRecord = clientManager.findClient(callingUid, callingPid);
                 if (clientRecord == null) {
                     clientRecord = clientManager.addClient(callingUid, callingPid, application, requestPackageName, apiVersion);
+                    newlyAdded = clientRecord != null;
                 }
             }
             if (clientRecord == null) {
                 LOGGER.w("Add client failed");
                 return;
             }
+        }
+
+        if (newlyAdded && !isManager) {
+            final IBinder clientBinder = application.asBinder();
+            try {
+                clientBinder.linkToDeath(() ->
+                        notifyManagerObservers(ServerConstants.MANAGER_OBSERVER_EVENT_CLIENT_CHANGED), 0);
+            } catch (RemoteException ignored) {
+            }
+            notifyManagerObservers(ServerConstants.MANAGER_OBSERVER_EVENT_CLIENT_CHANGED);
         }
 
         LOGGER.d("attachApplication: %s %d %d", requestPackageName, callingUid, callingPid);
@@ -637,36 +669,36 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             }
         }
 
+        List<String> uidPackages = null;
         if (!onetime) {
             if (packages.isEmpty()) {
-                packages.addAll(Android17Compat.getPackagesForUidNoThrow(requestUid));
+                uidPackages = Android17Compat.getPackagesForUidNoThrow(requestUid);
+                packages.addAll(uidPackages);
             }
             configManager.update(requestUid, packages, ConfigManager.MASK_PERMISSION, allowed ? ConfigManager.FLAG_ALLOWED : ConfigManager.FLAG_DENIED);
         }
 
         if (!onetime && allowed) {
             int userId = UserHandleCompat.getUserId(requestUid);
+            List<String> targetPackages = uidPackages != null
+                    ? uidPackages
+                    : Android17Compat.getPackagesForUidNoThrow(requestUid);
 
-            for (String packageName : Android17Compat.getPackagesForUidNoThrow(requestUid)) {
+            for (String packageName : targetPackages) {
                 PackageInfo pi = Android17Compat.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS, userId);
                 if (pi == null || !containsPermission(pi.requestedPermissions, PERMISSION)) {
                     continue;
                 }
 
-                int deviceId = 0;//Context.DEVICE_ID_DEFAULT
                 // The answer is reported rather than assumed: a permission that was asked for
                 // and never changed has to say so, or the app that asked is told it worked.
-                if (allowed) {
-                    if (!Android17Compat.grantRuntimePermission(packageName, PERMISSION, userId)) {
-                        LOGGER.w("could not grant %s to %s", PERMISSION, packageName);
-                    }
-                } else {
-                    if (!Android17Compat.revokeRuntimePermission(packageName, PERMISSION, userId)) {
-                        LOGGER.w("could not revoke %s from %s", PERMISSION, packageName);
-                    }
+                if (!Android17Compat.grantRuntimePermission(packageName, PERMISSION, userId)) {
+                    LOGGER.w("could not grant %s to %s", PERMISSION, packageName);
                 }
             }
         }
+
+        notifyManagerObservers(ServerConstants.MANAGER_OBSERVER_EVENT_PERMISSION_CHANGED);
     }
 
     private int  getFlagsForUidInternal(int uid, int mask, boolean allowRuntimePermission) {
@@ -757,6 +789,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         }
 
         configManager.update(uid, packages, mask, value);
+        notifyManagerObservers(ServerConstants.MANAGER_OBSERVER_EVENT_PERMISSION_CHANGED);
     }
 
     private void onPermissionRevoked(String packageName) {
@@ -801,6 +834,12 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                         && containsPermission(pi.requestedPermissions, PERMISSION));
 
                 if (isCandidate) {
+                    // Trim heavy fields the manager apps list does not inspect before marshaling
+                    // across Binder so large app lists stay compact in IPC buffers and heap.
+                    pi.requestedPermissions = null;
+                    pi.requestedPermissionsFlags = null;
+                    pi.permissions = null;
+                    pi.applicationInfo.metaData = null;
                     list.add(pi);
                 }
             }
@@ -836,10 +875,78 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
         try {
             Process.killProcess(pid);
+            notifyManagerObservers(ServerConstants.MANAGER_OBSERVER_EVENT_CLIENT_CHANGED);
             return true;
         } catch (Throwable tr) {
             LOGGER.w(tr, "Could not stop client process %d for uid %d", pid, uid);
             return false;
+        }
+    }
+
+    private void registerManagerObserver(@Nullable IBinder observer) {
+        if (observer == null) return;
+        unregisterManagerObserver(observer);
+        while (managerObservers.size() >= 8) {
+            ManagerObserverEntry oldest = managerObservers.remove(0);
+            try {
+                oldest.binder.unlinkToDeath(oldest.deathRecipient, 0);
+            } catch (Throwable ignored) {
+            }
+        }
+        IBinder.DeathRecipient recipient = () -> unregisterManagerObserver(observer);
+        try {
+            observer.linkToDeath(recipient, 0);
+            managerObservers.add(new ManagerObserverEntry(observer, recipient));
+        } catch (RemoteException ignored) {
+        }
+    }
+
+    private void unregisterManagerObserver(@Nullable IBinder observer) {
+        if (observer == null) return;
+        for (ManagerObserverEntry entry : managerObservers) {
+            if (entry.binder == observer) {
+                managerObservers.remove(entry);
+                try {
+                    entry.binder.unlinkToDeath(entry.deathRecipient, 0);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void notifyManagerObservers(int events) {
+        if (managerObservers.isEmpty() || events == 0) return;
+        int prev;
+        int next;
+        do {
+            prev = pendingObserverEvents.get();
+            next = prev | events;
+        } while (!pendingObserverEvents.compareAndSet(prev, next));
+        if (prev == 0) {
+            mainHandler.postDelayed(notifyObserversRunnable, 80L);
+        }
+    }
+
+    private void flushManagerObservers() {
+        int events = pendingObserverEvents.getAndSet(0);
+        if (events == 0 || managerObservers.isEmpty()) return;
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInt(events);
+            for (ManagerObserverEntry entry : managerObservers) {
+                try {
+                    data.setDataPosition(0);
+                    entry.binder.transact(
+                            ServerConstants.MANAGER_OBSERVER_TRANSACTION_ON_CHANGED,
+                            data,
+                            null,
+                            IBinder.FLAG_ONEWAY);
+                } catch (RemoteException e) {
+                    unregisterManagerObserver(entry.binder);
+                }
+            }
+        } finally {
+            data.recycle();
         }
     }
 
@@ -932,6 +1039,25 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             }
             reply.writeNoException();
             reply.writeIntArray(flagsOut != null ? flagsOut : new int[0]);
+            return true;
+        }
+        if (code == ServerConstants.BINDER_TRANSACTION_registerManagerObserver) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            boolean registered = false;
+            if (isManagerAppId(Binder.getCallingUid())) {
+                registerManagerObserver(data.readStrongBinder());
+                registered = true;
+            }
+            reply.writeNoException();
+            reply.writeInt(registered ? 1 : 0);
+            return true;
+        }
+        if (code == ServerConstants.BINDER_TRANSACTION_unregisterManagerObserver) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            if (isManagerAppId(Binder.getCallingUid())) {
+                unregisterManagerObserver(data.readStrongBinder());
+            }
+            reply.writeNoException();
             return true;
         }
         return super.onTransact(code, data, reply, flags);

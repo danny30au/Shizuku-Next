@@ -30,6 +30,12 @@ public class ServerConstants {
     public static final int BINDER_TRANSACTION_stopClientProcess = 10003;
     public static final int BINDER_TRANSACTION_getClientProcessesCompact = 10004;
     public static final int BINDER_TRANSACTION_getFlagsForUids = 10005;
+    public static final int BINDER_TRANSACTION_registerManagerObserver = 10006;
+    public static final int BINDER_TRANSACTION_unregisterManagerObserver = 10007;
+
+    public static final int MANAGER_OBSERVER_TRANSACTION_ON_CHANGED = 1;
+    public static final int MANAGER_OBSERVER_EVENT_CLIENT_CHANGED = 1;
+    public static final int MANAGER_OBSERVER_EVENT_PERMISSION_CHANGED = 1 << 1;
 
     public static final String KEY_CLIENT_PROCESS_UID = "client_process_uid";
     public static final String KEY_CLIENT_PROCESS_PID = "client_process_pid";

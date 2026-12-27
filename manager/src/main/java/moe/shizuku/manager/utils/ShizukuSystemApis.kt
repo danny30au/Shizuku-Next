@@ -1,7 +1,9 @@
 package moe.shizuku.manager.utils
 
+import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.os.RemoteException
 import android.os.SystemClock
 import java.lang.reflect.Field
@@ -123,6 +125,13 @@ object ShizukuSystemApis {
         }
     }
 
+    fun invalidateUsersCache() {
+        synchronized(users) {
+            users.clear()
+            usersAt = 0L
+        }
+    }
+
     fun getUsersOrNull(): List<UserInfoCompat>? = readUsersFromShell()
 
     fun getUserInfo(userId: Int): UserInfoCompat {
@@ -182,6 +191,15 @@ object ShizukuSystemApis {
     fun getInstalledPackagesAsShellOrNull(flags: Long, userId: Int): List<PackageInfo>? {
         if (!ShizukuStateMachine.isRunning()) return null
         return InstalledPackagesCompat.getInstalledPackagesFromService(flags, userId)
+    }
+
+    fun queryIntentActivitiesAsShellOrNull(
+        intent: Intent,
+        flags: Long,
+        userId: Int
+    ): List<ResolveInfo>? {
+        if (!ShizukuStateMachine.isRunning()) return null
+        return InstalledPackagesCompat.queryIntentActivitiesFromService(intent, null, flags, userId)
     }
 
     /**

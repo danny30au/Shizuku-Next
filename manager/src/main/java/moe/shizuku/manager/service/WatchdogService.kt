@@ -290,12 +290,17 @@ class WatchdogService : Service() {
     private fun startRecoveryLoop() {
         serviceScope.launch {
             while (isActive) {
+                val startMethod = ShizukuSettings.getStartMethod()
+                val adbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled()
+                val hasClassicTcpPort = EnvironmentUtils.getAdbTcpPort() > 0
+                val isTelevision = EnvironmentUtils.isTelevision()
+                val hasWifi = EnvironmentUtils.isWifiConnected()
                 val skipWithoutWifi = WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
-                    startMethod = ShizukuSettings.getStartMethod(),
-                    hasWifi = EnvironmentUtils.isWifiConnected(),
-                    isAdbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled(),
-                    hasClassicTcpPort = EnvironmentUtils.getAdbTcpPort() > 0,
-                    isTelevision = EnvironmentUtils.isTelevision()
+                    startMethod = startMethod,
+                    hasWifi = hasWifi,
+                    isAdbWifiOverhauled = adbWifiOverhauled,
+                    hasClassicTcpPort = hasClassicTcpPort,
+                    isTelevision = isTelevision
                 )
                 val serverRunning = ShizukuStateMachine.isRunning()
                 val manuallyStopped = ShizukuSettings.getManuallyStopped()
@@ -324,9 +329,9 @@ class WatchdogService : Service() {
                     val skipNow = WatchdogNetworkPolicy.shouldSkipBlindPollWithoutWifi(
                         startMethod = ShizukuSettings.getStartMethod(),
                         hasWifi = false,
-                        isAdbWifiOverhauled = EnvironmentUtils.isAdbWifiOverhauled(),
+                        isAdbWifiOverhauled = adbWifiOverhauled,
                         hasClassicTcpPort = EnvironmentUtils.getAdbTcpPort() > 0,
-                        isTelevision = EnvironmentUtils.isTelevision()
+                        isTelevision = isTelevision
                     )
                     if (skipNow) {
                         pendingRestart = true

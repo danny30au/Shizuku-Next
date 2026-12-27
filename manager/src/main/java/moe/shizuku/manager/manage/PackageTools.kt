@@ -265,9 +265,7 @@ object PackageTools {
         }
 
         val running = ShizukuStateMachine.isRunning()
-        // Every user's launcher entries, so a work copy is answered for its own user and not
-        // for a personal app that happens to have the same name.
-        val launchable = InstalledPackages.launchableKeys()
+        val hasLauncher = InstalledPackages.hasLauncher(context, packageName, userId)
 
         return AppDetail(
             packageName = packageName,
@@ -296,15 +294,7 @@ object PackageTools {
             enabled = ai?.enabled ?: false,
             firstInstall = info.firstInstallTime,
             lastUpdate = info.lastUpdateTime,
-            hasLauncher = if (launchable != null) {
-                FirewallKey.of(userId, packageName) in launchable
-            } else {
-                // Without a shell only this app's user can be asked, and only when it is the one
-                // the copy belongs to.
-                userId == UserHandleCompat.myUserId() &&
-                    runCatching { pm.getLaunchIntentForPackage(packageName) != null }
-                        .getOrDefault(false)
-            },
+            hasLauncher = hasLauncher,
             permissions = permissionsOf(pm, info),
             ops = if (running) readOps(context, packageName, userId) else emptyList(),
             bucket = if (running) readBucket(context, packageName, userId) else null,

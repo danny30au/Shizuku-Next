@@ -1,9 +1,14 @@
 package rikka.shizuku.server.util;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.ResolveInfo;
 import android.os.Build;
+import android.os.DeadObjectException;
 import android.util.Log;
+
+import androidx.annotation.Nullable;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -28,6 +33,8 @@ public final class InstalledPackagesCompat {
     private static volatile Method sListSliceGetListMethod;
     private static volatile BinderCompat.ResolvedMethod sGetInstalledPackages13Plus;
     private static volatile BinderCompat.ResolvedMethod sGetInstalledPackagesLegacy;
+    private static volatile BinderCompat.ResolvedMethod sQueryIntentActivities13Plus;
+    private static volatile BinderCompat.ResolvedMethod sQueryIntentActivitiesLegacy;
 
     private static final Class<?>[][] SIG_INSTALLED_13_PLUS = {
             {long.class, int.class},
@@ -37,6 +44,15 @@ public final class InstalledPackagesCompat {
     private static final Class<?>[][] SIG_INSTALLED_LEGACY = {
             {int.class, int.class},
             {long.class, int.class}
+    };
+    private static final Class<?>[][] SIG_QUERY_INTENT_13_PLUS = {
+            {Intent.class, String.class, long.class, int.class},
+            {Intent.class, String.class, long.class, int.class, int.class},
+            {Intent.class, String.class, int.class, int.class}
+    };
+    private static final Class<?>[][] SIG_QUERY_INTENT_LEGACY = {
+            {Intent.class, String.class, int.class, int.class},
+            {Intent.class, String.class, long.class, int.class}
     };
 
     private InstalledPackagesCompat() {
@@ -67,6 +83,91 @@ public final class InstalledPackagesCompat {
             return viaHiddenService(flags, userId);
         } catch (Throwable e) {
             Log.w(TAG, "getInstalledPackages from the package manager service failed", e);
+            return null;
+        }
+    }
+
+    /**
+     * Queries matching activities directly from `IPackageManager` (wrapped as shell in the manager
+     * process), returning null if the Binder query itself failed so callers can fall back.
+     */
+    @Nullable
+    public static List<ResolveInfo> queryIntentActivitiesFromService(
+            Intent intent, @Nullable String resolvedType, long flags, int userId) {
+        if (intent == null) {
+            return Collections.emptyList();
+        }
+        try {
+            Object packageManager = getPackageManager();
+            if (packageManager == null) {
+                return null;
+            }
+
+            BinderCompat.Invocation outcome;
+            if (Build.VERSION.SDK_INT >= ANDROID_13) {
+                BinderCompat.ResolvedMethod resolved = sQueryIntentActivities13Plus;
+                if (resolved == null || resolved.ownerClass != packageManager.getClass()) {
+                    resolved = BinderCompat.resolveFirst(
+                            packageManager, "queryIntentActivities", SIG_QUERY_INTENT_13_PLUS);
+                    sQueryIntentActivities13Plus = resolved;
+                }
+                if (resolved != null) {
+                    switch (resolved.variant) {
+                        case 0:
+                            outcome = BinderCompat.invokeResolved(
+                                    resolved.method, packageManager, intent, resolvedType, flags, userId);
+                            break;
+                        case 1:
+                            outcome = BinderCompat.invokeResolved(
+                                    resolved.method, packageManager, intent, resolvedType, flags, 0, userId);
+                            break;
+                        default:
+                            outcome = BinderCompat.invokeResolved(
+                                    resolved.method, packageManager, intent, resolvedType, (int) flags, userId);
+                            break;
+                    }
+                } else {
+                    outcome = BinderCompat.invokeFirst(
+                            packageManager,
+                            "queryIntentActivities",
+                            new Object[]{intent, resolvedType, flags, userId},
+                            new Object[]{intent, resolvedType, flags, 0, userId},
+                            new Object[]{intent, resolvedType, (int) flags, userId}
+                    );
+                }
+            } else {
+                BinderCompat.ResolvedMethod resolved = sQueryIntentActivitiesLegacy;
+                if (resolved == null || resolved.ownerClass != packageManager.getClass()) {
+                    resolved = BinderCompat.resolveFirst(
+                            packageManager, "queryIntentActivities", SIG_QUERY_INTENT_LEGACY);
+                    sQueryIntentActivitiesLegacy = resolved;
+                }
+                if (resolved != null) {
+                    outcome = resolved.variant == 0
+                            ? BinderCompat.invokeResolved(
+                                    resolved.method, packageManager, intent, resolvedType, (int) flags, userId)
+                            : BinderCompat.invokeResolved(
+                                    resolved.method, packageManager, intent, resolvedType, flags, userId);
+                } else {
+                    outcome = BinderCompat.invokeFirst(
+                            packageManager,
+                            "queryIntentActivities",
+                            new Object[]{intent, resolvedType, (int) flags, userId},
+                            new Object[]{intent, resolvedType, flags, userId}
+                    );
+                }
+            }
+
+            if (outcome.thrown instanceof DeadObjectException) {
+                clearCachedPackageManager();
+                return null;
+            }
+            if (outcome.thrown != null || !outcome.ran) {
+                return null;
+            }
+            return extractSliceList(outcome.result, "ResolveInfoList");
+        } catch (Throwable e) {
+            Log.w(TAG, "queryIntentActivities from the package manager service failed", e);
             return null;
         }
     }
@@ -177,6 +278,9 @@ public final class InstalledPackagesCompat {
         }
 
         if (outcome.thrown != null) {
+            if (outcome.thrown instanceof DeadObjectException) {
+                clearCachedPackageManager();
+            }
             if (outcome.thrown instanceof ReflectiveOperationException) {
                 throw (ReflectiveOperationException) outcome.thrown;
             }
@@ -192,17 +296,22 @@ public final class InstalledPackagesCompat {
             throw new NoSuchMethodException("No matching IPackageManager.getInstalledPackages overload");
         }
 
-        Object result = outcome.result;
+        return extractSliceList(outcome.result, "PackageInfoList");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> List<T> extractSliceList(Object result, String listClassHint)
+            throws ReflectiveOperationException {
         if (result == null) {
             return Collections.emptyList();
         }
         if (result instanceof List) {
-            return (List<PackageInfo>) result;
+            return (List<T>) result;
         }
 
         Class<?> resultClass = result.getClass();
         String resultClassName = resultClass.getName();
-        if (resultClassName.startsWith(PARCELED_LIST_SLICE) || resultClassName.contains("PackageInfoList")) {
+        if (resultClassName.startsWith(PARCELED_LIST_SLICE) || resultClassName.contains(listClassHint)) {
             Method getList = (resultClass == sLastListSliceClass) ? sListSliceGetListMethod : null;
             if (getList == null) {
                 getList = resultClass.getMethod("getList");
@@ -210,10 +319,17 @@ public final class InstalledPackagesCompat {
                 sLastListSliceClass = resultClass;
             }
             Object list = invoke(getList, result);
-            return list == null ? Collections.emptyList() : (List<PackageInfo>) list;
+            return list == null ? Collections.emptyList() : (List<T>) list;
         }
 
-        throw new IllegalStateException("Unsupported getInstalledPackages return type: " + resultClassName);
+        throw new IllegalStateException("Unsupported slice return type: " + resultClassName);
+    }
+
+    private static void clearCachedPackageManager() {
+        synchronized (InstalledPackagesCompat.class) {
+            sPackageManagerServiceHolder = null;
+            sPackageManagerGetMethod = null;
+        }
     }
 
     private static Object getPackageManager() throws ReflectiveOperationException {

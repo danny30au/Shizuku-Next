@@ -1,12 +1,13 @@
 package moe.shizuku.manager.manage
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.content.Intent
+import android.os.SystemClock
 import moe.shizuku.manager.utils.Diag
-import moe.shizuku.manager.utils.ShizukuSystemApis
 import moe.shizuku.manager.utils.ShizukuStateMachine
+import moe.shizuku.manager.utils.ShizukuSystemApis
 import moe.shizuku.manager.utils.UserHandleCompat
 import moe.shizuku.manager.utils.runShellCommand
 
@@ -37,6 +38,24 @@ class RemovedPackageInfo(val removedUser: Int) : PackageInfo()
 object InstalledPackages {
 
     private const val TAG = "InstalledPackages"
+    private const val CACHE_TTL_MS = 20_000L
+    private const val MAX_CACHED_FLAGS = 2
+
+    private data class CachedPackages(val cachedAt: Long, val list: List<PackageInfo>)
+    private data class CachedLaunchables(val cachedAt: Long, val keys: Set<String>)
+
+    private val cacheLock = Any()
+    private val packagesCache = HashMap<Int, CachedPackages>(4)
+    private var launchableCache: CachedLaunchables? = null
+    private var launchableKeysCache: CachedLaunchables? = null
+
+    fun invalidateCache() {
+        synchronized(cacheLock) {
+            packagesCache.clear()
+            launchableCache = null
+            launchableKeysCache = null
+        }
+    }
 
     /**
      * The installed packages matching [flags] for every Android user, from the shell when it is
@@ -70,6 +89,14 @@ object InstalledPackages {
     private fun shellAllUsers(flags: Int): List<PackageInfo> {
         if (!ShizukuStateMachine.isRunning()) return emptyList()
 
+        val now = SystemClock.elapsedRealtime()
+        synchronized(cacheLock) {
+            val cached = packagesCache[flags]
+            if (cached != null && now - cached.cachedAt <= CACHE_TTL_MS) {
+                return cached.list
+            }
+        }
+
         val seen = mutableSetOf<String>()
         val packages = mutableListOf<PackageInfo>()
         ShizukuSystemApis.getUsers().forEach { user ->
@@ -89,6 +116,18 @@ object InstalledPackages {
                 }
                 if (seen.add("${pi.packageName}#$uid")) packages += pi
             }
+        }
+
+        if (packages.isNotEmpty()) {
+            val snapshot = packages.toList()
+            synchronized(cacheLock) {
+                if (!packagesCache.containsKey(flags) && packagesCache.size >= MAX_CACHED_FLAGS) {
+                    val oldestKey = packagesCache.minByOrNull { it.value.cachedAt }?.key
+                    if (oldestKey != null) packagesCache.remove(oldestKey)
+                }
+                packagesCache[flags] = CachedPackages(SystemClock.elapsedRealtime(), snapshot)
+            }
+            return snapshot
         }
         return packages
     }
@@ -122,102 +161,153 @@ object InstalledPackages {
      * this app runs there too.
      */
     private val LauncherCategories = listOf(
-        "android.intent.category.LAUNCHER",
-        "android.intent.category.LEANBACK_LAUNCHER"
+        Intent.CATEGORY_LAUNCHER,
+        Intent.CATEGORY_LEANBACK_LAUNCHER
     )
 
-    /**
-     * The packages with something in the launcher, or null when there is no shell to ask.
-     *
-     * The same visibility filter applies to this question as to the list itself, and it fails the
-     * same way: `getLaunchIntentForPackage` answers null for a package this app cannot see, so
-     * every app the shell handed over would be filed as one with no launcher icon - which is what
-     * "hidden" means in these lists. Forty apps wearing a label that is not true is worse than the
-     * list being short.
-     *
-     * One command for the whole device rather than a question per app, which is also the cheaper
-     * way round: the per-app version was two calls for each of eight hundred packages.
-     */
-    fun launchable(): Set<String>? {
-        if (!ShizukuStateMachine.isRunning()) return null
-
-        val found = mutableSetOf<String>()
+    private fun queryLauncherPackagesViaBinder(
+        userId: Int,
+        targetPackage: String? = null
+    ): List<String>? {
+        val found = ArrayList<String>()
         var readAny = false
-        LauncherCategories.forEach { category ->
+        for (category in LauncherCategories) {
+            val intent = Intent(Intent.ACTION_MAIN).addCategory(category)
+            if (targetPackage != null) intent.setPackage(targetPackage)
+            val resolved = ShizukuSystemApis.queryIntentActivitiesAsShellOrNull(intent, 0L, userId)
+                ?: continue
+            readAny = true
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: ri.resolvePackageName
+                if (!pkg.isNullOrEmpty()) {
+                    found += pkg
+                }
+            }
+        }
+        return if (readAny) found else null
+    }
+
+    private fun readLaunchablesForUser(userId: Int): List<String>? {
+        queryLauncherPackagesViaBinder(userId)?.let { return it }
+
+        val found = ArrayList<String>()
+        var readAny = false
+        for (category in LauncherCategories) {
             val command = "cmd package query-activities --brief" +
-                " -a android.intent.action.MAIN -c $category"
+                " -a android.intent.action.MAIN -c $category --user $userId"
             val output = runShellCommand(command)
-            if (output != null) {
-                readAny = true
-                for (line in output.lineSequence()) {
-                    val trimmed = line.trim()
-                    val slash = trimmed.indexOf('/')
-                    if (slash > 0) {
-                        val pkg = trimmed.substring(0, slash)
-                        if (pkg.isNotEmpty()) {
-                            found += pkg
-                        }
+            if (output == null) {
+                Diag.warn(TAG, "no launcher entries for user $userId from $category")
+                continue
+            }
+            readAny = true
+            for (line in output.lineSequence()) {
+                val trimmed = line.trim()
+                val slash = trimmed.indexOf('/')
+                if (slash > 0) {
+                    val pkg = trimmed.substring(0, slash)
+                    if (pkg.isNotEmpty()) {
+                        found += pkg
                     }
                 }
             }
         }
-
         return if (readAny) found else null
     }
 
     /**
+     * The packages with something in the launcher, or null when there is no shell to ask.
+     */
+    fun launchable(): Set<String>? {
+        if (!ShizukuStateMachine.isRunning()) return null
+
+        val now = SystemClock.elapsedRealtime()
+        synchronized(cacheLock) {
+            val cached = launchableCache
+            if (cached != null && now - cached.cachedAt <= CACHE_TTL_MS) {
+                return cached.keys
+            }
+        }
+
+        val pkgs = readLaunchablesForUser(UserHandleCompat.myUserId()) ?: return null
+        val snapshot = pkgs.toSet()
+        synchronized(cacheLock) {
+            launchableCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
+        }
+        return snapshot
+    }
+
+    /**
      * The launcher entries of every user, keyed the way a stored mode is keyed.
-     *
-     * [launchable] asks for the user the command runs as, because `cmd package query-activities`
-     * answers for that user unless it is told otherwise. A work profile is a second user, so its
-     * apps were all missing from that answer, and the rotation list - which keeps only the apps
-     * that can come to the front - showed the personal copy of an app and never the work one.
-     *
-     * A package name on its own does not tell the two copies apart, so this returns the
-     * [FirewallKey] the saved rotation modes use.
      */
     fun launchableKeys(): Set<String>? {
         if (!ShizukuStateMachine.isRunning()) return null
 
-        val found = mutableSetOf<String>()
-        var readAny = false
-        ShizukuSystemApis.getUsers().forEach { user ->
-            LauncherCategories.forEach categoryLoop@ { category ->
-                val command = "cmd package query-activities --brief" +
-                    " -a android.intent.action.MAIN -c $category --user ${user.id}"
-                // One user whose query fails must not hide the entries the other users gave:
-                // the list keeps what it could read, and is only unknown when nothing worked.
-                val output = runShellCommand(command)
-                if (output == null) {
-                    Diag.warn(TAG, "no launcher entries for user ${user.id} from $category")
-                    return@categoryLoop
-                }
-                readAny = true
-
-                for (line in output.lineSequence()) {
-                    val trimmed = line.trim()
-                    val slash = trimmed.indexOf('/')
-                    if (slash > 0) {
-                        val pkg = trimmed.substring(0, slash)
-                        if (pkg.isNotEmpty()) {
-                            found += FirewallKey.of(user.id, pkg)
-                        }
-                    }
-                }
+        val now = SystemClock.elapsedRealtime()
+        synchronized(cacheLock) {
+            val cached = launchableKeysCache
+            if (cached != null && now - cached.cachedAt <= CACHE_TTL_MS) {
+                return cached.keys
             }
         }
 
-        return if (readAny) found else null
+        val found = HashSet<String>()
+        var readAny = false
+        ShizukuSystemApis.getUsers().forEach { user ->
+            val pkgs = readLaunchablesForUser(user.id) ?: return@forEach
+            readAny = true
+            for (pkg in pkgs) {
+                found += FirewallKey.of(user.id, pkg)
+            }
+        }
+
+        if (!readAny) return null
+        val snapshot = found.toSet()
+        synchronized(cacheLock) {
+            launchableKeysCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
+        }
+        return snapshot
+    }
+
+    /**
+     * Checks whether a single ([userId], [packageName]) has a launcher activity without scanning
+     * every user when the full cache is not already warm.
+     */
+    fun hasLauncher(context: Context, packageName: String, userId: Int): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(cacheLock) {
+            val cached = launchableKeysCache
+            if (cached != null && now - cached.cachedAt <= CACHE_TTL_MS) {
+                return FirewallKey.of(userId, packageName) in cached.keys
+            }
+        }
+
+        if (ShizukuStateMachine.isRunning()) {
+            queryLauncherPackagesViaBinder(userId, targetPackage = packageName)?.let { matches ->
+                return matches.isNotEmpty()
+            }
+            launchableKeys()?.let { keys ->
+                return FirewallKey.of(userId, packageName) in keys
+            }
+        }
+
+        if (userId != UserHandleCompat.myUserId()) return false
+        val pm = context.packageManager
+        return runCatching {
+            pm.getLaunchIntentForPackage(packageName) != null ||
+                pm.queryIntentActivities(
+                    Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+                        .setPackage(packageName),
+                    0
+                ).isNotEmpty()
+        }.getOrDefault(false)
     }
 
     /**
      * The apps of [apps] with nothing in the launcher, keyed the way a stored mode is keyed.
      *
-     * Asked of the shell where it can be, and one package at a time only when it cannot - the
-     * fallback is what this did everywhere before, and it is wrong in the same way for the same
-     * reason. The rows are keyed by [FirewallKey] rather than by name: a work profile has its own
-     * launcher entries, so a work-only app was being marked hidden because the personal copy's
-     * entries were the only ones asked for.
+     * Asked of the shell where it can be, and one package at a time only when it cannot.
      */
     fun launcherless(context: Context, apps: List<PackageInfo>): Set<String> {
         val launchable = launchableKeys()

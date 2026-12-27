@@ -104,7 +104,11 @@ import moe.shizuku.manager.ui.component.StatusChip
 import moe.shizuku.manager.ui.component.stripHtmlTags
 import moe.shizuku.manager.ui.component.WatchSearchField
 import moe.shizuku.manager.ui.theme.LocalWatch
+import android.os.SystemClock
+import java.util.concurrent.atomic.AtomicLong
+import androidx.compose.runtime.rememberUpdatedState
 import moe.shizuku.manager.utils.ShizukuStateMachine
+import rikka.shizuku.server.ServerConstants
 
 /**
  * The Shizuku half of the filter: whether this app is allowed to use the service.
@@ -172,6 +176,10 @@ fun AppsScreen(
     var expandedProcessUid by remember { mutableStateOf<Int?>(null) }
     var pendingStopProcess by remember { mutableStateOf<ClientProcessInfo?>(null) }
 
+    val scope = rememberCoroutineScope()
+    val currentAll by rememberUpdatedState(all)
+    val lastLocalMutationAt = remember { AtomicLong(0L) }
+
     // The list comes from the server, so it has to be re-read when that comes or goes
     // (and the answer while it is down is "there is nothing to list", not an empty page).
     DisposableEffect(Unit) {
@@ -180,6 +188,39 @@ fun AppsScreen(
         }
         ShizukuStateMachine.addListener(listener)
         onDispose { ShizukuStateMachine.removeListener(listener) }
+    }
+
+    DisposableEffect(active, running) {
+        if (!active || !running) {
+            return@DisposableEffect onDispose {}
+        }
+        val observer: (Int) -> Unit = { events ->
+            if (SystemClock.elapsedRealtime() - lastLocalMutationAt.get() > 350L) {
+                if ((events and ServerConstants.MANAGER_OBSERVER_EVENT_PERMISSION_CHANGED) != 0) {
+                    scope.launch {
+                        derivedFor = null
+                        refreshKey++
+                    }
+                } else if ((events and ServerConstants.MANAGER_OBSERVER_EVENT_CLIENT_CHANGED) != 0) {
+                    scope.launch {
+                        val pkgs = currentAll
+                        if (pkgs.isNotEmpty()) {
+                            val procs = withContext(Dispatchers.IO) {
+                                val uidSet = HashSet<Int>(pkgs.size)
+                                for (pkg in pkgs) {
+                                    pkg.applicationInfo?.uid?.let { uidSet.add(it) }
+                                }
+                                if (uidSet.isEmpty()) emptyMap()
+                                else AuthorizationManager.getClientProcesses(uidSet.toIntArray()).groupBy { it.uid }
+                            }
+                            clientProcessesByUid = procs
+                        }
+                    }
+                }
+            }
+        }
+        AuthorizationManager.addObserver(observer)
+        onDispose { AuthorizationManager.removeObserver(observer) }
     }
 
     // Read once per version: either when this is the tab on screen, or once the app has
@@ -337,7 +378,6 @@ fun AppsScreen(
     }
 
     val selectionMode = selected.isNotEmpty()
-    val scope = rememberCoroutineScope()
     // Remembered for the whole screen rather than per batch, so a second batch replaces
     // the first offer to undo instead of stacking snackbars.
     val snackbarHostState = remember { SnackbarHostState() }
@@ -348,6 +388,7 @@ fun AppsScreen(
 
     fun stopProcess(process: ClientProcessInfo) {
         pendingStopProcess = null
+        lastLocalMutationAt.set(SystemClock.elapsedRealtime())
         scope.launch {
             val stopped = withContext(Dispatchers.IO) {
                 AuthorizationManager.stopClientProcess(process.uid, process.pid)
@@ -372,6 +413,7 @@ fun AppsScreen(
     fun updateGrant(pi: PackageInfo, grant: Boolean) {
         val uid = pi.applicationInfo?.uid ?: return
         val key = pi.rowKey()
+        lastLocalMutationAt.set(SystemClock.elapsedRealtime())
         if (!grant) {
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
@@ -390,6 +432,7 @@ fun AppsScreen(
         val host = activity ?: return
         scope.launch {
             if (!GrantAuthenticator.authenticate(host)) return@launch
+            lastLocalMutationAt.set(SystemClock.elapsedRealtime())
             val result = withContext(Dispatchers.IO) {
                 runCatching { AuthorizationManager.grant(pi.packageName, uid) }
             }
@@ -414,6 +457,7 @@ fun AppsScreen(
         scope.launch {
             val host = activity ?: return@launch
             if (grant && !GrantAuthenticator.authenticate(host)) return@launch
+            lastLocalMutationAt.set(SystemClock.elapsedRealtime())
             val limited = withContext(Dispatchers.IO) {
                 var limited = false
                 for (pi in apps) {
@@ -443,6 +487,7 @@ fun AppsScreen(
             if (result == SnackbarResult.ActionPerformed) {
                 // Turning a revoke back into a grant is a new grant, so it is authenticated too.
                 if (!grant && !GrantAuthenticator.authenticate(host)) return@launch
+                lastLocalMutationAt.set(SystemClock.elapsedRealtime())
                 // Back the other way, over the same apps.
                 withContext(Dispatchers.IO) {
                     for (pi in apps) {

@@ -3,7 +3,9 @@ package moe.shizuku.manager.authorization
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.os.Binder
 import android.os.Bundle
+import android.os.IBinder
 import android.os.Parcel
 import moe.shizuku.manager.BuildConfig
 import moe.shizuku.manager.Manifest
@@ -13,6 +15,7 @@ import rikka.shizuku.server.ServerConstants
 import rikka.parcelablelist.ParcelableListSlice
 import rikka.shizuku.Shizuku
 import java.util.*
+import java.util.concurrent.CopyOnWriteArraySet
 
 /** One process that attached to the Shizuku service. */
 data class ClientProcessInfo(
@@ -28,6 +31,101 @@ object AuthorizationManager {
     private const val FLAG_ALLOWED = 1 shl 1
     private const val FLAG_DENIED = 1 shl 2
     private const val MASK_PERMISSION = FLAG_ALLOWED or FLAG_DENIED
+
+    private val observerListeners = CopyOnWriteArraySet<(Int) -> Unit>()
+    private val observerLock = Any()
+    @Volatile
+    private var observerRegistered = false
+    @Volatile
+    private var binderHooksInstalled = false
+
+    private val localObserverBinder: Binder = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == ServerConstants.MANAGER_OBSERVER_TRANSACTION_ON_CHANGED) {
+                val events = data.readInt()
+                for (listener in observerListeners) {
+                    runCatching { listener(events) }
+                }
+                return true
+            }
+            return super.onTransact(code, data, reply, flags)
+        }
+    }
+
+    private fun ensureBinderHooksInstalled() {
+        if (binderHooksInstalled) return
+        synchronized(observerLock) {
+            if (binderHooksInstalled) return
+            binderHooksInstalled = true
+            Shizuku.addBinderDeadListener {
+                observerRegistered = false
+            }
+            Shizuku.addBinderReceivedListenerSticky {
+                if (observerListeners.isNotEmpty()) {
+                    ensureObserverRegistered()
+                }
+            }
+        }
+    }
+
+    private fun ensureObserverRegistered() {
+        val binder = Shizuku.getBinder() ?: return
+        synchronized(observerLock) {
+            if (observerRegistered || observerListeners.isEmpty()) return
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
+                data.writeStrongBinder(localObserverBinder)
+                val handled = binder.transact(
+                    ServerConstants.BINDER_TRANSACTION_registerManagerObserver, data, reply, 0
+                )
+                if (handled && reply.dataSize() > 0) {
+                    reply.readException()
+                    observerRegistered = reply.readInt() == 1
+                }
+            } catch (e: Throwable) {
+                LOGGER.w(e, "registerManagerObserver")
+            } finally {
+                reply.recycle()
+                data.recycle()
+            }
+        }
+    }
+
+    private fun unregisterObserverIfIdle() {
+        synchronized(observerLock) {
+            if (!observerRegistered || observerListeners.isNotEmpty()) return
+            observerRegistered = false
+            val binder = Shizuku.getBinder() ?: return
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken("moe.shizuku.server.IShizukuService")
+                data.writeStrongBinder(localObserverBinder)
+                binder.transact(
+                    ServerConstants.BINDER_TRANSACTION_unregisterManagerObserver, data, reply, IBinder.FLAG_ONEWAY
+                )
+            } catch (_: Throwable) {
+            } finally {
+                reply.recycle()
+                data.recycle()
+            }
+        }
+    }
+
+    fun addObserver(listener: (Int) -> Unit) {
+        ensureBinderHooksInstalled()
+        observerListeners.add(listener)
+        ensureObserverRegistered()
+    }
+
+    fun removeObserver(listener: (Int) -> Unit) {
+        observerListeners.remove(listener)
+        if (observerListeners.isEmpty()) {
+            unregisterObserverIfIdle()
+        }
+    }
 
     private fun getApplications(userId: Int): List<PackageInfo> {
         val binder = Shizuku.getBinder() ?: throw IllegalStateException("Binder is not received")

@@ -2,17 +2,22 @@ package moe.shizuku.manager
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
 import com.topjohnwu.superuser.Shell
 import moe.shizuku.manager.files.PrivilegedFiles
 import moe.shizuku.manager.ktx.logd
 import moe.shizuku.manager.ktx.isUserUnlockedCompat
 import moe.shizuku.manager.manage.Activities
+import moe.shizuku.manager.manage.InstalledPackages
 import moe.shizuku.manager.manage.LabSwitch
 import moe.shizuku.manager.manage.Logcat
 import moe.shizuku.manager.manage.SwitchIcon
@@ -33,6 +38,8 @@ import moe.shizuku.manager.utils.BootTimeline
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.MemoryTrimPolicy
 import moe.shizuku.manager.utils.SharedHttpClient
+import moe.shizuku.manager.utils.ShizukuStateMachine
+import moe.shizuku.manager.utils.ShizukuSystemApis
 import moe.shizuku.manager.worker.UpdateCheckWorker
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
@@ -180,6 +187,33 @@ class ShizukuApplication : Application() {
         Shizuku.addBinderReceivedListener { refreshAutostartWidget() }
         refreshAutostartWidget()
 
+        ShizukuStateMachine.addListener { state ->
+            InstalledPackages.invalidateCache()
+            if (state != ShizukuStateMachine.State.RUNNING) {
+                ShizukuSystemApis.invalidateUsersCache()
+            }
+        }
+        val packageReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                InstalledPackages.invalidateCache()
+            }
+        }
+        val packageFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addDataScheme("package")
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                context,
+                packageReceiver,
+                packageFilter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+
         // An activity launched through the assistant is swapped out and swapped back within a
         // couple of seconds, and the only way that goes wrong for good is the process dying in
         // between. The backup is on disk for exactly that, and this is the only thing that reads
@@ -244,6 +278,8 @@ class ShizukuApplication : Application() {
         SwitchIcon.clearCache()
         NetworkModeTileIcon.clearCache()
         Logcat.clearIdleBuffer()
+        InstalledPackages.invalidateCache()
+        ShizukuSystemApis.invalidateUsersCache()
         SharedHttpClient.evictIdleConnections()
         if (PrivilegedFiles.isBound()) {
             thread(name = "privileged-files-close") { PrivilegedFiles.closeIfIdle() }

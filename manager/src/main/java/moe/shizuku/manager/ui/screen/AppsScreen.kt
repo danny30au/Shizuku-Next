@@ -212,7 +212,9 @@ fun AppsScreen(
                                     pkg.applicationInfo?.uid?.let { uidSet.add(it) }
                                 }
                                 if (uidSet.isEmpty()) emptyMap()
-                                else AuthorizationManager.getClientProcesses(uidSet.toIntArray()).groupBy { it.uid }
+                                else AuthorizationManager.getClientProcesses(uidSet.toIntArray())
+                                    .filter { it.allowed }
+                                    .groupBy { it.uid }
                             }
                             clientProcessesByUid = procs
                         }
@@ -248,7 +250,9 @@ fun AppsScreen(
             val procs = if (uidSet.isEmpty()) {
                 emptyMap()
             } else {
-                AuthorizationManager.getClientProcesses(uidSet.toIntArray()).groupBy { it.uid }
+                AuthorizationManager.getClientProcesses(uidSet.toIntArray())
+                    .filter { it.allowed }
+                    .groupBy { it.uid }
             }
             pkgs to procs
         }
@@ -306,7 +310,7 @@ fun AppsScreen(
             }
             val result = HashSet<String>()
             for ((uid, processes) in clientProcessesByUid) {
-                if (processes.any { it.allowed }) {
+                if (processes.isNotEmpty()) {
                     val key = keyByUid[uid]
                     if (key != null && key !in permanentGrantedKeys) {
                         result.add(key)
@@ -345,9 +349,9 @@ fun AppsScreen(
     }
     val hasWork = personalCount < all.size
 
-    val shown = remember(
-        all, query, sort.order, filter, kind,
-        userPackages, systemPackages, disabledPackages, launcherless, grantedKeys
+    val baseSorted = remember(
+        all, query, sort.order, kind,
+        userPackages, systemPackages, disabledPackages, launcherless
     ) {
         val q = query.trim()
         val byKind = when (kind) {
@@ -359,15 +363,10 @@ fun AppsScreen(
             ManageFilter.PERSONAL -> all.filter { it.isPersonalProfile() }
             ManageFilter.WORK -> all.filterNot { it.isPersonalProfile() }
         }
-        val byFilter = when (filter) {
-            AppFilter.ALL -> byKind
-            AppFilter.GRANTED -> byKind.filter { it.rowKey() in grantedKeys }
-            AppFilter.REVOKED -> byKind.filter { it.rowKey() !in grantedKeys }
-        }
         val filtered = if (q.isBlank()) {
-            byFilter
+            byKind
         } else {
-            byFilter.filter {
+            byKind.filter {
                 appLabel(pm, it).contains(q, ignoreCase = true) ||
                     it.packageName.contains(q, ignoreCase = true)
             }
@@ -375,6 +374,14 @@ fun AppsScreen(
         // The two timestamps the package manager keeps: when it was installed, and when the
         // APK was last replaced. They differ for anything that has been updated.
         filtered.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val shown = remember(baseSorted, filter, grantedKeys) {
+        when (filter) {
+            AppFilter.ALL -> baseSorted
+            AppFilter.GRANTED -> baseSorted.filter { it.rowKey() in grantedKeys }
+            AppFilter.REVOKED -> baseSorted.filter { it.rowKey() !in grantedKeys }
+        }
     }
 
     val selectionMode = selected.isNotEmpty()
@@ -401,7 +408,7 @@ fun AppsScreen(
             val remaining = clientProcessesByUid[process.uid].orEmpty()
                 .filterNot { it.pid == process.pid }
             clientProcessesByUid = clientProcessesByUid + (process.uid to remaining)
-            if (remaining.none { it.allowed }) expandedProcessUid = null
+            if (remaining.isEmpty()) expandedProcessUid = null
             version++
         }
     }
@@ -917,12 +924,7 @@ fun AppsScreen(
                 // revokes the temporary grant as well as the permanent one.
                 val granted = permanentGranted || oneTime
                 val isSelected = rowKey in selected
-                val processes = if (uid >= 0) {
-                    val uidProcesses = clientProcessesByUid[uid]
-                    if (uidProcesses.isNullOrEmpty()) emptyList() else uidProcesses.filter { it.allowed }
-                } else {
-                    emptyList()
-                }
+                val processes = if (uid >= 0) clientProcessesByUid[uid].orEmpty() else emptyList()
 
                 SegmentedCard(
                     // A selected row tints its card, so a multi-select pass reads at a

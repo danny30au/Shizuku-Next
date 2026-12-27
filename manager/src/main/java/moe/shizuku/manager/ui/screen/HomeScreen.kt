@@ -73,7 +73,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -1214,8 +1214,12 @@ private fun StatusSummaryCard(
                 )
             }
             if (canChoose) {
-                val turn by animateFloatAsState(if (expanded) 180f else 0f, label = "otherMethodsChevron")
-                Icon(Icons.Rounded.ExpandMore, stringResource(R.string.home_choose_start_method), Modifier.rotate(turn))
+                val turn = animateFloatAsState(if (expanded) 180f else 0f, label = "otherMethodsChevron")
+                Icon(
+                    Icons.Rounded.ExpandMore,
+                    stringResource(R.string.home_choose_start_method),
+                    Modifier.graphicsLayer { rotationZ = turn.value }
+                )
             }
         }
     }

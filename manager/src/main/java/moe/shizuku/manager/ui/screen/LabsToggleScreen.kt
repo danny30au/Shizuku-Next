@@ -492,9 +492,9 @@ fun LabsToggleScreen(
     // filter a row belongs to.
     val hasWork = personalCount < apps.size
 
-    val shown = remember(
-        apps, blocked, launcherless, systemPackages, userPackages, disabledPackages,
-        query, filter, kind, pinned, sort.order, sort.keepInPlace
+    val baseSorted = remember(
+        apps, launcherless, systemPackages, userPackages, disabledPackages,
+        query, kind, sort.order
     ) {
         val byKind = if (feature.userAppsOnly) {
             apps.filter { it.packageName in userPackages }
@@ -507,34 +507,43 @@ fun LabsToggleScreen(
             ManageFilter.PERSONAL -> apps.filter { it.isPersonalProfile() }
             ManageFilter.WORK -> apps.filterNot { it.isPersonalProfile() }
         }
-        val byState = when (filter) {
-            ToggleFilter.ALL -> byKind
-            ToggleFilter.BLOCKED -> byKind.filter { slotKey(it) in blocked }
-            ToggleFilter.ALLOWED -> byKind.filter { slotKey(it) !in blocked }
-        }
         val trimmed = query.trim()
         val searched = if (trimmed.isBlank()) {
-            byState
+            byKind
         } else {
-            byState.filter {
+            byKind.filter {
                 appLabel(pm, it).contains(trimmed, ignoreCase = true) ||
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        // Bucket by group in O(N) slotKey() lookups instead of running up to three full sorts.
-        // Group priority matches the two stable passes:
-        // keepInPlace: pinned -> unpinned
-        // !keepInPlace: (blocked & pinned) -> (blocked & !pinned) -> (!blocked & pinned) -> (!blocked & !pinned)
+        searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val shown = remember(baseSorted, blocked, filter, pinned, sort.keepInPlace) {
+        // baseSorted already follows sort.order, so filtering and bucketing in a single O(N) pass
+        // preserves sort.order inside every bucket without running another comparator pass.
+        if (filter == ToggleFilter.ALL && sort.keepInPlace && pinned.isEmpty()) {
+            return@remember baseSorted
+        }
         if (sort.keepInPlace) {
-            val (pinnedApps, unpinnedApps) = searched.partition { slotKey(it) in pinned }
-            if (pinnedApps.isEmpty()) {
-                unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
-            } else if (unpinnedApps.isEmpty()) {
-                pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
-            } else {
-                ArrayList<PackageInfo>(searched.size).apply {
-                    addAll(pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
-                    addAll(unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+            val pinnedApps = ArrayList<PackageInfo>()
+            val unpinnedApps = ArrayList<PackageInfo>()
+            for (pi in baseSorted) {
+                val key = slotKey(pi)
+                val matchesFilter = when (filter) {
+                    ToggleFilter.ALL -> true
+                    ToggleFilter.BLOCKED -> key in blocked
+                    ToggleFilter.ALLOWED -> key !in blocked
+                }
+                if (!matchesFilter) continue
+                if (key in pinned) pinnedApps.add(pi) else unpinnedApps.add(pi)
+            }
+            when {
+                pinnedApps.isEmpty() -> unpinnedApps
+                unpinnedApps.isEmpty() -> pinnedApps
+                else -> ArrayList<PackageInfo>(pinnedApps.size + unpinnedApps.size).apply {
+                    addAll(pinnedApps)
+                    addAll(unpinnedApps)
                 }
             }
         } else {
@@ -542,9 +551,15 @@ fun LabsToggleScreen(
             val blockedUnpinned = ArrayList<PackageInfo>()
             val otherPinned = ArrayList<PackageInfo>()
             val otherUnpinned = ArrayList<PackageInfo>()
-            for (pi in searched) {
+            for (pi in baseSorted) {
                 val key = slotKey(pi)
                 val isBlocked = key in blocked
+                val matchesFilter = when (filter) {
+                    ToggleFilter.ALL -> true
+                    ToggleFilter.BLOCKED -> isBlocked
+                    ToggleFilter.ALLOWED -> !isBlocked
+                }
+                if (!matchesFilter) continue
                 val isPinned = key in pinned
                 when {
                     isBlocked && isPinned -> blockedPinned.add(pi)
@@ -553,11 +568,13 @@ fun LabsToggleScreen(
                     else -> otherUnpinned.add(pi)
                 }
             }
-            ArrayList<PackageInfo>(searched.size).apply {
-                if (blockedPinned.isNotEmpty()) addAll(blockedPinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
-                if (blockedUnpinned.isNotEmpty()) addAll(blockedUnpinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
-                if (otherPinned.isNotEmpty()) addAll(otherPinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
-                if (otherUnpinned.isNotEmpty()) addAll(otherUnpinned.sortedForDisplay(sort.order) { appLabel(pm, it) })
+            ArrayList<PackageInfo>(
+                blockedPinned.size + blockedUnpinned.size + otherPinned.size + otherUnpinned.size
+            ).apply {
+                addAll(blockedPinned)
+                addAll(blockedUnpinned)
+                addAll(otherPinned)
+                addAll(otherUnpinned)
             }
         }
     }

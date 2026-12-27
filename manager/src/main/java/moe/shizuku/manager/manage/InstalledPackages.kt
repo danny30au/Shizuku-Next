@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import java.util.Collections
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.ShizukuSystemApis
@@ -119,7 +120,7 @@ object InstalledPackages {
         }
 
         if (packages.isNotEmpty()) {
-            val snapshot = packages.toList()
+            val snapshot = Collections.unmodifiableList(packages)
             synchronized(cacheLock) {
                 if (!packagesCache.containsKey(flags) && packagesCache.size >= MAX_CACHED_FLAGS) {
                     val oldestKey = packagesCache.minByOrNull { it.value.cachedAt }?.key
@@ -262,7 +263,7 @@ object InstalledPackages {
         }
 
         if (!readAny) return null
-        val snapshot = found.toSet()
+        val snapshot = Collections.unmodifiableSet(found)
         synchronized(cacheLock) {
             launchableKeysCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
         }

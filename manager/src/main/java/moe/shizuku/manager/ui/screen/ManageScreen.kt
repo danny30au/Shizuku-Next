@@ -311,9 +311,9 @@ fun ManageScreen(
         derivedFor = version
     }
 
-    val shown = remember(
+    val baseSorted = remember(
         apps, query, sort.order, filter,
-        systemPackages, userPackages, disabledPackages, launcherless, pinned
+        systemPackages, userPackages, disabledPackages, launcherless
     ) {
         val byFilter = when (filter) {
             ManageFilter.ALL -> apps
@@ -333,18 +333,26 @@ fun ManageScreen(
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        // Partition pinned vs unpinned once in O(N) instead of sorting twice and computing
-        // firewallKey() O(N log N) times, preserving sort.order within each group.
-        val (pinnedApps, unpinnedApps) = filtered.partition { it.firewallKey() in pinned }
-        if (pinnedApps.isEmpty()) {
-            unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
-        } else if (unpinnedApps.isEmpty()) {
-            pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+        filtered.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val shown = remember(baseSorted, pinned) {
+        if (pinned.isEmpty()) {
+            baseSorted
         } else {
-            val combined = ArrayList<PackageInfo>(filtered.size)
-            combined.addAll(pinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
-            combined.addAll(unpinnedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
-            combined
+            // baseSorted already follows sort.order, so partitioning in O(N) preserves order
+            // inside both pinned and unpinned groups without another comparator pass.
+            val (pinnedApps, unpinnedApps) = baseSorted.partition { it.firewallKey() in pinned }
+            if (pinnedApps.isEmpty()) {
+                unpinnedApps
+            } else if (unpinnedApps.isEmpty()) {
+                pinnedApps
+            } else {
+                ArrayList<PackageInfo>(baseSorted.size).apply {
+                    addAll(pinnedApps)
+                    addAll(unpinnedApps)
+                }
+            }
         }
     }
 

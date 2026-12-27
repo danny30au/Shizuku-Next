@@ -169,29 +169,34 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
         onDispose { ShizukuStateMachine.removeListener(listener) }
     }
 
-    val shown = remember(apps, forced, query, showOnlyForced, sort.order, sort.keepInPlace) {
-        val byState = if (showOnlyForced) apps.filter { it.firewallKey() in forced } else apps
+    val baseSorted = remember(apps, query, sort.order) {
         val trimmed = query.trim()
         val searched = if (trimmed.isBlank()) {
-            byState
+            apps
         } else {
-            byState.filter {
+            apps.filter {
                 appLabel(pm, it).contains(trimmed, ignoreCase = true) ||
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        if (sort.keepInPlace) {
-            searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
+        searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val shown = remember(baseSorted, forced, showOnlyForced, sort.keepInPlace) {
+        if (showOnlyForced) {
+            baseSorted.filter { it.firewallKey() in forced }
+        } else if (sort.keepInPlace) {
+            baseSorted
         } else {
-            val (forcedApps, otherApps) = searched.partition { it.firewallKey() in forced }
+            val (forcedApps, otherApps) = baseSorted.partition { it.firewallKey() in forced }
             if (forcedApps.isEmpty()) {
-                otherApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+                otherApps
             } else if (otherApps.isEmpty()) {
-                forcedApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+                forcedApps
             } else {
-                ArrayList<PackageInfo>(searched.size).apply {
-                    addAll(forcedApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
-                    addAll(otherApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                ArrayList<PackageInfo>(baseSorted.size).apply {
+                    addAll(forcedApps)
+                    addAll(otherApps)
                 }
             }
         }

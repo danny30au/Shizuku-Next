@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -43,7 +42,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -68,7 +68,7 @@ import java.util.Locale
  * the same list about different questions, and they should not drift apart.
  */
 
-private const val MAX_APP_LABEL_CACHE_ENTRIES = 512
+private const val MAX_APP_LABEL_CACHE_ENTRIES = 1024
 
 private val appLabelCacheLock = Any()
 @Volatile
@@ -130,10 +130,12 @@ fun AppFilterChip(
     onClick: () -> Unit
 ) {
     Surface(
+        selected = selected,
+        onClick = onClick,
         modifier = modifier
             .heightIn(min = 34.dp)
-            .clip(MaterialTheme.shapes.large)
-            .selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = onClick),
+            .semantics { role = Role.Tab },
+        enabled = enabled,
         shape = MaterialTheme.shapes.large,
         color = if (selected) {
             MaterialTheme.colorScheme.secondaryContainer
@@ -604,19 +606,21 @@ internal fun clearAppIconCache() {
 @Composable
 fun AppIcon(pi: PackageInfo) {
     val pm = LocalContext.current.applicationContext.packageManager
+    val iconPx = with(LocalDensity.current) { 40.dp.roundToPx().coerceIn(48, 96) }
     val key = pi.rowKey()
-    val cached = remember(key) { appIconCache.get(key) }
-    val bitmap by produceState<ImageBitmap?>(cached, key) {
+    val cacheKey = if (iconPx == 96) key else "$key@$iconPx"
+    val cached = remember(cacheKey) { appIconCache.get(cacheKey) }
+    val bitmap by produceState<ImageBitmap?>(cached, cacheKey, iconPx) {
         if (value != null) return@produceState
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                pi.applicationInfo?.loadIcon(pm)?.toBitmap(96, 96)?.apply {
+                pi.applicationInfo?.loadIcon(pm)?.toBitmap(iconPx, iconPx)?.apply {
                     prepareToDraw()
                 }?.asImageBitmap()
             }.getOrNull()
         }
         if (loaded != null) {
-            appIconCache.put(key, loaded)
+            appIconCache.put(cacheKey, loaded)
             value = loaded
         }
     }
@@ -630,18 +634,20 @@ fun AppIcon(pi: PackageInfo) {
 @Composable
 fun AppIcon(packageName: String) {
     val pm = LocalContext.current.applicationContext.packageManager
-    val cached = remember(packageName) { appIconCache.get(packageName) }
-    val bitmap by produceState<ImageBitmap?>(cached, packageName) {
+    val iconPx = with(LocalDensity.current) { 40.dp.roundToPx().coerceIn(48, 96) }
+    val cacheKey = if (iconPx == 96) packageName else "$packageName@$iconPx"
+    val cached = remember(cacheKey) { appIconCache.get(cacheKey) }
+    val bitmap by produceState<ImageBitmap?>(cached, cacheKey, iconPx) {
         if (value != null) return@produceState
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
-                pm.getApplicationIcon(packageName).toBitmap(96, 96).apply {
+                pm.getApplicationIcon(packageName).toBitmap(iconPx, iconPx).apply {
                     prepareToDraw()
                 }.asImageBitmap()
             }.getOrNull()
         }
         if (loaded != null) {
-            appIconCache.put(packageName, loaded)
+            appIconCache.put(cacheKey, loaded)
             value = loaded
         }
     }

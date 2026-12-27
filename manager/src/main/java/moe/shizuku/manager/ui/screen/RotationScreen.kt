@@ -187,33 +187,34 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 
-    val shown = remember(apps, modes, query, showOnlyConfigured, sort.order, sort.keepInPlace) {
-        val byState = if (showOnlyConfigured) {
-            apps.filter { it.firewallKey() in modes }
-        } else {
-            apps
-        }
+    val baseSorted = remember(apps, query, sort.order) {
         val trimmed = query.trim()
         val searched = if (trimmed.isBlank()) {
-            byState
+            apps
         } else {
-            byState.filter {
+            apps.filter {
                 appLabel(pm, it).contains(trimmed, ignoreCase = true) ||
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        if (sort.keepInPlace) {
-            searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
+        searched.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val shown = remember(baseSorted, modes, showOnlyConfigured, sort.keepInPlace) {
+        if (showOnlyConfigured) {
+            baseSorted.filter { it.firewallKey() in modes }
+        } else if (sort.keepInPlace) {
+            baseSorted
         } else {
-            val (configuredApps, otherApps) = searched.partition { it.firewallKey() in modes }
+            val (configuredApps, otherApps) = baseSorted.partition { it.firewallKey() in modes }
             if (configuredApps.isEmpty()) {
-                otherApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+                otherApps
             } else if (otherApps.isEmpty()) {
-                configuredApps.sortedForDisplay(sort.order) { appLabel(pm, it) }
+                configuredApps
             } else {
-                ArrayList<PackageInfo>(searched.size).apply {
-                    addAll(configuredApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
-                    addAll(otherApps.sortedForDisplay(sort.order) { appLabel(pm, it) })
+                ArrayList<PackageInfo>(baseSorted.size).apply {
+                    addAll(configuredApps)
+                    addAll(otherApps)
                 }
             }
         }

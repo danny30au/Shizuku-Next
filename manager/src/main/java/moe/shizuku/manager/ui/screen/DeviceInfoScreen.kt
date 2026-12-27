@@ -618,6 +618,8 @@ private fun Chart(values: List<Float>, colour: Color, caption: String, detail: S
                 )
             }
 
+            val line = remember { Path() }
+            val area = remember { Path() }
             Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -634,28 +636,32 @@ private fun Chart(values: List<Float>, colour: Color, caption: String, detail: S
                             val span = (high - low).takeIf { it > 0.5f } ?: 1f
                             val stepX = size.width / (values.size - 1)
 
-                            fun point(index: Int): Offset {
-                                val value = values[index]
-                                val y = size.height - ((value - low) / span) * size.height
-                                return Offset(index * stepX, y.coerceIn(0f, size.height))
-                            }
+                            fun yAt(index: Int): Float =
+                                (size.height - ((values[index] - low) / span) * size.height)
+                                    .coerceIn(0f, size.height)
 
-                            val line = Path().apply {
-                                moveTo(point(0).x, point(0).y)
-                                for (i in 1 until values.size) lineTo(point(i).x, point(i).y)
+                            val y0 = yAt(0)
+                            var yLast = y0
+                            line.rewind()
+                            area.rewind()
+                            line.moveTo(0f, y0)
+                            area.moveTo(0f, size.height)
+                            area.lineTo(0f, y0)
+                            for (i in 1 until values.size) {
+                                val x = i * stepX
+                                val y = yAt(i)
+                                line.lineTo(x, y)
+                                area.lineTo(x, y)
+                                yLast = y
                             }
-                            val area = Path().apply {
-                                moveTo(0f, size.height)
-                                lineTo(point(0).x, point(0).y)
-                                for (i in 1 until values.size) lineTo(point(i).x, point(i).y)
-                                lineTo(size.width, size.height)
-                                close()
-                            }
+                            area.lineTo(size.width, size.height)
+                            area.close()
+
                             val areaColor = colour.copy(alpha = 0.18f)
                             val stroke = Stroke(width = 2.dp.toPx())
                             val circleRadius = 3.dp.toPx()
-                            val p0 = point(0)
-                            val pLast = point(values.size - 1)
+                            val p0 = Offset(0f, y0)
+                            val pLast = Offset((values.size - 1) * stepX, yLast)
 
                             onDrawBehind {
                                 drawPath(area, areaColor)

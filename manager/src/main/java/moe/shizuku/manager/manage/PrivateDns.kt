@@ -201,6 +201,12 @@ object PrivateDns {
     @Volatile
     private var cachedProfilesRaw: String? = null
 
+    @Synchronized
+    internal fun clearCache() {
+        cachedProfiles = null
+        cachedProfilesRaw = null
+    }
+
     /** The saved profiles, in the order they were stored. */
     @Synchronized
     fun profiles(): List<Profile> {

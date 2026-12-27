@@ -55,6 +55,7 @@ import moe.shizuku.manager.ui.component.televisionEnterOnRight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -119,7 +120,7 @@ fun ModuleRepoScreen(
     var sort by remember { mutableStateOf(RepoSort.load()) }
     var sortDialog by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
-    var releases by remember { mutableStateOf<Map<String, Release?>>(emptyMap()) }
+    val releases = remember { mutableStateMapOf<String, Release?>() }
     val loadingReleases = remember { mutableSetOf<String>() }
     var installing by remember { mutableStateOf<String?>(null) }
 
@@ -318,7 +319,7 @@ fun ModuleRepoScreen(
                                                 } catch (_: Throwable) {
                                                     null
                                                 }
-                                                releases = releases + (repo.fullName to release)
+                                                releases[repo.fullName] = release
                                             } finally {
                                                 loadingReleases.remove(repo.fullName)
                                             }

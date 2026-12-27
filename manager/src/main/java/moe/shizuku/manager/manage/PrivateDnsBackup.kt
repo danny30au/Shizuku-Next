@@ -266,15 +266,13 @@ object PrivateDnsBackup {
         return item
     }
 
-    private val ISO_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat =
-            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("UTC")
-            }
+    private val ISO_FORMAT = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
     }
 
-    private fun isoTimestamp(millis: Long): String =
-        ISO_FORMAT.get()!!.format(Date(millis))
+    private fun isoTimestamp(millis: Long): String = synchronized(ISO_FORMAT) {
+        ISO_FORMAT.format(Date(millis))
+    }
 
     private val LEGACY_ROOT_KEYS = setOf("a", "b", "c", "d", "e", "f")
     private val LEGACY_ENTRY_KEYS = setOf("a", "b", "c", "d", "e", "f")

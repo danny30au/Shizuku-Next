@@ -179,6 +179,7 @@ fun AppsScreen(
     val scope = rememberCoroutineScope()
     val currentAll by rememberUpdatedState(all)
     val lastLocalMutationAt = remember { AtomicLong(0L) }
+    var derivedFor by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
 
     // The list comes from the server, so it has to be re-read when that comes or goes
     // (and the answer while it is down is "there is nothing to list", not an empty page).
@@ -266,7 +267,6 @@ fun AppsScreen(
     // are two grants, and a granted personal copy says nothing about its work copy.
     var permanentGrantedKeys by remember { mutableStateOf(emptySet<String>()) }
     var launcherless by remember { mutableStateOf(emptySet<String>()) }
-    var derivedFor by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
     LaunchedEffect(all, version, active, warmUp) {
         if ((!active && !warmUp) || all.isEmpty()) {
             permanentGrantedKeys = emptySet()

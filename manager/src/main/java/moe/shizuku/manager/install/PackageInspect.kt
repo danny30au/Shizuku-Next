@@ -240,7 +240,7 @@ object PackageInspect {
         }
     }
 
-    private const val COPY_CHUNK = 256 * 1024
+    private const val COPY_CHUNK = 64 * 1024
 
     /** Android's version numbering beside the number itself, for the one line that wants both. */
     fun androidName(sdk: Int): String = when (sdk) {

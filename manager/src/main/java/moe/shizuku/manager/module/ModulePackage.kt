@@ -62,7 +62,23 @@ object ModulePackage {
         // Windows-style absolute names, and drive letters: not paths this ever means to write.
         if (name.length >= 2 && name[1] == ':') return false
 
-        return name.split('/', '\\').none { it == ".." }
+        return !hasParentSegment(name)
+    }
+
+    private fun hasParentSegment(name: String): Boolean {
+        var start = 0
+        val len = name.length
+        while (start <= len) {
+            var end = start
+            while (end < len && name[end] != '/' && name[end] != '\\') {
+                end++
+            }
+            if (end - start == 2 && name[start] == '.' && name[start + 1] == '.') {
+                return true
+            }
+            start = end + 1
+        }
+        return false
     }
 
     /** Whether a directory entry of this name is a script, which has its own size limit. */

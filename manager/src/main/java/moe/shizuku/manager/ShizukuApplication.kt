@@ -20,6 +20,7 @@ import moe.shizuku.manager.manage.Activities
 import moe.shizuku.manager.manage.InstalledPackages
 import moe.shizuku.manager.manage.LabSwitch
 import moe.shizuku.manager.manage.Logcat
+import moe.shizuku.manager.manage.PrivateDns
 import moe.shizuku.manager.manage.SwitchIcon
 import moe.shizuku.manager.module.ModuleCatalog
 import moe.shizuku.manager.receiver.UserUnlockedStarter
@@ -40,6 +41,7 @@ import moe.shizuku.manager.utils.MemoryTrimPolicy
 import moe.shizuku.manager.utils.SharedHttpClient
 import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.ShizukuSystemApis
+import moe.shizuku.manager.utils.UpdateHelper
 import moe.shizuku.manager.worker.UpdateCheckWorker
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 import rikka.shizuku.Shizuku
@@ -275,6 +277,8 @@ class ShizukuApplication : Application() {
         clearRepoBannerCache()
         clearCatalogAvatarCache()
         ModuleCatalog.clearReleaseCache()
+        UpdateHelper.clearCache()
+        PrivateDns.clearCache()
         SwitchIcon.clearCache()
         NetworkModeTileIcon.clearCache()
         Logcat.clearIdleBuffer()

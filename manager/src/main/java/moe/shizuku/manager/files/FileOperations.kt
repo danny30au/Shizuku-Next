@@ -57,12 +57,13 @@ object FileOperations {
         cancelled: () -> Boolean
     ): Outcome = run("copy") {
         val jobs = plan(paths, into)
-        val scale = jobs.fold(Scale(0, 0)) { acc, (from, _) -> acc + weigh(from, cancelled) }
+        val dirCache = HashMap<String, List<PrivilegedFiles.Entry>>()
+        val scale = jobs.fold(Scale(0, 0)) { acc, (from, _) -> acc + weigh(from, cancelled, dirCache = dirCache) }
         val buffer = ByteArray(Chunk)
         var moved = 0L
         for ((from, to) in jobs) {
             if (cancelled()) return@run Outcome.Cancelled
-            moved += transfer(from, to, moved, scale.bytes, Stage.COPYING, onProgress, cancelled, buffer)
+            moved += transfer(from, to, moved, scale.bytes, Stage.COPYING, onProgress, cancelled, buffer, dirCache = dirCache)
                 ?: return@run Outcome.Cancelled
         }
         Outcome.Done
@@ -81,7 +82,8 @@ object FileOperations {
         cancelled: () -> Boolean
     ): Outcome = run("move") {
         val jobs = plan(paths, into)
-        val weighted = jobs.map { job -> job to weigh(job.first, cancelled) }
+        val dirCache = HashMap<String, List<PrivilegedFiles.Entry>>()
+        val weighted = jobs.map { job -> job to weigh(job.first, cancelled, dirCache = dirCache) }
         val totalBytes = weighted.sumOf { it.second.bytes }
         val buffer = ByteArray(Chunk)
         var moved = 0L
@@ -98,7 +100,7 @@ object FileOperations {
             // Another filesystem, or a rename the platform refused: same work as a copy, with the
             // source taken away afterwards - and only afterwards, so a failed move leaves the
             // file where it was.
-            val copied = transfer(from, to, moved, totalBytes, Stage.MOVING, onProgress, cancelled, buffer)
+            val copied = transfer(from, to, moved, totalBytes, Stage.MOVING, onProgress, cancelled, buffer, dirCache = dirCache)
                 ?: return@run Outcome.Cancelled
             moved += copied
             if (!runCatching { PrivilegedFiles.delete(from) }.isSuccess) {
@@ -134,9 +136,10 @@ object FileOperations {
         val allEntries = ArrayList<CompressItem>()
         var totalBytes = 0L
 
+        val dirCache = HashMap<String, List<PrivilegedFiles.Entry>>()
         for (source in paths) {
             val root = File(source).parent.orEmpty()
-            collect(source, cancelled) { path, directory, size ->
+            collect(source, cancelled, dirCache = dirCache) { path, directory, size ->
                 allEntries.add(CompressItem(path, directory, root))
                 if (!directory) totalBytes += size
             }
@@ -203,7 +206,7 @@ object FileOperations {
                             entryName.contains('\u0000') ||
                             entryName.startsWith("/") ||
                             entryName.startsWith("\\") ||
-                            entryName.split('/', '\\').any { it == ".." }
+                            hasParentSegment(entryName)
                         ) {
                             return@run Outcome.Failed("archive contains an invalid entry name")
                         }
@@ -277,10 +280,11 @@ object FileOperations {
         cancelled: () -> Boolean,
         buffer: ByteArray,
         knownEntry: PrivilegedFiles.Entry? = null,
+        dirCache: MutableMap<String, List<PrivilegedFiles.Entry>>? = null,
         depth: Int = 0
     ): Long? {
         if (depth >= MAX_TREE_DEPTH) return 0L
-        val entry = knownEntry ?: entryOf(from)
+        val entry = knownEntry ?: entryOf(from, dirCache)
         if (entry == null) return if (cancelled()) null else fail(from)
 
         if (!entry.directory) {
@@ -316,6 +320,7 @@ object FileOperations {
                 cancelled,
                 buffer,
                 child,
+                dirCache,
                 depth + 1
             ) ?: return null
             moved += childMoved
@@ -324,8 +329,17 @@ object FileOperations {
     }
 
     /** What the parent believes is at [path], or null when the parent cannot say. */
-    private fun entryOf(path: String): PrivilegedFiles.Entry? = runCatching {
-        PrivilegedFiles.list(File(path).parent ?: "/").firstOrNull { it.name == name(path) }
+    private fun entryOf(
+        path: String,
+        dirCache: MutableMap<String, List<PrivilegedFiles.Entry>>? = null
+    ): PrivilegedFiles.Entry? = runCatching {
+        val parent = File(path).parent ?: "/"
+        val entries = if (dirCache != null) {
+            dirCache.getOrPut(parent) { PrivilegedFiles.list(parent) }
+        } else {
+            PrivilegedFiles.list(parent)
+        }
+        entries.firstOrNull { it.name == name(path) }
     }.getOrNull()
 
     /** A file that vanished between the listing and the copy is a failure, not a silent skip. */
@@ -336,17 +350,18 @@ object FileOperations {
         path: String,
         cancelled: () -> Boolean,
         knownEntry: PrivilegedFiles.Entry? = null,
+        dirCache: MutableMap<String, List<PrivilegedFiles.Entry>>? = null,
         depth: Int = 0
     ): Scale {
         if (cancelled() || depth >= MAX_TREE_DEPTH) return Scale(0, 0)
-        val entry = knownEntry ?: entryOf(path) ?: return Scale(0, 0)
+        val entry = knownEntry ?: entryOf(path, dirCache) ?: return Scale(0, 0)
         if (!entry.directory) return Scale(entry.size, 1)
 
         var scale = Scale(0, 0)
         runCatching {
             for (child in PrivilegedFiles.list(path)) {
                 if (cancelled()) break
-                scale += weigh(join(path, child.name), cancelled, child, depth + 1)
+                scale += weigh(join(path, child.name), cancelled, child, dirCache, depth + 1)
             }
         }
         return scale
@@ -357,18 +372,19 @@ object FileOperations {
         path: String,
         cancelled: () -> Boolean,
         knownEntry: PrivilegedFiles.Entry? = null,
+        dirCache: MutableMap<String, List<PrivilegedFiles.Entry>>? = null,
         depth: Int = 0,
         onEach: (String, Boolean, Long) -> Unit
     ) {
         if (cancelled() || depth >= MAX_TREE_DEPTH) return
-        val entry = knownEntry ?: entryOf(path) ?: return
+        val entry = knownEntry ?: entryOf(path, dirCache) ?: return
         onEach(path, entry.directory, entry.size)
         if (!entry.directory) return
 
         runCatching {
             for (child in PrivilegedFiles.list(path)) {
                 if (cancelled()) break
-                collect(join(path, child.name), cancelled, child, depth + 1, onEach)
+                collect(join(path, child.name), cancelled, child, dirCache, depth + 1, onEach)
             }
         }
     }
@@ -420,6 +436,22 @@ object FileOperations {
     private operator fun Scale.plus(other: Scale) = Scale(bytes + other.bytes, files + other.files)
 
     private fun name(path: String): String = path.substringAfterLast('/')
+
+    private fun hasParentSegment(name: String): Boolean {
+        var start = 0
+        val len = name.length
+        while (start <= len) {
+            var end = start
+            while (end < len && name[end] != '/' && name[end] != '\\') {
+                end++
+            }
+            if (end - start == 2 && name[start] == '.' && name[start + 1] == '.') {
+                return true
+            }
+            start = end + 1
+        }
+        return false
+    }
 
     private fun join(parent: String, child: String): String =
         if (parent.endsWith("/")) parent + child else "$parent/$child"

@@ -444,7 +444,7 @@ object AppInstall {
 
     internal suspend inline fun copyPackage(input: InputStream, size: Long? = null, write: (ByteArray, Int) -> Unit) {
         val job = currentCoroutineContext()
-        val buffer = ByteArray(256 * 1024)
+        val buffer = ByteArray(64 * 1024)
         var copied = 0L
         while (true) {
             job.ensureActive()

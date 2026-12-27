@@ -487,14 +487,15 @@ object AdbModuleManager {
                     .onUnmappableCharacter(CodingErrorAction.REPLACE)
 
                 var total = 0
-                val drained = ByteArray(READ_BUFFER_BYTES)
+                var drained: ByteArray? = null
 
                 while (true) {
                     // At the cap the bytes are read and dropped, so the process never blocks on a full
                     // pipe. Under it, only what is left of the cap is read: the cap is the cap, and no
                     // byte that is kept is read past it.
                     if (total >= ModuleRunLimits.MAX_OUTPUT_BYTES) {
-                        if (input.read(drained) <= 0) break
+                        val sinkBuf = drained ?: ByteArray(READ_BUFFER_BYTES).also { drained = it }
+                        if (input.read(sinkBuf) <= 0) break
                         continue
                     }
 

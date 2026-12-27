@@ -21,8 +21,10 @@ import moe.shizuku.manager.utils.ApkUtils.*
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicLong
 
@@ -68,7 +70,8 @@ object UpdateHelper {
     const val LATEST_RELEASE_URL =
         "https://github.com/$REPOSITORY/releases/latest"
     private const val RELEASES_API_URL =
-        "https://api.github.com/repos/$REPOSITORY/releases"
+        "https://api.github.com/repos/$REPOSITORY/releases?per_page=10"
+    private const val MAX_RELEASE_API_BYTES = 1024 * 1024
 
     private val app = ShizukuApplication.application
     private val appContext = ShizukuApplication.appContext
@@ -146,6 +149,12 @@ object UpdateHelper {
     private var fetchedAt = 0L
     @Volatile
     private var fetchedMode: Int = -1
+
+    internal fun clearCache() {
+        latestRelease = null
+        fetchedAt = 0L
+        fetchedMode = -1
+    }
 
     /**
      * The outcome of one check. Keeping the failure separate from "nothing newer" is what
@@ -405,8 +414,6 @@ object UpdateHelper {
                 .build()
 
         client.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-
             if (!response.isSuccessful) {
                 // An exhausted rate limit comes back as 403 (or 429) with a JSON object
                 // describing the limit rather than the release list, so the body cannot be
@@ -418,6 +425,10 @@ object UpdateHelper {
                     appContext.getString(R.string.update_check_http_error, response.code)
                 )
             }
+
+            val body = response.body?.byteStream()
+                ?.use { readBoundedUtf8(it, MAX_RELEASE_API_BYTES) }
+                .orEmpty()
 
             val releases =
                 try {
@@ -436,6 +447,22 @@ object UpdateHelper {
                     appContext.getString(R.string.update_check_no_release)
                 )
         }
+    }
+
+    private fun readBoundedUtf8(input: InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw UpdateCheckException(appContext.getString(R.string.update_check_failed))
+            }
+            out.write(buf, 0, read)
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun rateLimitMessage(response: Response): String {

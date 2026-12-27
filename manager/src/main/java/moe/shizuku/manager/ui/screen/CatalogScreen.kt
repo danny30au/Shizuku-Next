@@ -132,11 +132,8 @@ private fun withinDays(timestamp: String, days: Int, now: Long): Boolean {
     return now - at in 0L..days * 86_400_000L
 }
 
-private val isoDateFormat = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat =
-        SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+private val isoDateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+    timeZone = TimeZone.getTimeZone("UTC")
 }
 
 /** An ISO 8601 UTC stamp in milliseconds, or null when it is empty or not one. */
@@ -148,7 +145,7 @@ private fun isoMillis(timestamp: String): Long? {
     val whole = timestamp.substringBefore('.').substringBefore('Z') + "Z"
 
     return runCatching {
-        isoDateFormat.get()?.parse(whole)?.time
+        synchronized(isoDateFormat) { isoDateFormat.parse(whole)?.time }
     }.getOrNull()
 }
 

@@ -68,8 +68,6 @@ object AppDataArchive {
         var touched: Boolean = false
     }
 
-    private data class Scale(val bytes: Long, val files: Int)
-
     sealed interface Outcome {
         data class Done(val sections: List<String>) : Outcome
         data class Failed(val message: String) : Outcome
@@ -346,7 +344,7 @@ object AppDataArchive {
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         val name = entry.name
-                        if (name.contains('\u0000') || name.split('/', '\\').any { it == ".." }) {
+                        if (name.contains('\u0000') || hasParentSegment(name)) {
                             return null
                         }
                         if (name == MANIFEST) {
@@ -423,23 +421,20 @@ object AppDataArchive {
         }
     }
 
-    private fun weigh(
-        path: String,
-        cancelled: () -> Boolean,
-        knownEntry: PrivilegedFiles.Entry? = null,
-        depth: Int = 0
-    ): Scale {
-        if (cancelled() || depth >= MAX_TREE_DEPTH) return Scale(0, 0)
-        val entry = knownEntry ?: entryOf(path) ?: throw IOException("$path is no longer there")
-        if (!entry.directory) return Scale(entry.size, 1)
-
-        var scale = Scale(0, 0)
-        for (child in PrivilegedFiles.list(path)) {
-            if (cancelled()) return scale
-            val childScale = weigh(join(path, child.name), cancelled, child, depth + 1)
-            scale = Scale(scale.bytes + childScale.bytes, scale.files + childScale.files)
+    private fun hasParentSegment(name: String): Boolean {
+        var start = 0
+        val len = name.length
+        while (start <= len) {
+            var end = start
+            while (end < len && name[end] != '/' && name[end] != '\\') {
+                end++
+            }
+            if (end - start == 2 && name[start] == '.' && name[start + 1] == '.') {
+                return true
+            }
+            start = end + 1
         }
-        return scale
+        return false
     }
 
     private const val MAX_TREE_DEPTH = 64

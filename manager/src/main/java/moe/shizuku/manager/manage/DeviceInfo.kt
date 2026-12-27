@@ -256,22 +256,30 @@ object DeviceInfo {
     )
 
     fun snapshot(): Snapshot {
-        val batteryDump = runShellCommand("dumpsys battery")
-        val statsDump = runShellCommand("dumpsys batterystats")
-        val chargedDump = runShellCommand("dumpsys batterystats --charged")
-        val cpuDump = runShellCommand("dumpsys cpuinfo")
-        val thermalDump = runShellCommand(THERMAL_COMMAND)
+        // Parse and drop each shell dump immediately so multi-megabyte strings (such as
+        // `dumpsys batterystats`) are eligible for GC before invoking the next command.
+        val (battery, samsung) = run {
+            val batteryDump = runShellCommand("dumpsys battery")
+            battery(batteryDump) to samsung(batteryDump)
+        }
+        val (capacity, history, usage) = run {
+            val statsDump = runShellCommand("dumpsys batterystats")
+            Triple(capacity(statsDump), history(statsDump), usage(statsDump))
+        }
+        val drain = drain(runShellCommand("dumpsys batterystats --charged"))
+        val cpu = cpu(runShellCommand("dumpsys cpuinfo"))
+        val thermal = thermal(runShellCommand(THERMAL_COMMAND))
 
         return Snapshot(
-            battery = battery(batteryDump),
-            samsung = samsung(batteryDump),
-            capacity = capacity(statsDump),
-            history = history(statsDump),
-            drain = drain(chargedDump),
-            usage = usage(statsDump),
+            battery = battery,
+            samsung = samsung,
+            capacity = capacity,
+            history = history,
+            drain = drain,
+            usage = usage,
             system = system(),
-            thermal = thermal(thermalDump),
-            cpu = cpu(cpuDump),
+            thermal = thermal,
+            cpu = cpu,
             shizuku = shizuku()
         )
     }
@@ -435,7 +443,7 @@ object DeviceInfo {
         val cal = Calendar.getInstance()
         val year = cal.get(Calendar.YEAR)
 
-        val samples = mutableListOf<Sample>()
+        val samples = ArrayDeque<Sample>(MAX_HISTORY_SAMPLES + 1)
         var lastLevel: Int? = null
         var lastTemp: Double? = null
         var lastVolt: Int? = null
@@ -491,12 +499,17 @@ object DeviceInfo {
                 continue
             }
 
-            samples += Sample(
-                at = at,
-                level = level,
-                temperatureC = temperature ?: lastTemp,
-                voltageMv = voltage ?: lastVolt,
-                currentUa = current ?: lastCurrent
+            if (samples.size >= MAX_HISTORY_SAMPLES) {
+                samples.removeFirst()
+            }
+            samples.addLast(
+                Sample(
+                    at = at,
+                    level = level,
+                    temperatureC = temperature ?: lastTemp,
+                    voltageMv = voltage ?: lastVolt,
+                    currentUa = current ?: lastCurrent
+                )
             )
             lastLevel = level
             lastTemp = temperature ?: lastTemp
@@ -504,8 +517,10 @@ object DeviceInfo {
             lastCurrent = current ?: lastCurrent
         }
 
-        return samples.takeLast(400)
+        return samples.toList()
     }
+
+    private const val MAX_HISTORY_SAMPLES = 400
 
     private fun twoDigits(s: String, index: Int): Int? {
         val a = s[index] - '0'
@@ -555,16 +570,12 @@ object DeviceInfo {
         }
     }
 
-    private val clockFormat = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm", Locale.US)
-    }
-    private val dayFormat = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d", Locale.US)
-    }
+    private val clockFormat = SimpleDateFormat("HH:mm", Locale.US)
+    private val dayFormat = SimpleDateFormat("MMM d", Locale.US)
 
     /** Formatters the screen reuses, so a timestamp reads the same everywhere. */
-    fun clock(at: Long): String = clockFormat.get()!!.format(Date(at))
-    fun day(at: Long): String = dayFormat.get()!!.format(Date(at))
+    fun clock(at: Long): String = synchronized(clockFormat) { clockFormat.format(Date(at)) }
+    fun day(at: Long): String = synchronized(dayFormat) { dayFormat.format(Date(at)) }
 
     // ---- the rest of the device ---------------------------------------------------
 

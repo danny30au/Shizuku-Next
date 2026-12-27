@@ -46,9 +46,7 @@ object Diag {
      */
     internal const val SEP = '\u001F'
 
-    private val stampFormat = object : ThreadLocal<SimpleDateFormat>() {
-        override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-    }
+    private val stampFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
 
     private val store = DiagStore(
         fileProvider = { File(ShizukuApplication.application.filesDir, FILE_NAME) },
@@ -203,6 +201,7 @@ object Diag {
         "${stamp(entry.at)} ${entry.level} ${entry.tag}: ${entry.message}"
 
     /** `HH:mm:ss.SSS`, the shape a log line wants. */
-    fun stamp(at: Long): String =
-        stampFormat.get()!!.format(Date(at))
+    fun stamp(at: Long): String = synchronized(stampFormat) {
+        stampFormat.format(Date(at))
+    }
 }

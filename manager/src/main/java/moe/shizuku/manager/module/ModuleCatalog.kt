@@ -327,6 +327,7 @@ object ModuleCatalog {
 
     internal fun clearReleaseCache() {
         checkedApps.value = emptyMap()
+        verified.clear()
     }
 
     internal suspend fun checkAppRelease(repo: String, explicit: Boolean = false, refresh: Boolean = false) = withContext(Dispatchers.IO) {

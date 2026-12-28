@@ -35,7 +35,7 @@ fun runShellCommand(cmd: String): String? {
 
     return try {
         runCatching { process.outputStream.close() }
-        val output = process.inputStream.bufferedReader().use { reader ->
+        val output = java.io.InputStreamReader(process.inputStream, Charsets.UTF_8).use { reader ->
             val sb = StringBuilder()
             val buf = CharArray(4096)
             while (sb.length < MAX_OUTPUT_CHARS) {

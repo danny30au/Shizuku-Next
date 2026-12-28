@@ -51,7 +51,7 @@ data class SettingKey(
      */
     val visible: String? = null
 ) {
-    val id: String get() = "$namespace/$name"
+    val id: String = "$namespace/$name"
 }
 
 /**
@@ -162,12 +162,20 @@ object Hiding {
     const val ACTION_RESTORE_HIDING = "moe.shizuku.manager.action.RESTORE_HIDING"
     const val ACTION_RESUME_HIDING = "moe.shizuku.manager.action.RESUME_HIDING"
 
+    private val OWNER_ORIGINALS_PREFS = Array(Signal.entries.size) {
+        "$PREF_PREFIX_ORIGINALS${Signal.entries[it].name}"
+    }
+
+    private val APPS_PREFS = Array(Signal.entries.size) {
+        "$PREF_PREFIX_APPS${Signal.entries[it].name}"
+    }
+
     private fun originalsPref(signal: Signal, userId: Int) =
         // The owner keeps the old name, so a record written before this change is still found.
-        if (userId == UserHandleCompat.myUserId()) "$PREF_PREFIX_ORIGINALS${signal.name}"
+        if (userId == UserHandleCompat.myUserId()) OWNER_ORIGINALS_PREFS[signal.ordinal]
         else "${PREF_PREFIX_ORIGINALS}${signal.name}_$userId"
 
-    private fun appsPref(signal: Signal) = "$PREF_PREFIX_APPS${signal.name}"
+    private fun appsPref(signal: Signal) = APPS_PREFS[signal.ordinal]
 
     // ---- reading -----------------------------------------------------------------
 
@@ -346,6 +354,8 @@ object Hiding {
 
     private fun rawAppsFor(signal: Signal): Set<String> =
         ShizukuSettings.getPreferences().getStringSet(appsPref(signal), null) ?: emptySet()
+
+    internal fun hasAppsFor(signal: Signal): Boolean = rawAppsFor(signal).isNotEmpty()
 
     /** The apps this signal is hidden for. */
     fun appsFor(signal: Signal): Set<String> =
@@ -604,7 +614,14 @@ object Hiding {
     ): TopActivity? {
         if (packageName == null) return top
         return when (eventType) {
-            UsageEvents.Event.ACTIVITY_RESUMED -> TopActivity(packageName, className, timeStamp)
+            UsageEvents.Event.ACTIVITY_RESUMED ->
+                if (top != null && top.packageName == packageName &&
+                    top.className == className && top.resumedAt == timeStamp
+                ) {
+                    top
+                } else {
+                    TopActivity(packageName, className, timeStamp)
+                }
             // Nothing is in front while an app is on its way out, which is the state a
             // recents swipe and a return to the home screen both pass through.
             UsageEvents.Event.ACTIVITY_PAUSED -> when {
@@ -645,39 +662,44 @@ object Hiding {
     @Volatile
     private var foregroundResumedAt: Long? = null
 
+    private val usageLock = Any()
+    private val reusableUsageEvent = UsageEvents.Event()
+
     private const val EVENT_SETTLE_MILLIS = 5_000L
 
     private fun foregroundFromUsage(onUnavailable: (String?) -> String?): String? {
         val manager = usageStatsManager ?: return onUnavailable(cachedForeground)
 
-        val now = System.currentTimeMillis()
-        // Ten minutes back the first time, only the unsettled window after that.
-        val since = if (settledUntil == 0L) now - FIRST_LOOK_BACK_MILLIS else settledUntil
-        val events = runCatching { manager.queryEvents(since, now) }.getOrNull()
-            ?: return onUnavailable(cachedForeground)
+        return synchronized(usageLock) {
+            val now = System.currentTimeMillis()
+            // Ten minutes back the first time, only the unsettled window after that.
+            val since = if (settledUntil == 0L) now - FIRST_LOOK_BACK_MILLIS else settledUntil
+            val events = runCatching { manager.queryEvents(since, now) }.getOrNull()
+                ?: return@synchronized onUnavailable(cachedForeground)
 
-        val settleBefore = now - EVENT_SETTLE_MILLIS
-        val event = UsageEvents.Event()
-        var top = settledTop
-        var settled = settledTop
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            top = foldForegroundEvent(
-                top, event.eventType, event.packageName, event.className, event.timeStamp
-            )
-            // Events come in time order, so this is the state at the settle line once the
-            // events before it are through.
-            if (event.timeStamp < settleBefore) settled = top
+            val settleBefore = now - EVENT_SETTLE_MILLIS
+            val event = reusableUsageEvent
+            var top = settledTop
+            var settled = settledTop
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                top = foldForegroundEvent(
+                    top, event.eventType, event.packageName, event.className, event.timeStamp
+                )
+                // Events come in time order, so this is the state at the settle line once the
+                // events before it are through.
+                if (event.timeStamp < settleBefore) settled = top
+            }
+
+            settledUntil = maxOf(since, settleBefore)
+            settledTop = settled
+            cachedForeground = top?.packageName
+            // Usage events are answered for the user this app runs as, so that is the user they
+            // describe.
+            cachedForegroundUser = UserHandleCompat.myUserId()
+            foregroundResumedAt = top?.resumedAt?.takeIf { it > 0L }
+            cachedForeground
         }
-
-        settledUntil = maxOf(since, settleBefore)
-        settledTop = settled
-        cachedForeground = top?.packageName
-        // Usage events are answered for the user this app runs as, so that is the user they
-        // describe.
-        cachedForegroundUser = UserHandleCompat.myUserId()
-        foregroundResumedAt = top?.resumedAt?.takeIf { it > 0L }
-        return cachedForeground
     }
 
     /**
@@ -696,14 +718,14 @@ object Hiding {
         ) ?: return null
 
         // topResumedActivity=ActivityRecord{91967062 u0 com.example/.MainActivity t429}
-        cachedForegroundUser = FOREGROUND_USER.find(line)?.groupValues?.get(1)?.toIntOrNull()
-        return FOREGROUND.find(line)?.groupValues?.get(1)
+        val match = FOREGROUND_LINE.find(line)
+        cachedForegroundUser = match?.groupValues?.get(1)?.toIntOrNull()
+        return match?.groupValues?.get(2)
     }
 
     private const val FIRST_LOOK_BACK_MILLIS = 10 * 60 * 1000L
 
-    private val FOREGROUND = Regex("""\bu\d+\s+([A-Za-z0-9_.]+)/""")
-    private val FOREGROUND_USER = Regex("""\bu(\d+)\s+""")
+    private val FOREGROUND_LINE = Regex("""\bu(\d+)\s+([A-Za-z0-9_.]+)/""")
 
     private val restoreDelay = RestoreDelay()
 
@@ -757,13 +779,16 @@ object Hiding {
             val exit = if (key == previous) closedAt else userCloseSince(key, since)
             exit == null && mayActFor(key)
         }
-        val rules = if (inFront != null) {
+        val rules: Set<Signal> = if (inFront != null) {
             val disabled = rawDisabledSignals()
-            java.util.EnumSet.noneOf(Signal::class.java).apply {
-                for (s in Signal.entries) {
-                    if (s.name !in disabled && inFront in rawAppsFor(s) && !carriesSession(s)) add(s)
+            var matched: java.util.EnumSet<Signal>? = null
+            for (s in Signal.entries) {
+                if (s.name !in disabled && inFront in rawAppsFor(s) && !carriesSession(s)) {
+                    if (matched == null) matched = java.util.EnumSet.noneOf(Signal::class.java)
+                    matched.add(s)
                 }
             }
+            matched ?: emptySet()
         } else {
             emptySet()
         }
@@ -816,7 +841,7 @@ object Hiding {
             rules.isNotEmpty() && restart(inFront)
         ) return null
 
-        val applied = java.util.EnumSet.noneOf(Signal::class.java)
+        var appliedSet: java.util.EnumSet<Signal>? = null
         for (signal in Signal.entries) {
             if (inFront != null && signal in rules) {
                 val userId = FirewallKey.userIdOf(inFront)
@@ -827,7 +852,10 @@ object Hiding {
                     hidingFor = inFront
                     // Already-off settings have no original to restore. A launch that has not
                     // reached the foreground yet has its own, separate opening hold.
-                    if (opening == null && hasRecord(signal, userId)) applied.add(signal)
+                    if (opening == null && hasRecord(signal, userId)) {
+                        if (appliedSet == null) appliedSet = java.util.EnumSet.noneOf(Signal::class.java)
+                        appliedSet.add(signal)
+                    }
                 }
             } else {
                 // Only signals this app hid are put back; a setting that is already off with no
@@ -836,6 +864,7 @@ object Hiding {
                 putBack(signal, recordUsers)
             }
         }
+        val applied: Set<Signal> = appliedSet ?: emptySet()
 
         // VPN-only rules have no setting write to start the user-close interval.
         if (Signal.VPN in applied) rememberHiddenSince()

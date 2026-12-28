@@ -168,12 +168,23 @@ object AuthorizationManager {
             }
         } else {
             val apps = getApplications(-1)
-            if (exclude.isEmpty()) {
-                packages.addAll(apps)
-            } else {
-                val excluded = exclude.toHashSet()
-                for (pi in apps) {
-                    if (pi.packageName !in excluded) packages.add(pi)
+            when (exclude.size) {
+                0 -> return apps
+                1 -> {
+                    val excludedPkg = exclude[0]
+                    val filtered = ArrayList<PackageInfo>(apps.size)
+                    for (pi in apps) {
+                        if (pi.packageName != excludedPkg) filtered.add(pi)
+                    }
+                    return filtered
+                }
+                else -> {
+                    val excluded = exclude.toHashSet()
+                    val filtered = ArrayList<PackageInfo>(apps.size)
+                    for (pi in apps) {
+                        if (pi.packageName !in excluded) filtered.add(pi)
+                    }
+                    return filtered
                 }
             }
         }

@@ -47,6 +47,7 @@ object Diag {
     internal const val SEP = '\u001F'
 
     private val stampFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val stampDate = Date()
 
     private val store = DiagStore(
         fileProvider = { File(ShizukuApplication.application.filesDir, FILE_NAME) },
@@ -202,6 +203,7 @@ object Diag {
 
     /** `HH:mm:ss.SSS`, the shape a log line wants. */
     fun stamp(at: Long): String = synchronized(stampFormat) {
-        stampFormat.format(Date(at))
+        stampDate.time = at
+        stampFormat.format(stampDate)
     }
 }

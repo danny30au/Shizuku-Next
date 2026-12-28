@@ -14,12 +14,9 @@ import android.text.TextUtils;
 
 import androidx.annotation.RequiresApi;
 
-import java.io.File;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.hidden.compat.ActivityManagerApis;
@@ -116,13 +113,12 @@ public class BinderSender {
             if (!foregroundActivities || isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
-            LOGGER.d("onForegroundActivitiesChanged: pid=%d, uid=%d, foregroundActivities=true", pid, uid);
-
             synchronized (PID_LIST) {
                 if (!trackPidLocked(pid)) {
                     return;
                 }
             }
+            LOGGER.d("onForegroundActivitiesChanged: pid=%d, uid=%d, foregroundActivities=true", pid, uid);
 
             sendBinder(uid, pid);
         }
@@ -139,13 +135,12 @@ public class BinderSender {
             if (isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
-            LOGGER.d("onProcessStateChanged: pid=%d, uid=%d, procState=%d", pid, uid, procState);
-
             synchronized (PID_LIST) {
                 if (!trackPidLocked(pid)) {
                     return;
                 }
             }
+            LOGGER.d("onProcessStateChanged: pid=%d, uid=%d, procState=%d", pid, uid, procState);
 
             sendBinder(uid, pid);
         }
@@ -159,16 +154,13 @@ public class BinderSender {
 
         @Override
         public void onUidActive(int uid) throws RemoteException {
-            LOGGER.d("onUidActive: uid=%d", uid);
-
-            uidStarts(uid);
+            uidStarts(uid, "onUidActive");
         }
 
         @Override
         public void onUidCachedChanged(int uid, boolean cached) throws RemoteException {
             if (!cached) {
-                LOGGER.d("onUidCachedChanged: uid=%d, cached=false", uid);
-                uidStarts(uid);
+                uidStarts(uid, "onUidCachedChanged");
             }
         }
 
@@ -179,18 +171,15 @@ public class BinderSender {
 
         @Override
         public void onUidGone(int uid, boolean disabled) throws RemoteException {
-            LOGGER.d("onUidGone: uid=%d, disabled=%s", uid, Boolean.toString(disabled));
-
-            uidGone(uid);
+            uidGone(uid, disabled);
         }
 
-        private void uidStarts(int uid) throws RemoteException {
+        private void uidStarts(int uid, String source) throws RemoteException {
             if (isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
             synchronized (UID_LIST) {
                 if (UID_LIST.contains(uid)) {
-                    LOGGER.v("Uid %d already starts", uid);
                     return;
                 }
                 if (UID_LIST.size() >= MAX_TRACKED_UIDS) {
@@ -201,19 +190,21 @@ public class BinderSender {
                     }
                 }
                 UID_LIST.add(uid);
-                LOGGER.v("Uid %d starts", uid);
             }
+            LOGGER.d("%s: uid=%d", source, uid);
 
             sendBinder(uid, -1);
         }
 
-        private void uidGone(int uid) {
+        private void uidGone(int uid, boolean disabled) {
+            boolean removed;
             synchronized (UID_LIST) {
-                if (UID_LIST.remove(uid)) {
-                    LOGGER.v("Uid %d dead", uid);
-                }
+                removed = UID_LIST.remove(uid);
             }
             clearNonClientUid(uid);
+            if (removed) {
+                LOGGER.d("onUidGone: uid=%d, disabled=%s", uid, Boolean.toString(disabled));
+            }
         }
     }
 

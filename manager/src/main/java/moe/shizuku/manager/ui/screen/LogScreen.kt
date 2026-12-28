@@ -69,6 +69,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -196,38 +197,39 @@ private fun AppLogTab(bottomPadding: Dp) {
         entries = withContext(Dispatchers.IO) { Diag.entries() }
     }
 
-    val tags = remember(entries) {
-        entries.groupingBy { it.tag }
-            .eachCount()
-            .entries
+    val (tags, problemCount, tagCounts) = remember(entries) {
+        val counts = HashMap<String, Int>()
+        var problems = 0
+        for (entry in entries) {
+            if (entry.level == 'W' || entry.level == 'E') problems++
+            counts[entry.tag] = (counts[entry.tag] ?: 0) + 1
+        }
+        val topTags = counts.entries
             .sortedByDescending { it.value }
             .take(6)
             .map { it.key }
+        Triple(topTags, problems, counts)
     }
-    val problemCount = remember(entries) { entries.count { it.level == 'W' || it.level == 'E' } }
-    val tagCounts = remember(entries, tags) {
-        val wanted = tags.toHashSet()
-        buildMap<String, Int> {
-            for (entry in entries) {
-                if (entry.tag in wanted) put(entry.tag, (get(entry.tag) ?: 0) + 1)
-            }
-        }
-    }
-    val shown = remember(entries, query, filter, tag) {
-        val byKind = when (filter) {
-            LogFilter.ALL, LogFilter.CRASHES -> entries
-            LogFilter.PROBLEMS -> entries.filter { it.level == 'W' || it.level == 'E' }
-        }
-        val byTag = tag?.let { chosen -> byKind.filter { it.tag == chosen } } ?: byKind
+    // Single backwards pass combining kind/tag/query filtering, newest-first order, and row
+    // mapping with stable ids so no intermediate filtered/reversed lists are allocated.
+    val rows = remember(entries, query, filter, tag) {
         val trimmed = query.trim()
-        if (trimmed.isBlank()) {
-            byTag
-        } else {
-            byTag.filter {
-                it.message.contains(trimmed, ignoreCase = true) ||
-                    it.tag.contains(trimmed, ignoreCase = true)
-            }
-        }.reversed()
+        val hasQuery = trimmed.isNotBlank()
+        val problemsOnly = filter == LogFilter.PROBLEMS
+        val result = ArrayList<Logcat.Line>(
+            if (hasQuery || problemsOnly || tag != null) 64 else entries.size
+        )
+        var rowId = 0L
+        for (i in entries.lastIndex downTo 0) {
+            val entry = entries[i]
+            if (problemsOnly && entry.level != 'W' && entry.level != 'E') continue
+            if (tag != null && entry.tag != tag) continue
+            if (hasQuery && !entry.message.contains(trimmed, ignoreCase = true) &&
+                !entry.tag.contains(trimmed, ignoreCase = true)
+            ) continue
+            result.add(entry.toRow(rowId++))
+        }
+        result
     }
 
     fun pull() {
@@ -330,17 +332,13 @@ private fun AppLogTab(bottomPadding: Dp) {
         SearchField(query) { query = it }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            // Identified once per read rather than per frame: the entries are the same objects
-            // until the log is read again, and handing them new ids every recomposition would
-            // make the list re-key itself on every pass.
-            val rows = remember(shown) { shown.mapIndexed { index, entry -> entry.toRow(index.toLong()) } }
             LogLineList(
                 lines = rows,
                 query = query,
                 bottomPadding = bottomPadding
             )
 
-            if (shown.isEmpty()) {
+            if (rows.isEmpty()) {
                 CenteredMessage {
                     Text(
                         text = stringResource(
@@ -824,17 +822,22 @@ private fun AppPickerDialog(onDismiss: () -> Unit, onPick: (Logcat.Scope.App) ->
 
 /** The filter every list of lines answers to. */
 private fun filterLines(lines: List<Logcat.Line>, query: String, filter: LogFilter): List<Logcat.Line> {
-    val byKind = when (filter) {
-        LogFilter.ALL -> lines
-        LogFilter.PROBLEMS -> lines.filter { it.level == 'W' || it.level == 'E' }
-        LogFilter.CRASHES -> lines.filter { it.crash }
-    }
     val trimmed = query.trim()
-    if (trimmed.isBlank()) return byKind
-    return byKind.filter {
-        it.message.contains(trimmed, ignoreCase = true) ||
-            it.tag.contains(trimmed, ignoreCase = true)
+    val hasQuery = trimmed.isNotBlank()
+    if (filter == LogFilter.ALL && !hasQuery) return lines
+    val result = ArrayList<Logcat.Line>(if (hasQuery) 64 else lines.size)
+    for (line in lines) {
+        when (filter) {
+            LogFilter.ALL -> {}
+            LogFilter.PROBLEMS -> if (line.level != 'W' && line.level != 'E') continue
+            LogFilter.CRASHES -> if (!line.crash) continue
+        }
+        if (hasQuery && !line.message.contains(trimmed, ignoreCase = true) &&
+            !line.tag.contains(trimmed, ignoreCase = true)
+        ) continue
+        result.add(line)
     }
+    return result
 }
 
 /** The search box, the same shape on both tabs. */
@@ -931,6 +934,10 @@ private fun SearchField(
  * The lines, the way the shell's transcript draws them: fixed width, the time in its own column,
  * the search term marked where it was found, and a crash's announcing line picked out.
  */
+private val PLAIN_ROW_MODIFIER = Modifier.fillMaxWidth()
+private val TAG_SPAN_STYLE = SpanStyle(fontWeight = FontWeight.SemiBold)
+private val MATCH_HIGHLIGHT_STYLE = SpanStyle(background = Color(0x66FFB74D))
+
 @Composable
 private fun LogLineList(
     lines: List<Logcat.Line>,
@@ -938,6 +945,18 @@ private fun LogLineList(
     bottomPadding: Dp,
     listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState()
 ) {
+    // Hoisted once per list instead of allocating TextStyle, SpanStyle, and crash Modifier per row.
+    val bodySmall = MaterialTheme.typography.bodySmall
+    val monoStyle = remember(bodySmall) {
+        bodySmall.copy(fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+    }
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val mutedSpan = remember(mutedColor) { SpanStyle(color = mutedColor) }
+    val errorContainer = MaterialTheme.colorScheme.errorContainer
+    val crashModifier = remember(errorContainer) {
+        Modifier.background(errorContainer.copy(alpha = 0.35f)).fillMaxWidth()
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -949,7 +968,7 @@ private fun LogLineList(
             // are identical in every field, and a key that repeats is a crash rather than a
             // duplicate row.
             items(lines, key = { it.id }) { line ->
-                LogLine(line, query)
+                LogLine(line, query, monoStyle, mutedSpan, crashModifier)
             }
         }
 
@@ -962,7 +981,13 @@ private fun LogLineList(
 }
 
 @Composable
-private fun LogLine(line: Logcat.Line, query: String) {
+private fun LogLine(
+    line: Logcat.Line,
+    query: String,
+    monoStyle: TextStyle,
+    mutedSpan: SpanStyle,
+    crashModifier: Modifier
+) {
     val tone = when {
         line.crash -> MaterialTheme.colorScheme.error
         line.level == 'E' -> MaterialTheme.colorScheme.error
@@ -971,19 +996,13 @@ private fun LogLine(line: Logcat.Line, query: String) {
         else -> MaterialTheme.colorScheme.onSurface
     }
 
-    val crashBackground = if (line.crash) {
-        Modifier.background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
-    } else {
-        Modifier
-    }
-
-    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val formattedText = remember(line.id, query, mutedColor) {
+    val formattedText = remember(line.id, query, mutedSpan) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = mutedColor)) {
-                append("${Diag.stamp(line.at)}  ")
+            withStyle(mutedSpan) {
+                append(Diag.stamp(line.at))
+                append("  ")
             }
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(line.tag) }
+            withStyle(TAG_SPAN_STYLE) { append(line.tag) }
             append("  ")
             if (query.isBlank()) append(line.message) else appendMarked(line.message, query)
         }
@@ -991,10 +1010,9 @@ private fun LogLine(line: Logcat.Line, query: String) {
 
     Text(
         text = formattedText,
-        fontFamily = FontFamily.Monospace,
-        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+        style = monoStyle,
         color = tone,
-        modifier = crashBackground.fillMaxWidth()
+        modifier = if (line.crash) crashModifier else PLAIN_ROW_MODIFIER
     )
 }
 
@@ -1008,12 +1026,12 @@ private fun AnnotatedString.Builder.appendMarked(message: String, query: String)
     while (true) {
         val at = message.indexOf(query, index, ignoreCase = true)
         if (at < 0) {
-            append(message.substring(index))
+            if (index == 0) append(message) else append(message, index, message.length)
             return
         }
-        append(message.substring(index, at))
-        withStyle(SpanStyle(background = Color(0x66FFB74D))) {
-            append(message.substring(at, at + query.length))
+        if (at > index) append(message, index, at)
+        withStyle(MATCH_HIGHLIGHT_STYLE) {
+            append(message, at, at + query.length)
         }
         index = at + query.length
     }

@@ -502,7 +502,7 @@ class HidingWatchService : Service() {
         val state = Signal.entries.joinToString(" ") { signal ->
             when {
                 !Hiding.isSignalEnabled(signal) -> "${signal.name}=off"
-                Hiding.appsFor(signal).isEmpty() -> "${signal.name}=off-list"
+                !Hiding.hasAppsFor(signal) -> "${signal.name}=off-list"
                 Hiding.isHidden(signal, foregroundUser) -> "${signal.name}=HIDDEN"
                 else -> "${signal.name}=visible"
             }

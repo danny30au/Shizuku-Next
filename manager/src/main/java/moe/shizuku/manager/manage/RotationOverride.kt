@@ -84,10 +84,17 @@ object RotationOverride {
     @Volatile
     private var cachedHasForceWork = false
     @Volatile
+    private var cachedAppliedLoaded = false
+    @Volatile
+    private var cachedApplied: Applied? = null
+    @Volatile
     private var listeningPrefs: SharedPreferences? = null
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key == PREF_MODES) {
             cachedModes = null
+        }
+        if (key == null || key == PREF_APPLIED) {
+            cachedAppliedLoaded = false
         }
     }
 
@@ -101,6 +108,7 @@ object RotationOverride {
             preferences.registerOnSharedPreferenceChangeListener(prefListener)
             listeningPrefs = preferences
             cachedModes = null
+            cachedAppliedLoaded = false
         }
     }
 
@@ -266,11 +274,21 @@ object RotationOverride {
 
     /** The forced mode currently applied, for the notification and for the next pass. */
     fun applied(): Applied? {
-        val raw = prefs().getString(PREF_APPLIED, null) ?: return null
-        val key = raw.substringBefore('=')
-        val mode = RotationMode.from(raw.substringAfter('=', ""))
-        if (key.isEmpty() || !mode.forced) return null
-        return Applied(FirewallKey.packageOf(key), FirewallKey.userIdOf(key), mode)
+        val preferences = prefs()
+        ensureListening(preferences)
+        if (cachedAppliedLoaded) return cachedApplied
+        val raw = preferences.getString(PREF_APPLIED, null)
+        val parsed = if (raw == null) {
+            null
+        } else {
+            val key = raw.substringBefore('=')
+            val mode = RotationMode.from(raw.substringAfter('=', ""))
+            if (key.isEmpty() || !mode.forced) null
+            else Applied(FirewallKey.packageOf(key), FirewallKey.userIdOf(key), mode)
+        }
+        cachedApplied = parsed
+        cachedAppliedLoaded = true
+        return parsed
     }
 
     /**
@@ -435,6 +453,8 @@ object RotationOverride {
     private fun saveApplied(applied: Applied) {
         val key = FirewallKey.of(applied.userId, applied.packageName)
         prefs().edit().putString(PREF_APPLIED, "$key=${applied.mode.name}").apply()
+        cachedApplied = applied
+        cachedAppliedLoaded = true
     }
 
     private fun clearApplied() {
@@ -442,6 +462,8 @@ object RotationOverride {
         if (preferences.contains(PREF_APPLIED)) {
             preferences.edit().remove(PREF_APPLIED).apply()
         }
+        cachedApplied = null
+        cachedAppliedLoaded = true
     }
 
     /** `settings get` prints "null" for an unset key; that is not a value to write back. */

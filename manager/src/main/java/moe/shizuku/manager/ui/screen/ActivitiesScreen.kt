@@ -278,17 +278,20 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 
-    val shownApps = remember(apps, query) {
+    val sortedApps = remember(apps) {
+        apps.sortedForDisplay(SortOrder.ALPHABETICAL) { appLabel(pm, it) }
+    }
+
+    val shownApps = remember(sortedApps, query) {
         val trimmed = query.trim()
-        val filtered = if (trimmed.isBlank()) {
-            apps
+        if (trimmed.isBlank()) {
+            sortedApps
         } else {
-            apps.filter {
+            sortedApps.filter {
                 appLabel(pm, it).contains(trimmed, ignoreCase = true) ||
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        filtered.sortedForDisplay(SortOrder.ALPHABETICAL) { appLabel(pm, it) }
     }
 
     val shownActivities = remember(activities, query) {
@@ -320,35 +323,11 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 
-    // What the intent would reach, asked of the package manager rather than guessed. Keyed on the
-    // fields, because the answer only changes when one of them does.
-    val draftKey = listOf(
-        draft.operation,
-        draft.action,
-        draft.data,
-        draft.type,
-        draft.component,
-        draft.packageName,
-        draft.categories,
-        draft.flags.sorted().toString(),
-        draft.extras.joinToString { extra -> extra.key + "=" + extra.type + ":" + extra.value }
-    ).joinToString("|")
-
-    LaunchedEffect(draftKey) {
-        val intent = if (draft.sendable()) draft.build() else null
-        val broadcast = draft.operation == IntentOperation.BROADCAST
-        draft.targets = if (intent == null) {
-            emptyList()
-        } else {
-            withContext(Dispatchers.IO) { Activities.targets(context, intent, broadcast) }
-        }
-    }
-
+    val appByKey = remember(apps) { apps.associateBy { it.firewallKey() } }
     val chosenKey = chosen
     val packageName = chosenKey?.let { FirewallKey.packageOf(it) }
-    val appLabelText = remember(chosenKey, apps) {
-        chosenKey?.let { key -> apps.firstOrNull { it.firewallKey() == key } }
-            ?.let { appLabel(pm, it) } ?: packageName.orEmpty()
+    val appLabelText = remember(chosenKey, appByKey) {
+        chosenKey?.let { appByKey[it] }?.let { appLabel(pm, it) } ?: packageName.orEmpty()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -454,6 +433,39 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
 
         if (tab == 1) {
+            // What the intent would reach, asked of the package manager rather than guessed. Keyed
+            // on the fields, because the answer only changes when one of them does. Kept inside
+            // tab 1 so browsing/searching apps never builds keys or queries PackageManager.
+            val draftKey = buildString(128) {
+                append(draft.operation).append('|')
+                append(draft.action).append('|')
+                append(draft.data).append('|')
+                append(draft.type).append('|')
+                append(draft.component).append('|')
+                append(draft.packageName).append('|')
+                append(draft.categories).append('|')
+                if (draft.flags.isNotEmpty()) {
+                    append(if (draft.flags.size == 1) draft.flags.first() else draft.flags.sorted())
+                }
+                append('|')
+                var first = true
+                for (extra in draft.extras) {
+                    if (!first) append(", ")
+                    first = false
+                    append(extra.key).append('=').append(extra.type).append(':').append(extra.value)
+                }
+            }
+
+            LaunchedEffect(draftKey) {
+                val intent = if (draft.sendable()) draft.build() else null
+                val broadcast = draft.operation == IntentOperation.BROADCAST
+                draft.targets = if (intent == null) {
+                    emptyList()
+                } else {
+                    withContext(Dispatchers.IO) { Activities.targets(context, intent, broadcast) }
+                }
+            }
+
             IntentForm(
                 draft = draft,
                 bottomPadding = bottomPadding,
@@ -505,7 +517,6 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
         Box(modifier = Modifier.fillMaxSize()) {
             val listState = rememberLazyListState()
             if (packageName == null) {
-                val appByKey = remember(apps) { apps.associateBy { it.firewallKey() } }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),

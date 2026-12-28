@@ -343,24 +343,36 @@ public class ShizukuConfigManager extends ConfigManager {
             installedSnapshot = installed;
         }
 
-        Map<Integer, List<String>> installedByUid = new HashMap<>();
-        for (List<PackageInfo> forUser : installed.values()) {
-            if (forUser == null) continue;
-            for (PackageInfo pi : forUser) {
-                if (pi != null && pi.applicationInfo != null && pi.packageName != null) {
-                    List<String> list = installedByUid.get(pi.applicationInfo.uid);
-                    if (list == null) {
-                        list = new ArrayList<>();
-                        installedByUid.put(pi.applicationInfo.uid, list);
-                    }
-                    list.add(pi.packageName);
-                }
-            }
-        }
-
         List<ShizukuConfig.PackageEntry> snapshotEntries;
         synchronized (this) {
             snapshotEntries = new ArrayList<>(config.packages);
+        }
+
+        Map<Integer, List<String>> installedByUid;
+        if (snapshotEntries.isEmpty()) {
+            installedByUid = Collections.emptyMap();
+        } else {
+            // Only index UIDs that actually have config entries rather than allocating a list for
+            // every installed package on the device.
+            Set<Integer> trackedUids = new HashSet<>(snapshotEntries.size() * 2);
+            for (ShizukuConfig.PackageEntry entry : snapshotEntries) {
+                trackedUids.add(entry.uid);
+            }
+            installedByUid = new HashMap<>(trackedUids.size() * 2);
+            for (List<PackageInfo> forUser : installed.values()) {
+                if (forUser == null) continue;
+                for (PackageInfo pi : forUser) {
+                    if (pi != null && pi.applicationInfo != null && pi.packageName != null
+                            && trackedUids.contains(pi.applicationInfo.uid)) {
+                        List<String> list = installedByUid.get(pi.applicationInfo.uid);
+                        if (list == null) {
+                            list = new ArrayList<>(1);
+                            installedByUid.put(pi.applicationInfo.uid, list);
+                        }
+                        list.add(pi.packageName);
+                    }
+                }
+            }
         }
 
         // Which users can be believed about what they have installed. Before a user's first unlock
@@ -472,8 +484,6 @@ public class ShizukuConfigManager extends ConfigManager {
                     continue;
                 }
 
-                List<String> packages = Collections.singletonList(pi.packageName);
-
                 if (!allowed) {
                     // The platform not holding the permission is not the user having taken it
                     // away. This file is the copy that decides whether a client is allowed, and
@@ -502,6 +512,7 @@ public class ShizukuConfigManager extends ConfigManager {
                     continue;
                 }
 
+                List<String> packages = Collections.singletonList(pi.packageName);
                 synchronized (this) {
                     if (!mutatedUids.contains(uid)
                             && updateLocked(uid, packages, ConfigManager.MASK_PERMISSION, ConfigManager.FLAG_ALLOWED)) {

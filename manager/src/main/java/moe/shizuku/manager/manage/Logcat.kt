@@ -210,8 +210,8 @@ object Logcat {
                     writer = OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8).buffered()
                     proc.inputStream.bufferedReader().useLines { lines ->
                         for (raw in lines) {
-                            val line = parse(raw, System.currentTimeMillis()).copy(id = nextId())
-                            val currentWritten = append(line, writer)
+                            val line = parseInternal(raw, System.currentTimeMillis(), nextId(), "")
+                            val currentWritten = append(line, raw, writer)
 
                             if (currentWritten >= MAX_BYTES) {
                                 stopIfCurrent(selfJob, StopReason.SIZE)
@@ -334,7 +334,7 @@ object Logcat {
             "([VDIWEFAS])\\s+(.*?):\\s?(.*)$"
     )
 
-    private fun parseThreadTime(raw: String, at: Long): Line? {
+    private fun parseThreadTime(raw: String, at: Long, id: Long, retainedRaw: String): Line? {
         val len = raw.length
         if (len < 31 || raw[2] != '-' || raw[5] != ' ' || raw[8] != ':' || raw[11] != ':' || raw[14] != '.') {
             return null
@@ -375,14 +375,17 @@ object Logcat {
             tag = tag,
             message = message,
             crash = isCrash(message),
-            raw = raw
+            id = id,
+            raw = retainedRaw
         )
     }
 
-    fun parse(raw: String, at: Long): Line {
-        parseThreadTime(raw, at)?.let { return it }
+    fun parse(raw: String, at: Long): Line = parseInternal(raw, at, 0L, raw)
+
+    private fun parseInternal(raw: String, at: Long, id: Long, retainedRaw: String): Line {
+        parseThreadTime(raw, at, id, retainedRaw)?.let { return it }
         val match = LINE.matchEntire(raw)
-            ?: return Line(at, 'I', 0, "", raw, crash = isCrash(raw), raw = raw)
+            ?: return Line(at, 'I', 0, "", raw, crash = isCrash(raw), id = id, raw = retainedRaw)
 
         return Line(
             at = at,
@@ -394,7 +397,8 @@ object Logcat {
             tag = match.groupValues[6].trim(),
             message = match.groupValues[7],
             crash = isCrash(match.groupValues[7]),
-            raw = raw
+            id = id,
+            raw = retainedRaw
         )
     }
 
@@ -512,28 +516,24 @@ object Logcat {
 
     private const val MARK = "#shizuku-logcat"
 
-    private fun append(line: Line, writer: Writer?): Long {
+    private fun append(line: Line, rawText: String, writer: Writer?): Long {
         // The file gets the line as logcat wrote it, not as this app parsed it: whoever reads it
         // afterwards may have a better parser, and its own stamp carries the date, which the one
         // this app builds out of it does not.
-        val text = line.raw.ifEmpty { line.text }
+        val text = rawText.ifEmpty { line.text }
         runCatching {
             writer?.write(text)
             writer?.write("\n")
         }
-
-        // The raw line is only needed for disk persistence above; dropping it from the in-memory
-        // ring avoids duplicating every parsed message in RAM.
-        val retained = if (line.raw.isEmpty()) line else line.copy(raw = "")
 
         val nowNanos = System.nanoTime()
         val currentWritten: Long
         val snapshotLines: List<Line>?
         val snapshotCrashes: Int
         synchronized(lock) {
-            ring.addLast(retained)
+            ring.addLast(line)
             while (ring.size > MAX_LINES) ring.removeFirst()
-            if (retained.crash) crashes++
+            if (line.crash) crashes++
             written += text.length
             currentWritten = written
             if (nowNanos - lastPublishNanos >= PUBLISH_NANOS) {
@@ -635,7 +635,7 @@ object Logcat {
         val lines = ArrayList<Line>(rawLines.size)
         for (raw in rawLines) {
             lines.add(
-                parse(raw, stampOf(raw, at, calendar, fallbackYear)).copy(id = ++id, raw = "")
+                parseInternal(raw, stampOf(raw, at, calendar, fallbackYear), ++id, "")
             )
         }
         return lines

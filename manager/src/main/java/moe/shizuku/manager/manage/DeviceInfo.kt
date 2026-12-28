@@ -167,7 +167,7 @@ object DeviceInfo {
             .substringBefore('(').trim()
             .takeIf { it.isNotEmpty() }
 
-        dump.lineSequence().forEach { line ->
+        for (line in dump.lineSequence()) {
             if (screenOn == null && line.startsWith("  Screen on:")) {
                 screenOn = extractSpan(line)
             } else if (onBattery == null && line.startsWith("  Time on battery:")) {
@@ -177,7 +177,7 @@ object DeviceInfo {
             } else if (doze == null && line.startsWith("  Time on battery screen doze:")) {
                 doze = extractSpan(line)
             }
-            if (screenOn != null && onBattery != null && screenOff != null && doze != null) return@forEach
+            if (screenOn != null && onBattery != null && screenOff != null && doze != null) break
         }
 
         return Usage(screenOn, onBattery, screenOff, doze)
@@ -401,7 +401,7 @@ object DeviceInfo {
         var rated: Int? = null
         var typical: Int? = null
 
-        dump.lineSequence().forEach { line ->
+        for (line in dump.lineSequence()) {
             if (estimated == null && line.contains("Estimated battery capacity", ignoreCase = true)) {
                 estimated = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
             } else if (last == null && line.contains("Last learned battery capacity", ignoreCase = true)) {
@@ -414,6 +414,11 @@ object DeviceInfo {
             if (rated == null && line.contains("Rated:")) {
                 rated = CAPACITY_RATED.find(line)?.groupValues?.get(1)?.toIntOrNull()
                 typical = CAPACITY_TYPICAL.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            }
+            if (estimated != null && last != null && min != null && max != null &&
+                rated != null && typical != null
+            ) {
+                break
             }
         }
 
@@ -571,11 +576,20 @@ object DeviceInfo {
     }
 
     private val clockFormat = SimpleDateFormat("HH:mm", Locale.US)
+    private val clockDate = Date()
     private val dayFormat = SimpleDateFormat("MMM d", Locale.US)
+    private val dayDate = Date()
 
     /** Formatters the screen reuses, so a timestamp reads the same everywhere. */
-    fun clock(at: Long): String = synchronized(clockFormat) { clockFormat.format(Date(at)) }
-    fun day(at: Long): String = synchronized(dayFormat) { dayFormat.format(Date(at)) }
+    fun clock(at: Long): String = synchronized(clockFormat) {
+        clockDate.time = at
+        clockFormat.format(clockDate)
+    }
+
+    fun day(at: Long): String = synchronized(dayFormat) {
+        dayDate.time = at
+        dayFormat.format(dayDate)
+    }
 
     // ---- the rest of the device ---------------------------------------------------
 

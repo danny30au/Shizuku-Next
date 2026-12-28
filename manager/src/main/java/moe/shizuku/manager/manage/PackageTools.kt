@@ -772,12 +772,13 @@ object PackageTools {
     fun supportsMobileOnly(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
+    internal fun rawFirewallMobileOnly(): Set<String> =
+        ShizukuSettings.getPreferences()
+            .getStringSet(PREF_FIREWALL_MOBILE_ONLY, null) ?: emptySet()
+
     /** Apps this list should block only on metered networks. */
     fun readFirewallMobileOnly(context: Context): Set<String> =
-        ShizukuSettings.getPreferences()
-            .getStringSet(PREF_FIREWALL_MOBILE_ONLY, emptySet())
-            .orEmpty()
-            .toSet()
+        rawFirewallMobileOnly().toSet()
 
     /**
      * Moves a blocked app between the all-network chain and the metered chain.
@@ -866,7 +867,7 @@ object PackageTools {
     fun readNetworkBlockedForDisplay(context: Context, key: String): Boolean? {
         readNetworkBlocked(context, key)?.let { return it }
         if (!FirewallChain.supportsFirewall()) return null
-        return key in readFirewallBlocked(context)
+        return key in rawFirewallBlocked()
     }
 
     private data class UidLookup(val uid: Int?, val confirmedAbsent: Boolean)
@@ -927,7 +928,7 @@ object PackageTools {
 
     /** The chain this app belongs to: the metered one when it is marked mobile-only. */
     internal fun firewallChain(context: Context, key: String): Int =
-        if (supportsMobileOnly() && key in readFirewallMobileOnly(context)) {
+        if (supportsMobileOnly() && key in rawFirewallMobileOnly()) {
             FirewallApi.CHAIN_METERED
         } else {
             FirewallApi.CHAIN
@@ -1104,11 +1105,12 @@ object PackageTools {
      * answer is cheap, and that page is where the truth is read: another app can block a
      * package through the same chain, and this list will not know it.
      */
-    fun readFirewallBlocked(context: Context): Set<String> =
+    internal fun rawFirewallBlocked(): Set<String> =
         ShizukuSettings.getPreferences()
-            .getStringSet(PREF_FIREWALL_BLOCKED, emptySet())
-            .orEmpty()
-            .toSet()
+            .getStringSet(PREF_FIREWALL_BLOCKED, null) ?: emptySet()
+
+    fun readFirewallBlocked(context: Context): Set<String> =
+        rawFirewallBlocked().toSet()
 
     /**
      * Filters recorded firewall entries down to packages still on the device.

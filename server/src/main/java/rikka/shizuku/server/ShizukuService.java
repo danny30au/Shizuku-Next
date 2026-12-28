@@ -42,6 +42,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -808,12 +809,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     private ParcelableListSlice<PackageInfo> getApplications(int userId) {
         List<PackageInfo> list = new ArrayList<>();
-        List<Integer> users = new ArrayList<>();
-        if (userId == -1) {
-            users.addAll(UsersCompat.getUserIdsNoThrow());
-        } else {
-            users.add(userId);
-        }
+        List<Integer> users = userId == -1
+                ? UsersCompat.getUserIdsNoThrow()
+                : Collections.singletonList(userId);
 
         for (int user : users) {
             for (PackageInfo pi : InstalledPackagesCompat.getInstalledPackagesNoThrow(PackageManager.GET_META_DATA | PackageManager.GET_PERMISSIONS, user)) {
@@ -1089,27 +1087,34 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                     ? listed
                     : InstalledPackagesCompat.getInstalledPackagesNoThrow(
                             PackageManager.GET_PERMISSIONS, userId);
-            List<PackageInfo> candidates = new ArrayList<>();
+            List<String> candidatePackages = new ArrayList<>();
             for (PackageInfo pi : all) {
-                if (pi != null && containsPermission(pi.requestedPermissions, PERMISSION)) {
-                    candidates.add(pi);
+                if (pi != null && pi.packageName != null
+                        && containsPermission(pi.requestedPermissions, PERMISSION)) {
+                    candidatePackages.add(pi.packageName);
                 }
             }
 
             LOGGER.i("sending binders");
-            if (candidates.size() <= 2) {
-                for (int i = 0, size = candidates.size(); i < size; i++) {
-                    String pkg = candidates.get(i).packageName;
+            if (candidatePackages.size() <= 2) {
+                for (int i = 0, size = candidatePackages.size(); i < size; i++) {
+                    String pkg = candidatePackages.get(i);
                     if (isAppRunning(pkg, userId)) {
                         sendBinderToUserApp(binder, pkg, userId);
                     }
                 }
             } else {
-                ExecutorService pool = Executors.newFixedThreadPool(Math.min(4, candidates.size()));
+                ExecutorService pool = Executors.newFixedThreadPool(
+                        Math.min(4, candidatePackages.size()),
+                        r -> {
+                            Thread t = new Thread(r, "shizuku-send-binder");
+                            t.setDaemon(true);
+                            return t;
+                        });
                 try {
-                    List<Future<?>> futures = new ArrayList<>(candidates.size());
-                    for (int i = 0, size = candidates.size(); i < size; i++) {
-                        final String pkg = candidates.get(i).packageName;
+                    List<Future<?>> futures = new ArrayList<>(candidatePackages.size());
+                    for (int i = 0, size = candidatePackages.size(); i < size; i++) {
+                        final String pkg = candidatePackages.get(i);
                         futures.add(pool.submit(() -> {
                             if (isAppRunning(pkg, userId)) {
                                 sendBinderToUserApp(binder, pkg, userId);

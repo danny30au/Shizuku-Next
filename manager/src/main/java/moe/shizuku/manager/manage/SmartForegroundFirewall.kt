@@ -39,8 +39,10 @@ object SmartForegroundFirewall {
     fun appMode(key: String): FirewallAppMode =
         decodeAppMode(ShizukuSettings.getPreferences().getString(APP_MODE_PREFIX + key, null))
 
-    internal fun decodeAppMode(saved: String?): FirewallAppMode =
-        FirewallAppMode.entries.firstOrNull { it.name == saved } ?: FirewallAppMode.ALWAYS_BLOCK
+    internal fun decodeAppMode(saved: String?): FirewallAppMode = when (saved) {
+        FirewallAppMode.FOREGROUND_ONLY.name -> FirewallAppMode.FOREGROUND_ONLY
+        else -> FirewallAppMode.ALWAYS_BLOCK
+    }
 
     fun setAppMode(context: Context, key: String, mode: FirewallAppMode): Boolean =
         synchronized(PackageTools.firewallBlockedLock) {
@@ -66,7 +68,7 @@ object SmartForegroundFirewall {
     ): String? = foregroundKey?.takeIf { unlocked && policies[it] == FirewallAppMode.FOREGROUND_ONLY }
 
     private fun hasForegroundOnlyPolicy(context: Context, mode: FirewallMode): Boolean {
-        val selected = PackageTools.readFirewallBlocked(context)
+        val selected = PackageTools.rawFirewallBlocked()
         return when (mode) {
             FirewallMode.DEFAULT -> false
             FirewallMode.SMART_FOREGROUND -> selected.isNotEmpty()
@@ -81,7 +83,7 @@ object SmartForegroundFirewall {
         unlocked: Boolean
     ): String? {
         if (!unlocked || foregroundKey == null || mode == FirewallMode.DEFAULT) return null
-        val selected = PackageTools.readFirewallBlocked(context)
+        val selected = PackageTools.rawFirewallBlocked()
         if (foregroundKey !in selected) return null
         return when (mode) {
             FirewallMode.DEFAULT -> null
@@ -231,13 +233,14 @@ object SmartForegroundFirewall {
     private fun restoreRules(
         context: Context, journal: AtomicFile, recorded: Set<ExceptionRule>, keep: Set<ExceptionRule>
     ): Boolean {
+        if (recorded.isEmpty() || recorded == keep) return true
         val pending = (recorded - keep).filterNotTo(mutableSetOf()) { restore(context, it) }
         val remaining = keep + pending
         return (remaining == recorded || write(journal, remaining)) && pending.isEmpty()
     }
 
     private fun restore(context: Context, rule: ExceptionRule): Boolean {
-        if (rule.key in PackageTools.readFirewallBlocked(context)) {
+        if (rule.key in PackageTools.rawFirewallBlocked()) {
             val info = ShizukuSystemApis.queryPackageInfoAsShell(
                 FirewallKey.packageOf(rule.key), 0L, FirewallKey.userIdOf(rule.key)
             ).getOrElse { return false }
@@ -254,8 +257,20 @@ object SmartForegroundFirewall {
         return true
     }
 
-    private fun journal(context: Context) =
-        AtomicFile(File(context.noBackupFilesDir, "smart_foreground_firewall"))
+    @Volatile
+    private var cachedJournalDir: File? = null
+    @Volatile
+    private var cachedJournalFile: AtomicFile? = null
+
+    private fun journal(context: Context): AtomicFile {
+        val dir = context.noBackupFilesDir
+        val existing = cachedJournalFile
+        if (existing != null && cachedJournalDir == dir) return existing
+        val created = AtomicFile(File(dir, "smart_foreground_firewall"))
+        cachedJournalDir = dir
+        cachedJournalFile = created
+        return created
+    }
 
     private fun readCached(journal: AtomicFile): Set<ExceptionRule> {
         cachedJournal?.let { return it }

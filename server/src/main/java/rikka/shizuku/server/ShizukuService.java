@@ -809,7 +809,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
 
     private ParcelableListSlice<PackageInfo> getApplications(int userId) {
         List<PackageInfo> list = new ArrayList<>();
-        List<Integer> users = userId == -1
+        Iterable<Integer> users = userId == -1
                 ? UsersCompat.getUserIdsNoThrow()
                 : Collections.singletonList(userId);
 

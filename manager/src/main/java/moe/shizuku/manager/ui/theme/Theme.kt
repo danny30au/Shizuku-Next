@@ -3,7 +3,9 @@ package moe.shizuku.manager.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
@@ -148,8 +150,7 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
             // On by default: the system palette is the one another app can replace, and replacing it is
             // the whole point of ColorBlendr and the apps like it - they push an overlay that rewrites
             // the system's own colour roles, and a screen that reads those roles follows.
-            useSystemColor = prefs.getBoolean(ShizukuSettings.Keys.KEY_USE_SYSTEM_COLOR, true) &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+            useSystemColor = prefs.getBoolean(ShizukuSettings.Keys.KEY_USE_SYSTEM_COLOR, true),
             blackNightTheme = prefs.getBoolean(ShizukuSettings.Keys.KEY_BLACK_NIGHT_THEME, false),
             amoledBackgroundOnly = prefs.getBoolean(ShizukuSettings.Keys.KEY_AMOLED_BACKGROUND_ONLY, false),
             highContrast = prefs.getBoolean(ShizukuSettings.Keys.KEY_HIGH_CONTRAST, false),
@@ -165,7 +166,6 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
         else -> isSystemInDarkTheme()
     }
 
-    val useSystemColor = themePrefs.useSystemColor
     val amoled = darkTheme && themePrefs.blackNightTheme
     // The switch above can either black every surface or only the page behind the cards. The
     // second is what the appearance request asked for: a black page, with dialogs and menus
@@ -182,10 +182,8 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
     // seed and throws away the secondary, the tertiary, the neutral tones and every per-shade
     // override - exactly the parts a ColorBlendr theme sets. Reading the roles themselves is
     // what makes the app match the colours the user picked rather than merely resemble them.
-    val baseScheme = if (useSystemColor) {
-        remember(darkTheme, configuration, themeVersion) {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
+    val baseScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && themePrefs.useSystemColor) {
+        rememberSystemDynamicColorScheme(context, darkTheme, configuration, themeVersion)
     } else {
         // The brand seed, for when the system palette is not wanted: a fixed seed avoids a
         // washed-out grey palette on a desaturated wallpaper.
@@ -252,6 +250,17 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
             content = content
         )
     }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+@Composable
+private fun rememberSystemDynamicColorScheme(
+    context: Context,
+    darkTheme: Boolean,
+    configuration: Configuration,
+    themeVersion: Int
+): ColorScheme = remember(darkTheme, configuration, themeVersion) {
+    if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
 }
 
 /** The strongest text and outline roles, for the high contrast switch. */

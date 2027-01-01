@@ -94,6 +94,9 @@ private const val WallFitMargin = 0.94f
 
 private val AvatarSize = 56.dp
 private val AvatarGap = 6.dp
+private val AvatarImageModifier = Modifier
+    .fillMaxSize()
+    .clip(CircleShape)
 
 /** How often the wall works out which faces are on screen. See the loop below for why. */
 private const val VISIBILITY_POLL_MS = 150L
@@ -315,6 +318,20 @@ internal fun ContributorWall(
                 // drawing of ones nobody sees. What is worth skipping is the *loading* of a picture
                 // (see [visible]), because that is the part that is not bounded by the frame.
                 key(index) {
+                    val onClickContributor = remember(contributor, onSelect) {
+                        { onSelect(contributor) }
+                    }
+                    val interactionModifier = remember(detailsLabel, contributor.name, onClickContributor) {
+                        // No clip of its own: the face clips itself to its circle, and a second
+                        // clip here is a second graphics layer per face for no visible change.
+                        Modifier
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = detailsLabel,
+                                onClick = onClickContributor
+                            )
+                            .semantics { contentDescription = contributor.name }
+                    }
                     ContributorAvatar(
                         contributor = contributor,
                         onScreen = index in visible,
@@ -344,14 +361,7 @@ internal fun ContributorWall(
                                     }
                                 }
                             }
-                            // No clip of its own: the face clips itself to its circle, and a second
-                            // clip here is a second graphics layer per face for no visible change.
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = detailsLabel,
-                                onClick = { onSelect(contributor) }
-                            )
-                            .semantics { contentDescription = contributor.name }
+                            .then(interactionModifier)
                     )
                 }
             }
@@ -372,13 +382,18 @@ internal fun onScreenFaces(
     offset: Offset,
     reach: Float
 ): Set<Int> {
-    val onScreen = HashSet<Int>()
-    geometry.centers.forEachIndexed { index, spot ->
-        val position = spot * scale + offset
-        if (abs(position.x) <= viewport.width / 2 + reach &&
-            abs(position.y) <= viewport.height / 2 + reach
+    val centers = geometry.centers
+    val halfW = viewport.width * 0.5f + reach
+    val halfH = viewport.height * 0.5f + reach
+    val ox = offset.x
+    val oy = offset.y
+    val onScreen = HashSet<Int>(minOf(centers.size, 32))
+    for (index in centers.indices) {
+        val spot = centers[index]
+        if (abs(spot.x * scale + ox) <= halfW &&
+            abs(spot.y * scale + oy) <= halfH
         ) {
-            onScreen += index
+            onScreen.add(index)
         }
     }
     return onScreen
@@ -404,42 +419,51 @@ internal fun ContributorAvatar(
     targetPx: Int,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(
-        initialValue = null,
-        contributor.avatarUrl,
-        onScreen,
-        targetPx
-    ) {
-        value = if (onScreen) {
-            ContributorAvatars.load(context, contributor, targetPx)
+    // Off-screen faces and RAM-cached faces skip produceState entirely, eliminating ~120 idle
+    // coroutine launches on initial render and avoiding Main-thread effect churn during pan/zoom.
+    val picture: ImageBitmap? = if (!onScreen || contributor.avatarUrl == null) {
+        null
+    } else {
+        val cached = remember(contributor.avatarUrl, targetPx) {
+            ContributorAvatars.peek(contributor, targetPx)
+        }
+        if (cached != null) {
+            cached
         } else {
-            null
+            val context = LocalContext.current
+            val loaded by produceState<ImageBitmap?>(
+                initialValue = null,
+                contributor.avatarUrl,
+                targetPx
+            ) {
+                value = ContributorAvatars.load(context, contributor, targetPx)
+            }
+            loaded
         }
     }
+
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+    val borderStroke = remember(outlineVariant) { BorderStroke(1.dp, outlineVariant) }
 
     Box(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surface, CircleShape)
-            .border(
-                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                CircleShape
-            ),
+            .border(borderStroke, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        val picture = bitmap
         if (picture != null) {
             Image(
                 bitmap = picture,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
+                modifier = AvatarImageModifier
             )
         } else {
+            val initial = remember(contributor.name) {
+                contributor.name.firstOrNull()?.uppercase() ?: "?"
+            }
             Text(
-                text = contributor.name.firstOrNull()?.uppercase() ?: "?",
+                text = initial,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

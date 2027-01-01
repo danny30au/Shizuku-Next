@@ -56,6 +56,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
     private var tlsOutputStream: DataOutputStream? = null
 
     private val headerBuffer = ByteBuffer.allocate(AdbMessage.HEADER_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
+    private val writeHeaderBuffer = ByteBuffer.allocate(AdbMessage.HEADER_LENGTH).order(ByteOrder.LITTLE_ENDIAN)
 
     private val inputStream get() = (if (useTls) tlsInputStream else plainInputStream) ?: error("AdbClient not connected")
     private val outputStream get() = (if (useTls) tlsOutputStream else plainOutputStream) ?: error("AdbClient not connected")
@@ -163,9 +164,30 @@ class AdbClient(private val host: String, private val port: Int, private val key
         }
     }
 
-    private fun write(command: Int, arg0: Int, arg1: Int, data: ByteArray? = null) = write(AdbMessage(command, arg0, arg1, data))
+    private fun write(command: Int, arg0: Int, arg1: Int, data: ByteArray? = null) {
+        if (data == null) {
+            writeHeader(command, arg0, arg1)
+        } else {
+            write(AdbMessage(command, arg0, arg1, data))
+        }
+    }
 
     private fun write(command: Int, arg0: Int, arg1: Int, data: String) = write(AdbMessage(command, arg0, arg1, data))
+
+    private fun writeHeader(command: Int, arg0: Int, arg1: Int) {
+        writeHeaderBuffer.clear()
+        writeHeaderBuffer.putInt(command)
+        writeHeaderBuffer.putInt(arg0)
+        writeHeaderBuffer.putInt(arg1)
+        writeHeaderBuffer.putInt(0)
+        writeHeaderBuffer.putInt(0)
+        writeHeaderBuffer.putInt(command xor -1)
+        outputStream.write(writeHeaderBuffer.array(), 0, AdbMessage.HEADER_LENGTH)
+        outputStream.flush()
+        if (Log.isLoggable(TAG, Log.DEBUG)) {
+            Log.d(TAG, "write command=$command, arg0=$arg0, arg1=$arg1, data_length=0")
+        }
+    }
 
     private fun write(message: AdbMessage) {
         outputStream.write(message.toByteArray())

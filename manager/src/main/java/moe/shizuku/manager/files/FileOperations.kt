@@ -148,33 +148,41 @@ object FileOperations {
         val buffer = ByteArray(Chunk)
         var written = 0L
 
-        PrivilegedFiles.openWrite(target).use { descriptor ->
-            ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { out ->
-                ZipOutputStream(out.buffered(Chunk)).use { zip ->
-                    for ((path, directory, root) in allEntries) {
-                        if (cancelled()) return@run Outcome.Cancelled
-                        val entryName = path.removePrefix(root).removePrefix("/")
-                        if (entryName.isEmpty()) continue
+        var completed = false
+        try {
+            PrivilegedFiles.openWrite(target).use { descriptor ->
+                ParcelFileDescriptor.AutoCloseOutputStream(descriptor).use { out ->
+                    ZipOutputStream(out.buffered(Chunk)).use { zip ->
+                        for ((path, directory, root) in allEntries) {
+                            if (cancelled()) return@run Outcome.Cancelled
+                            val entryName = path.removePrefix(root).removePrefix("/")
+                            if (entryName.isEmpty()) continue
 
-                        if (directory) {
-                            // The trailing slash is what makes an unzipper see a directory rather
-                            // than an empty file.
-                            zip.putNextEntry(ZipEntry("$entryName/"))
-                            zip.closeEntry()
-                            continue
-                        }
-
-                        zip.putNextEntry(ZipEntry(entryName))
-                        PrivilegedFiles.openRead(path).use { descriptor ->
-                            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                                written += pump(input, zip, cancelled, buffer)
-                                    ?: return@run Outcome.Cancelled
+                            if (directory) {
+                                // The trailing slash is what makes an unzipper see a directory rather
+                                // than an empty file.
+                                zip.putNextEntry(ZipEntry("$entryName/"))
+                                zip.closeEntry()
+                                continue
                             }
+
+                            zip.putNextEntry(ZipEntry(entryName))
+                            PrivilegedFiles.openRead(path).use { inDescriptor ->
+                                ParcelFileDescriptor.AutoCloseInputStream(inDescriptor).use { input ->
+                                    written += pump(input, zip, cancelled, buffer)
+                                        ?: return@run Outcome.Cancelled
+                                }
+                            }
+                            zip.closeEntry()
+                            onProgress(Progress(Stage.COMPRESSING, name(path), written, totalBytes))
                         }
-                        zip.closeEntry()
-                        onProgress(Progress(Stage.COMPRESSING, name(path), written, totalBytes))
                     }
                 }
+            }
+            completed = true
+        } finally {
+            if (!completed) {
+                runCatching { PrivilegedFiles.deleteIfExists(target) }
             }
         }
         Outcome.Done
@@ -230,7 +238,7 @@ object FileOperations {
                                     PrivilegedFiles.mkdir(parent)
                                 }
                             }
-                            PrivilegedFiles.openWrite(target).use { outDescriptor ->
+                            PrivilegedFiles.openWrite(target, ensureParent = false).use { outDescriptor ->
                                 ParcelFileDescriptor.AutoCloseOutputStream(outDescriptor).use { out ->
                                     done += pump(zip, out, cancelled, buffer)
                                         ?: return@run Outcome.Cancelled
@@ -290,7 +298,7 @@ object FileOperations {
         if (!entry.directory) {
             PrivilegedFiles.openRead(from).use { source ->
                 ParcelFileDescriptor.AutoCloseInputStream(source).use { input ->
-                    PrivilegedFiles.openWrite(to).use { sink ->
+                    PrivilegedFiles.openWrite(to, ensureParent = depth == 0).use { sink ->
                         ParcelFileDescriptor.AutoCloseOutputStream(sink).use { output ->
                             val moved = pump(input, output, cancelled, buffer) ?: return null
                             onProgress(Progress(stage, name(from), alreadyMoved + moved, total))
@@ -306,7 +314,8 @@ object FileOperations {
         }
 
         var moved = 0L
-        for (child in PrivilegedFiles.list(from)) {
+        val children = dirCache?.remove(from) ?: PrivilegedFiles.list(from)
+        for (child in children) {
             if (cancelled()) return null
             val childFrom = join(from, child.name)
             val childTo = join(to, child.name)
@@ -359,7 +368,12 @@ object FileOperations {
 
         var scale = Scale(0, 0)
         runCatching {
-            for (child in PrivilegedFiles.list(path)) {
+            val children = if (dirCache != null) {
+                dirCache.getOrPut(path) { PrivilegedFiles.list(path) }
+            } else {
+                PrivilegedFiles.list(path)
+            }
+            for (child in children) {
                 if (cancelled()) break
                 scale += weigh(join(path, child.name), cancelled, child, dirCache, depth + 1)
             }

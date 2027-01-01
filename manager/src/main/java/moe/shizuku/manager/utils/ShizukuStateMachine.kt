@@ -12,9 +12,9 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
@@ -64,6 +64,7 @@ object ShizukuStateMachine {
     private data class StateRecord(val state: State, val startingSince: Long)
 
     private val stateRecord = AtomicReference(StateRecord(State.STOPPED, 0L))
+    private val stateFlow = MutableStateFlow(State.STOPPED)
     private val listeners = CopyOnWriteArrayList<(State) -> Unit>()
     private val sessionGrantsApplied = AtomicBoolean(false)
 
@@ -95,6 +96,9 @@ object ShizukuStateMachine {
             }
             if (stateRecord.compareAndSet(oldRecord, StateRecord(newState, nextStartingSince))) break
         }
+        // Publish the latest committed state immediately so Flow waiters (e.g. waitForBinder and
+        // AdbStarter's earlyDoneWatcher) wake without waiting on disk logging or broadcasts.
+        stateFlow.value = stateRecord.get().state
         val oldState = oldRecord.state
         run {
             // Every transition, into the log the phone can read: "why did Shizuku stop" is
@@ -275,42 +279,40 @@ object ShizukuStateMachine {
             ShizukuSettings.getAdbWithoutDeveloperOptionsAfterStart()
         if (!usb && !wireless && !developer) return
 
-        afterStartScope.launch {
-            try {
-                // Developer options first: turning them off keeps ADB and wireless debugging
-                // on, and the two below may then turn them off for the after-start state.
-                if (developer && !applyAdbWithoutDeveloperOptions(appContext)) {
-                    Diag.warn(
-                        "ShizukuStateMachine",
-                        "Could not hide Developer options after the start"
-                    )
-                }
-                // Start without Wi-Fi needs both toggles to raise adbd and keep its classic
-                // port, so the after-start state leaves them alone there.
-                val startWithoutWifi = ShizukuSettings.getForceWirelessDebugging()
-                if (usb && !startWithoutWifi &&
-                    !appContext.writeGlobalSetting(Settings.Global.ADB_ENABLED, 0)
-                ) {
-                    Diag.warn(
-                        "ShizukuStateMachine",
-                        "Could not disable USB debugging after the start"
-                    )
-                }
-                if (wireless && !startWithoutWifi &&
-                    !appContext.writeGlobalSetting("adb_wifi_enabled", 0)
-                ) {
-                    Diag.warn(
-                        "ShizukuStateMachine",
-                        "Could not disable wireless debugging after the start"
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(
+        try {
+            // Developer options first: turning them off keeps ADB and wireless debugging
+            // on, and the two below may then turn them off for the after-start state.
+            if (developer && !applyAdbWithoutDeveloperOptions(appContext)) {
+                Diag.warn(
                     "ShizukuStateMachine",
-                    "Failed to disable the debugging toggles after the start",
-                    e
+                    "Could not hide Developer options after the start"
                 )
             }
+            // Start without Wi-Fi needs both toggles to raise adbd and keep its classic
+            // port, so the after-start state leaves them alone there.
+            val startWithoutWifi = ShizukuSettings.getForceWirelessDebugging()
+            if (usb && !startWithoutWifi &&
+                !appContext.writeGlobalSetting(Settings.Global.ADB_ENABLED, 0)
+            ) {
+                Diag.warn(
+                    "ShizukuStateMachine",
+                    "Could not disable USB debugging after the start"
+                )
+            }
+            if (wireless && !startWithoutWifi &&
+                !appContext.writeGlobalSetting("adb_wifi_enabled", 0)
+            ) {
+                Diag.warn(
+                    "ShizukuStateMachine",
+                    "Could not disable wireless debugging after the start"
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(
+                "ShizukuStateMachine",
+                "Failed to disable the debugging toggles after the start",
+                e
+            )
         }
     }
 
@@ -392,10 +394,6 @@ object ShizukuStateMachine {
         listeners.remove(listener)
     }
 
-    fun asFlow(): Flow<State> = callbackFlow {
-        val listener: (State) -> Unit = { trySend(it).isSuccess }
-        addListener(listener)
-        awaitClose { removeListener(listener) }
-    }
+    fun asFlow(): Flow<State> = stateFlow.asStateFlow()
 
 }

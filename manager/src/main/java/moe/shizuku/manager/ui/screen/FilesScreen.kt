@@ -253,8 +253,7 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
     }
 
     fun selectedPaths(): List<String> = entries.orEmpty()
-        .filter { join(path, it.name) in selected }
-        .map { join(path, it.name) }
+        .mapNotNull { entry -> join(path, entry.name).takeIf { it in selected } }
 
     LaunchedEffect(path, version) {
         entries = null
@@ -273,7 +272,11 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
     }
 
     val shown = remember(entries, sort, descending, showHidden) {
-        val visible = entries.orEmpty().filter { showHidden || !it.name.startsWith(".") }
+        val raw = entries ?: return@remember emptyList()
+        val visible = if (showHidden) raw else raw.filter { !it.name.startsWith(".") }
+        // PrivilegedFilesService.list() already returns entries directories-first and
+        // case-insensitively sorted by name, so the default sort needs no extra pass.
+        if (sort == Sort.NAME && !descending) return@remember visible
         val by = when (sort) {
             Sort.NAME -> compareBy<PrivilegedFiles.Entry, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
             Sort.SIZE -> compareBy { it.size }

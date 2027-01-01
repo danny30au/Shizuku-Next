@@ -17,9 +17,9 @@ public class ShizukuConfig {
 
         public final int uid;
 
-        public int flags;
+        public volatile int flags;
 
-        public List<String> packages;
+        public volatile List<String> packages;
 
         public PackageEntry(int uid, int flags) {
             this.uid = uid;

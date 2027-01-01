@@ -207,8 +207,9 @@ object AdbStarter {
                     activePort = tcpPort
                     viaTcp = true
                     runCatching {
-                        client.command("tcpip:$activePort")
+                        client.withCancelClose { command("tcpip:$activePort") }
                     }.onFailure {
+                        currentCoroutineContext().ensureActive()
                         if (it !is EOFException && it !is SocketException && it !is SSLException) {
                             throw it
                         }
@@ -417,7 +418,7 @@ object AdbStarter {
             val key = AdbKey.loadOrCached(ShizukuSettings.getPreferences(), "shizuku")
             AdbClient("127.0.0.1", port, key).use { client ->
                 connectWithRetry(client)
-                client.command("usb:")
+                client.withCancelClose { command("usb:") }
             }
         }.fold(
             onSuccess = { CloseOutcome.CLOSED },
@@ -538,8 +539,9 @@ object AdbStarter {
                     // dies on a restart (Conscrypt reports it as an SSLException), so it is
                     // treated like the socket closing rather than as a failed handshake.
                     tcpipSent = true
-                    runCatching { client.command("tcpip:$port") }
+                    runCatching { client.withCancelClose { command("tcpip:$port") } }
                         .onFailure {
+                            currentCoroutineContext().ensureActive()
                             if (it !is EOFException && it !is SocketException && it !is SSLException) {
                                 throw it
                             }
@@ -717,20 +719,29 @@ object AdbStarter {
         var attempt = 0
         while (System.nanoTime() < deadlineNanos) {
             currentCoroutineContext().ensureActive()
-            try {
-                Socket().use {
-                    it.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
-                    return@withContext true
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
-                if (remainingMs <= 0L) break
-                delay(minOf(portPollDelayMs(attempt++), remainingMs))
+            if (isPortListening(port, host)) {
+                return@withContext true
             }
+            val remainingMs = (deadlineNanos - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) break
+            delay(minOf(portPollDelayMs(attempt++), remainingMs))
         }
         false
+    }
+
+    /**
+     * Closes the underlying socket immediately if the calling coroutine is cancelled, so blocking
+     * socket connect, TLS handshake, or read calls unblock without waiting out timeouts.
+     */
+    private suspend inline fun <T> AdbClient.withCancelClose(block: AdbClient.() -> T): T {
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) closeSocket()
+        }
+        return try {
+            block()
+        } finally {
+            cancelHandle?.dispose()
+        }
     }
 
     /**
@@ -741,12 +752,16 @@ object AdbStarter {
      */
     private suspend fun AdbClient.connectForPairing() {
         try {
-            connect()
+            withCancelClose { connect() }
             // A TLS handshake that finished used this app's key and the device accepted it.
             // Every wireless connection goes through here, so this keeps the pairing record
             // right on an install that was made before the record existed.
             if (usesTls) ShizukuSettings.setAdbPaired(true)
         } catch (e: Exception) {
+            // Unblocking a cancelled connect/TLS handshake closes the socket, which surfaces as
+            // SocketException or SSLException; rethrow CancellationException before classifying it
+            // as a rejected handshake.
+            currentCoroutineContext().ensureActive()
             if (e is AdbPairingRequiredException) throw e
             if (e is SSLException || e.isCertificateUnknown()) {
                 // The device named this key as one it does not trust, which is what an

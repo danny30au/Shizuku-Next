@@ -311,8 +311,8 @@ fun ManageScreen(
         derivedFor = version
     }
 
-    val baseSorted = remember(
-        apps, query, sort.order, filter,
+    val sortedByFilter = remember(
+        apps, sort.order, filter,
         systemPackages, userPackages, disabledPackages, launcherless
     ) {
         val byFilter = when (filter) {
@@ -324,16 +324,20 @@ fun ManageScreen(
             ManageFilter.PERSONAL -> apps.filter { it.isPersonalProfile() }
             ManageFilter.WORK -> apps.filterNot { it.isPersonalProfile() }
         }
+        byFilter.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val baseSorted = remember(sortedByFilter, query) {
         val trimmed = query.trim()
-        val filtered = if (trimmed.isBlank()) {
-            byFilter
+        if (trimmed.isBlank()) {
+            sortedByFilter
         } else {
-            byFilter.filter {
+            // Filtering preserves sort.order so typing into search never re-sorts all apps.
+            sortedByFilter.filter {
                 appLabel(pm, it).contains(trimmed, ignoreCase = true) ||
                     it.packageName.contains(trimmed, ignoreCase = true)
             }
         }
-        filtered.sortedForDisplay(sort.order) { appLabel(pm, it) }
     }
 
     val shown = remember(baseSorted, pinned) {

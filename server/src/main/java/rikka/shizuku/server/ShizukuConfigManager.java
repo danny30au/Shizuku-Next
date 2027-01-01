@@ -31,6 +31,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.shizuku.server.util.Android17Compat;
@@ -256,7 +257,7 @@ public class ShizukuConfigManager extends ConfigManager {
     };
 
     private final ShizukuConfig config;
-    private final Map<Integer, ShizukuConfig.PackageEntry> packageIndex = new HashMap<>();
+    private final Map<Integer, ShizukuConfig.PackageEntry> packageIndex = new ConcurrentHashMap<>();
     /** UIDs updated or removed before startup reconciliation completes, so reconciliation does not overwrite them. */
     private final Set<Integer> mutatedUids = new HashSet<>();
     private final AtomicBoolean reconciled = new AtomicBoolean(false);
@@ -444,13 +445,13 @@ public class ShizukuConfigManager extends ConfigManager {
                     }
                 }
 
-                final int rawSize = entry.packages.size();
+                final List<String> currentPackages = entry.packages;
+                final int rawSize = currentPackages.size();
                 if (rawSize > 1) {
-                    Set<String> s = new LinkedHashSet<>(entry.packages);
+                    Set<String> s = new LinkedHashSet<>(currentPackages);
                     if (s.size() < rawSize) {
                         LOGGER.w("entry.packages has duplicate! Shrunk. (%d -> %d)", rawSize, s.size());
-                        entry.packages.clear();
-                        entry.packages.addAll(s);
+                        entry.packages = new ArrayList<>(s);
                         changed = true;
                     }
                 }
@@ -575,7 +576,7 @@ public class ShizukuConfigManager extends ConfigManager {
         List<String> named = null;
         if (forUser != null && !forUser.isEmpty()) {
             List<String> found = installedByUid.get(uid);
-            named = found != null ? found : new ArrayList<>();
+            named = found != null ? found : Collections.emptyList();
             // Fast path: the installed-packages snapshot already confirms one of the expected
             // packages is still installed for this UID, so we can skip the per-UID binder lookup.
             if (found != null && !found.isEmpty() && !expectedPackages.isEmpty()) {
@@ -609,9 +610,7 @@ public class ShizukuConfigManager extends ConfigManager {
 
     @Nullable
     public ShizukuConfig.PackageEntry find(int uid) {
-        synchronized (this) {
-            return findLocked(uid);
-        }
+        return packageIndex.get(uid);
     }
 
     private boolean updateLocked(int uid, List<String> packages, int mask, int values) {
@@ -629,12 +628,22 @@ public class ShizukuConfigManager extends ConfigManager {
                 changed = true;
             }
         }
-        if (packages != null) {
+        if (packages != null && !packages.isEmpty()) {
+            List<String> current = entry.packages;
+            List<String> updated = null;
             for (String packageName : packages) {
-                if (entry.packages.contains(packageName)) {
+                if (current != null && current.contains(packageName)) {
                     continue;
                 }
-                entry.packages.add(packageName);
+                if (updated == null) {
+                    updated = current != null ? new ArrayList<>(current) : new ArrayList<>(packages.size());
+                }
+                if (!updated.contains(packageName)) {
+                    updated.add(packageName);
+                }
+            }
+            if (updated != null) {
+                entry.packages = updated;
                 changed = true;
             }
         }

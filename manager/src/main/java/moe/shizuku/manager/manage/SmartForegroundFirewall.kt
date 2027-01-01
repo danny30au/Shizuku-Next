@@ -27,8 +27,20 @@ object SmartForegroundFirewall {
     private const val APP_MODE_PREFIX = "firewall_app_mode_"
     private const val TOP_HEADER = "ACTIVITY MANAGER TOP-RESUMED (dumpsys activity top-resumed)"
     private const val MAX_SAMPLE_AGE_MS = 1000L
-    private val topPackage = Regex("""packageName=([A-Za-z0-9_.]+) processName=\S+""")
-    private val topUser = Regex("""launchedFromUid=-?\d+ .* userId=(\d+)""")
+    private const val UID_CACHE_TTL_MS = 10_000L
+    private const val PACKAGE_PREFIX = "packageName="
+    private const val PROCESS_MARKER = " processName="
+    private const val LAUNCHED_UID_PREFIX = "launchedFromUid="
+    private const val USER_ID_MARKER = " userId="
+
+    private class CachedUidEligibility(
+        val key: String,
+        val cachedAtMs: Long,
+        val uid: Int?
+    )
+
+    @Volatile
+    private var cachedUidEligibility: CachedUidEligibility? = null
 
     internal data class ForegroundApp(val userId: Int, val packageName: String)
 
@@ -55,6 +67,7 @@ object SmartForegroundFirewall {
                 edit.putString(APP_MODE_PREFIX + key, mode.name)
             }
             edit.apply()
+            cachedUidEligibility = null
             true
         }
 
@@ -94,23 +107,66 @@ object SmartForegroundFirewall {
 
     internal fun foregroundApp(output: String?): ForegroundApp? {
         if (output == null || !output.startsWith(TOP_HEADER)) return null
-        var line1: String? = null
-        var line2: String? = null
-        var count = 0
-        for (line in output.lineSequence()) {
-            when (count) {
-                1 -> line1 = line
-                2 -> {
-                    line2 = line
-                    break
-                }
-            }
-            count++
+        val len = output.length
+        val nl0 = output.indexOf('\n')
+        if (nl0 < 0 || nl0 + 1 >= len) return null
+        val line1Start = nl0 + 1
+        val nl1 = output.indexOf('\n', line1Start)
+        if (nl1 < 0 || nl1 + 1 >= len) return null
+        val line1End = if (nl1 > line1Start && output[nl1 - 1] == '\r') nl1 - 1 else nl1
+        val line2Start = nl1 + 1
+        val nl2 = output.indexOf('\n', line2Start).let { if (it < 0) len else it }
+        val line2End = if (nl2 > line2Start && output[nl2 - 1] == '\r') nl2 - 1 else nl2
+
+        // Match `^packageName=([A-Za-z0-9_.]+) processName=\S+$` on line 1.
+        if (line1End - line1Start <= PACKAGE_PREFIX.length ||
+            !output.regionMatches(line1Start, PACKAGE_PREFIX, 0, PACKAGE_PREFIX.length)
+        ) return null
+        val pkgStart = line1Start + PACKAGE_PREFIX.length
+        var i = pkgStart
+        while (i < line1End) {
+            val ch = output[i]
+            val ok = ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9' || ch == '_' || ch == '.'
+            if (!ok) break
+            i++
         }
-        if (line1 == null || line2 == null) return null
-        val packageName = topPackage.matchEntire(line1)?.groupValues?.get(1) ?: return null
-        val userId = topUser.matchEntire(line2)?.groupValues?.get(1)?.toIntOrNull() ?: return null
-        return ForegroundApp(userId, packageName)
+        val pkgEnd = i
+        if (pkgEnd == pkgStart) return null
+        if (line1End - pkgEnd <= PROCESS_MARKER.length ||
+            !output.regionMatches(pkgEnd, PROCESS_MARKER, 0, PROCESS_MARKER.length)
+        ) return null
+        val procStart = pkgEnd + PROCESS_MARKER.length
+        for (p in procStart until line1End) {
+            if (output[p].isWhitespace()) return null
+        }
+
+        // Match `^launchedFromUid=-?\d+ .* userId=(\d+)$` on line 2.
+        if (line2End - line2Start <= LAUNCHED_UID_PREFIX.length ||
+            !output.regionMatches(line2Start, LAUNCHED_UID_PREFIX, 0, LAUNCHED_UID_PREFIX.length)
+        ) {
+            return null
+        }
+        var j = line2Start + LAUNCHED_UID_PREFIX.length
+        if (j < line2End && output[j] == '-') j++
+        val uidDigitsStart = j
+        while (j < line2End && output[j] in '0'..'9') j++
+        if (j == uidDigitsStart || j >= line2End || output[j] != ' ') return null
+        val minUserMarkerPos = j + 1
+        val maxUserMarkerPos = line2End - USER_ID_MARKER.length - 1
+        if (maxUserMarkerPos < minUserMarkerPos) return null
+        val userMarkerPos = output.lastIndexOf(USER_ID_MARKER, maxUserMarkerPos)
+        if (userMarkerPos < minUserMarkerPos) return null
+        val userDigitsStart = userMarkerPos + USER_ID_MARKER.length
+        var userId = 0
+        for (k in userDigitsStart until line2End) {
+            val ch = output[k]
+            if (ch !in '0'..'9') return null
+            val digit = ch.code - '0'.code
+            if (userId > (Int.MAX_VALUE - digit) / 10) return null
+            userId = userId * 10 + digit
+        }
+
+        return ForegroundApp(userId, output.substring(pkgStart, pkgEnd))
     }
 
     private val keyguardManager by lazy {
@@ -133,11 +189,18 @@ object SmartForegroundFirewall {
     private fun eligibleUid(context: Context, key: String): Int? {
         val users = userManager ?: return null
         val userId = FirewallKey.userIdOf(key)
-        val info = ShizukuSystemApis.getPackageInfoAsShell(FirewallKey.packageOf(key), 0L, userId)
-            ?: return null
-        // Android applies the exception to the whole UID. Never give a shared UID an exception.
-        if (info.sharedUserId != null) return null
-        return info.applicationInfo?.uid?.takeIf {
+        val now = SystemClock.elapsedRealtime()
+        val cached = cachedUidEligibility
+        val uid: Int? = if (cached != null && cached.key == key && now - cached.cachedAtMs < UID_CACHE_TTL_MS) {
+            cached.uid
+        } else {
+            val info = ShizukuSystemApis.getPackageInfoAsShell(FirewallKey.packageOf(key), 0L, userId)
+            // Android applies the exception to the whole UID. Never give a shared UID an exception.
+            val resolved = if (info == null || info.sharedUserId != null) null else info.applicationInfo?.uid
+            cachedUidEligibility = CachedUidEligibility(key, now, resolved)
+            resolved
+        }
+        return uid?.takeIf {
             val profile = UserHandle.getUserHandleForUid(it)
             UserHandleCompat.getUserId(it) == userId &&
                 profile in users.userProfiles &&
@@ -171,7 +234,11 @@ object SmartForegroundFirewall {
                         ExceptionRule(key, it, PackageTools.firewallChain(context, key))
                     }
                 }
-            val retained = if (wanted != null && wanted in previous) setOf(wanted) else emptySet()
+            val retained = if (wanted != null && wanted in previous) {
+                if (previous.size == 1) previous else setOf(wanted)
+            } else {
+                emptySet()
+            }
             if (!restoreRules(context, journal, previous, retained)) return@synchronized Pass.RESTORING
 
             if (chainOn == null || (canSample && app == null)) return@synchronized Pass.UNAVAILABLE
@@ -218,6 +285,7 @@ object SmartForegroundFirewall {
     /** Must be called under the firewall lock when invoked immediately before a static edit. */
     fun restoreBlock(context: Context, key: String? = null): Boolean =
         synchronized(PackageTools.firewallBlockedLock) {
+            cachedUidEligibility = null
             if (!context.isUserUnlockedCompat()) return@synchronized true
             val journal = journal(context)
             try {

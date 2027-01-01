@@ -46,6 +46,7 @@ object InstalledPackages {
     private data class CachedLaunchables(val cachedAt: Long, val keys: Set<String>)
 
     private val cacheLock = Any()
+    private val shellFetchLock = Any()
     private val packagesCache = HashMap<Int, CachedPackages>(4)
     private var launchableCache: CachedLaunchables? = null
     private var launchableKeysCache: CachedLaunchables? = null
@@ -98,39 +99,57 @@ object InstalledPackages {
             }
         }
 
-        val seen = mutableSetOf<String>()
-        val packages = mutableListOf<PackageInfo>()
-        ShizukuSystemApis.getUsers().forEach { user ->
-            ShizukuSystemApis.getInstalledPackagesAsShell(flags.toLong(), user.id).forEach { pi ->
-                val uid = pi.applicationInfo?.uid
-                if (uid == null) {
-                    // A package with no application record is one that was removed. It has no
-                    // uid, so the user it was removed from is carried on the row instead.
-                    val removed = RemovedPackageInfo(user.id)
-                    removed.packageName = pi.packageName
-                    removed.versionName = pi.versionName
-                    removed.versionCode = pi.versionCode
-                    removed.firstInstallTime = pi.firstInstallTime
-                    removed.lastUpdateTime = pi.lastUpdateTime
-                    if (seen.add("${pi.packageName}#removed@${user.id}")) packages += removed
-                    return@forEach
-                }
-                if (seen.add("${pi.packageName}#$uid")) packages += pi
-            }
-        }
-
-        if (packages.isNotEmpty()) {
-            val snapshot = Collections.unmodifiableList(packages)
+        synchronized(shellFetchLock) {
+            val checkNow = SystemClock.elapsedRealtime()
             synchronized(cacheLock) {
-                if (!packagesCache.containsKey(flags) && packagesCache.size >= MAX_CACHED_FLAGS) {
-                    val oldestKey = packagesCache.minByOrNull { it.value.cachedAt }?.key
-                    if (oldestKey != null) packagesCache.remove(oldestKey)
+                val cached = packagesCache[flags]
+                if (cached != null && checkNow - cached.cachedAt <= CACHE_TTL_MS) {
+                    return cached.list
                 }
-                packagesCache[flags] = CachedPackages(SystemClock.elapsedRealtime(), snapshot)
             }
-            return snapshot
+
+            val users = ShizukuSystemApis.getUsers()
+            val multiUser = users.size > 1
+            val seen = if (multiUser) HashSet<String>(512) else null
+            val packages = ArrayList<PackageInfo>(256)
+            for (user in users) {
+                val raw = ShizukuSystemApis.getInstalledPackagesAsShell(flags.toLong(), user.id)
+                packages.ensureCapacity(packages.size + raw.size)
+                for (pi in raw) {
+                    val uid = pi.applicationInfo?.uid
+                    if (uid == null) {
+                        // A package with no application record is one that was removed. It has no
+                        // uid, so the user it was removed from is carried on the row instead.
+                        val removed = RemovedPackageInfo(user.id)
+                        removed.packageName = pi.packageName
+                        removed.versionName = pi.versionName
+                        removed.versionCode = pi.versionCode
+                        removed.firstInstallTime = pi.firstInstallTime
+                        removed.lastUpdateTime = pi.lastUpdateTime
+                        if (seen == null || seen.add("${pi.packageName}#removed@${user.id}")) {
+                            packages += removed
+                        }
+                        continue
+                    }
+                    if (seen == null || seen.add("${pi.packageName}#$uid")) {
+                        packages += pi
+                    }
+                }
+            }
+
+            if (packages.isNotEmpty()) {
+                val snapshot = Collections.unmodifiableList(packages)
+                synchronized(cacheLock) {
+                    if (!packagesCache.containsKey(flags) && packagesCache.size >= MAX_CACHED_FLAGS) {
+                        val oldestKey = packagesCache.minByOrNull { it.value.cachedAt }?.key
+                        if (oldestKey != null) packagesCache.remove(oldestKey)
+                    }
+                    packagesCache[flags] = CachedPackages(SystemClock.elapsedRealtime(), snapshot)
+                }
+                return snapshot
+            }
+            return packages
         }
-        return packages
     }
 
     /**
@@ -322,19 +341,30 @@ object InstalledPackages {
         }
 
         val pm = context.packageManager
+        val localLaunchable = HashSet<String>(128)
+        val localCategories = arrayOf(
+            Intent.CATEGORY_LAUNCHER,
+            Intent.CATEGORY_INFO,
+            Intent.CATEGORY_LEANBACK_LAUNCHER
+        )
+        var queried = false
+        for (category in localCategories) {
+            val resolved = runCatching {
+                pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+            }.getOrNull() ?: continue
+            queried = true
+            for (ri in resolved) {
+                val pkg = ri.activityInfo?.packageName ?: ri.resolvePackageName
+                if (!pkg.isNullOrEmpty()) localLaunchable.add(pkg)
+            }
+        }
+        if (!queried) return emptySet()
+
         val result = HashSet<String>()
         for (pi in apps) {
-            val key = pi.firewallKey()
-            val hasLauncher = runCatching {
-                pm.getLaunchIntentForPackage(pi.packageName) != null ||
-                    pm.queryIntentActivities(
-                        Intent(Intent.ACTION_MAIN)
-                            .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
-                            .setPackage(pi.packageName),
-                        0
-                    ).isNotEmpty()
-            }.getOrDefault(true)
-            if (!hasLauncher) result.add(key)
+            if (pi.packageName !in localLaunchable) {
+                result.add(pi.firewallKey())
+            }
         }
         return result
     }

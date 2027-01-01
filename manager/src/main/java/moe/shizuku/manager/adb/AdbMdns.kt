@@ -374,11 +374,14 @@ class AdbMdns(
     ) {
         if (!running || searchGeneration != generation || candidates.isEmpty() || port !in 1..65535) return
         val localAddresses = collectLocalAddresses()
+        val matchedLocal = findMatchingLocalHost(candidates, localAddresses)
+        val pickerActive = usingSystemPicker
+        if (matchedLocal == null && !pickerActive) return
         val loopbackBound = isAddressPortBound("127.0.0.1", port)
-        val host = resolveTargetHost(
+        val host = matchedLocal ?: resolveTargetHost(
             candidateAddresses = candidates,
             localAddresses = localAddresses,
-            usingSystemPicker = usingSystemPicker,
+            usingSystemPicker = pickerActive,
             loopbackPortBound = loopbackBound
         ) ?: return
         val listening = loopbackBound || (host != "127.0.0.1" && isAddressPortBound(host, port))

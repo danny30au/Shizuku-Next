@@ -349,11 +349,10 @@ fun AppsScreen(
     }
     val hasWork = personalCount < all.size
 
-    val baseSorted = remember(
-        all, query, sort.order, kind,
+    val sortedByKind = remember(
+        all, sort.order, kind,
         userPackages, systemPackages, disabledPackages, launcherless
     ) {
-        val q = query.trim()
         val byKind = when (kind) {
             ManageFilter.ALL -> all
             ManageFilter.USER -> all.filter { it.packageName in userPackages }
@@ -363,17 +362,22 @@ fun AppsScreen(
             ManageFilter.PERSONAL -> all.filter { it.isPersonalProfile() }
             ManageFilter.WORK -> all.filterNot { it.isPersonalProfile() }
         }
-        val filtered = if (q.isBlank()) {
-            byKind
+        // The two timestamps the package manager keeps: when it was installed, and when the
+        // APK was last replaced. They differ for anything that has been updated.
+        byKind.sortedForDisplay(sort.order) { appLabel(pm, it) }
+    }
+
+    val baseSorted = remember(sortedByKind, query) {
+        val q = query.trim()
+        if (q.isBlank()) {
+            sortedByKind
         } else {
-            byKind.filter {
+            // Filtering preserves sort.order so typing into search never re-sorts all apps.
+            sortedByKind.filter {
                 appLabel(pm, it).contains(q, ignoreCase = true) ||
                     it.packageName.contains(q, ignoreCase = true)
             }
         }
-        // The two timestamps the package manager keeps: when it was installed, and when the
-        // APK was last replaced. They differ for anything that has been updated.
-        filtered.sortedForDisplay(sort.order) { appLabel(pm, it) }
     }
 
     val shown = remember(baseSorted, filter, grantedKeys) {

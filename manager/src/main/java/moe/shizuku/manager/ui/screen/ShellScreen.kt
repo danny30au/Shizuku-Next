@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -103,6 +104,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -110,8 +112,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import moe.shizuku.manager.ui.theme.LocalWatch
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.io.BufferedWriter
+import java.io.OutputStreamWriter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ui.component.PillButton
@@ -130,6 +136,7 @@ import moe.shizuku.manager.shell.ShellCommands
 import moe.shizuku.manager.shell.ShellOutput
 import moe.shizuku.manager.shell.ShellSuggestion
 import moe.shizuku.manager.shell.ShellSuggestions
+import moe.shizuku.manager.shell.SuggestionSource
 import moe.shizuku.manager.ui.component.AppIcon
 import moe.shizuku.manager.ui.component.appLabel
 import moe.shizuku.manager.ui.component.isPersonalProfile
@@ -287,7 +294,12 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
             val saved = withContext(Dispatchers.IO) {
                 runCatching {
                     context.contentResolver.openOutputStream(uri)?.use { out ->
-                        out.write(snapshot.joinToString("\n").toByteArray())
+                        BufferedWriter(OutputStreamWriter(out, Charsets.UTF_8), 16 * 1024).use { writer ->
+                            for (i in snapshot.indices) {
+                                if (i > 0) writer.append('\n')
+                                writer.write(snapshot[i])
+                            }
+                        }
                     } != null
                 }.getOrDefault(false)
             }
@@ -299,12 +311,10 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         }
     }
 
-    // Read once, and shared: the suggestions offer these apps and their permissions, and the
-    // picker is the same list in a dialog.
+    // Read once off the main thread, and shared: the suggestions offer these apps and their
+    // permissions, and the picker is the same list in a dialog.
     var installed by remember { mutableStateOf<List<PackageInfo>>(emptyList()) }
-    val suggestions = remember(installed) {
-        ShellSuggestions.from(context.packageManager, installed)
-    }
+    var suggestions by remember { mutableStateOf(SuggestionSource()) }
     var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
     var uid by remember { mutableIntStateOf(-1) }
     // What has been run, newest first, kept in the app's preferences: the arrows above the
@@ -320,29 +330,36 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
     }
 
     LaunchedEffect(Unit) {
-        // Probing root spawns a shell, so it happens once, off the main thread.
-        rootAvailable = withContext(Dispatchers.IO) {
-            runCatching { EnvironmentUtils.isRooted() }.getOrDefault(false)
-        }
-        // The suggestions are about other apps, so this has to be the shell's list rather than
-        // this app's: a permission held by a package the app cannot see is still a permission
-        // worth completing.
-        installed = withContext(Dispatchers.IO) {
-            @Suppress("DEPRECATION")
-            InstalledPackages.all(context, PackageManager.GET_PERMISSIONS)
-        }
-        uid = withContext(Dispatchers.IO) {
-            runCatching { if (Shizuku.pingBinder()) Shizuku.getUid() else -1 }.getOrDefault(-1)
-        }
-        if (!ShellContinuity.initialized && !ShellContinuity.running) {
-            ShellContinuity.initialized = true
-            feed(ShellLine(context.getString(R.string.shell_intro), ShellLine.Kind.INFO))
-            // Where it opens is the shell's call: shared storage if the device has it, the tmp
-            // directory otherwise. Either way it is only a starting point.
-            val opened = withContext(Dispatchers.IO) {
-                runCatching { session.openInPreferredDirectory { incoming.trySend(it) } }.getOrDefault(session.cwd)
+        coroutineScope {
+            val rootDeferred = async(Dispatchers.IO) {
+                runCatching { EnvironmentUtils.isRooted() }.getOrDefault(false)
             }
-            ShellContinuity.cwd = opened
+            val uidDeferred = async(Dispatchers.IO) {
+                runCatching { if (Shizuku.pingBinder()) Shizuku.getUid() else -1 }.getOrDefault(-1)
+            }
+            val packagesDeferred = async(Dispatchers.IO) {
+                @Suppress("DEPRECATION")
+                val pkgs = InstalledPackages.all(context, PackageManager.GET_PERMISSIONS)
+                val built = ShellSuggestions.from(context.packageManager, pkgs)
+                pkgs to built
+            }
+            val openDeferred = if (!ShellContinuity.initialized && !ShellContinuity.running) {
+                ShellContinuity.initialized = true
+                feed(ShellLine(context.getString(R.string.shell_intro), ShellLine.Kind.INFO))
+                async(Dispatchers.IO) {
+                    runCatching { session.openInPreferredDirectory { incoming.trySend(it) } }
+                        .getOrDefault(session.cwd)
+                }
+            } else {
+                null
+            }
+
+            uid = uidDeferred.await()
+            rootAvailable = rootDeferred.await()
+            openDeferred?.let { ShellContinuity.cwd = it.await() }
+            val (pkgs, built) = packagesDeferred.await()
+            installed = pkgs
+            suggestions = built
         }
     }
 
@@ -855,6 +872,11 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
         }
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            val bodySmall = MaterialTheme.typography.bodySmall
+            val monoStyle = remember(bodySmall) {
+                bodySmall.copy(fontFamily = FontFamily.Monospace)
+            }
+            val currentMatchIndex = matches.getOrNull(matchAt)
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -869,31 +891,25 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                         OutputLineText(
                             line = line,
                             query = if (searching) searchQuery else "",
-                            current = matches.getOrNull(matchAt) == index
+                            current = currentMatchIndex == index,
+                            monoStyle = monoStyle
                         )
                     }
                 }
             }
-            // Only while the log has run on past what is on screen: a button in the corner
-            // that is almost always doing nothing is a button that should not be there. New
-            // output scrolls the log itself, so this is for coming back after reading back.
-            if (listState.canScrollForward) {
-                SmallFloatingActionButton(
-                    onClick = {
-                        scope.launch {
-                            if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(16.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.KeyboardDoubleArrowDown,
-                        contentDescription = stringResource(R.string.shell_jump_to_newest)
-                    )
-                }
-            }
+            // Isolated from ShellScreen's body so scroll-offset updates only recompose this
+            // small overlay when visibility toggles rather than the entire screen.
+            ShellJumpToNewestButton(
+                listState = listState,
+                onClick = {
+                    scope.launch {
+                        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+            )
 
             // At the bottom of the log rather than the screen: the input row and the keyboard
             // are both down there, and a message about a bookmark does not need to sit on them.
@@ -1292,7 +1308,28 @@ private fun defaultFileName(): String {
  * counter in the bar and the place on screen are the same thing.
  */
 @Composable
-private fun OutputLineText(line: ShellLine, query: String, current: Boolean) {
+private fun ShellJumpToNewestButton(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val show by remember(listState) { derivedStateOf { listState.canScrollForward } }
+    if (!show) return
+    SmallFloatingActionButton(onClick = onClick, modifier = modifier) {
+        Icon(
+            Icons.Rounded.KeyboardDoubleArrowDown,
+            contentDescription = stringResource(R.string.shell_jump_to_newest)
+        )
+    }
+}
+
+@Composable
+private fun OutputLineText(
+    line: ShellLine,
+    query: String,
+    current: Boolean,
+    monoStyle: TextStyle
+) {
     val colour = when (line.kind) {
         ShellLine.Kind.COMMAND -> MaterialTheme.colorScheme.primary
         ShellLine.Kind.ERROR -> MaterialTheme.colorScheme.error
@@ -1304,8 +1341,7 @@ private fun OutputLineText(line: ShellLine, query: String, current: Boolean) {
     if (query.isBlank()) {
         Text(
             text = line.text,
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall,
+            style = monoStyle,
             color = colour
         )
         return
@@ -1323,23 +1359,24 @@ private fun OutputLineText(line: ShellLine, query: String, current: Boolean) {
     }
 
     val marked = remember(line.id, line.text, query, mark, onMark) {
+        val highlightStyle = SpanStyle(background = mark, color = onMark)
         buildAnnotatedString {
             var cursor = 0
-            ShellOutput.matchRangesOf(line.text, query).forEach { range ->
-                if (range.first > cursor) append(line.text.substring(cursor, range.first))
-                withStyle(SpanStyle(background = mark, color = onMark)) {
-                    append(line.text.substring(range.first, range.last + 1))
+            val text = line.text
+            for (range in ShellOutput.matchRangesOf(text, query)) {
+                if (range.first > cursor) append(text, cursor, range.first)
+                withStyle(highlightStyle) {
+                    append(text, range.first, range.last + 1)
                 }
                 cursor = range.last + 1
             }
-            if (cursor < line.text.length) append(line.text.substring(cursor))
+            if (cursor < text.length) append(text, cursor, text.length)
         }
     }
 
     Text(
         text = marked,
-        fontFamily = FontFamily.Monospace,
-        style = MaterialTheme.typography.bodySmall,
+        style = monoStyle,
         color = colour
     )
 }
@@ -1425,11 +1462,18 @@ private fun PackagePickerDialog(
     val context = LocalContext.current
     val pm = context.packageManager
     var query by remember { mutableStateOf("") }
-    val loading = installed.isEmpty()
-    val apps = remember(installed) {
-        installed.map { it to appLabel(pm, it) }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.second })
+    var apps by remember { mutableStateOf<List<Pair<PackageInfo, String>>>(emptyList()) }
+    LaunchedEffect(installed) {
+        apps = if (installed.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) {
+                installed.map { it to appLabel(pm, it) }
+                    .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.second })
+            }
+        }
     }
+    val loading = installed.isEmpty() || (apps.isEmpty() && installed.isNotEmpty())
 
     val shown = remember(apps, query) {
         val q = query.trim()

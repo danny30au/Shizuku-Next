@@ -7,12 +7,11 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import moe.shizuku.manager.utils.MemoryCacheBudget
@@ -63,6 +62,15 @@ internal object ContributorAvatars {
 
     private val fetches = Semaphore(MAX_PARALLEL_FETCHES)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(MAX_PARALLEL_FETCHES)
+
+    /** Returns an already-decoded picture from RAM without dispatching a coroutine, or null. */
+    fun peek(contributor: Contributor, targetPx: Int): ImageBitmap? {
+        if (contributor.avatarUrl == null || !memoryLazy.isInitialized()) return null
+        return memoryLazy.value.get(cacheKey(contributor, targetPx))
+    }
+
     /**
      * The picture for a contributor, at roughly [targetPx] pixels across.
      *
@@ -74,7 +82,7 @@ internal object ContributorAvatars {
         val key = cacheKey(contributor, targetPx)
         memory.get(key)?.let { return it }
 
-        return withContext(Dispatchers.IO) {
+        return withContext(decodeDispatcher) {
             val bitmap = readRemote(context, url, targetPx)
             bitmap?.let { memory.put(key, it) }
             bitmap
@@ -88,7 +96,7 @@ internal object ContributorAvatars {
         if (!file.isFile && !fetches.withPermit { fetch(url, file, targetPx) }) return null
         if (!file.isFile) return null
 
-        val bitmap = decode({ FileInputStream(file) }, targetPx)
+        val bitmap = decodeFile(file, targetPx)
         // Whatever came back was not a picture - a redirect that landed on a web page, a captive
         // portal answering for the host - and keeping it would poison this face for good.
         if (bitmap == null) file.delete()
@@ -163,9 +171,10 @@ internal object ContributorAvatars {
         return "$base?" + (params + "s=$size").joinToString("&")
     }
 
-    private fun decode(open: () -> InputStream, targetPx: Int): ImageBitmap? {
+    private fun decodeFile(file: File, targetPx: Int): ImageBitmap? {
+        val path = file.path
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { open().use { BitmapFactory.decodeStream(it, null, bounds) } }
+        runCatching { BitmapFactory.decodeFile(path, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         // Halve until the next halving would go under what is being drawn.
@@ -176,7 +185,7 @@ internal object ContributorAvatars {
 
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
         val bitmap: Bitmap = runCatching {
-            open().use { BitmapFactory.decodeStream(it, null, options) }
+            BitmapFactory.decodeFile(path, options)
         }.getOrNull() ?: return null
         bitmap.prepareToDraw()
         return bitmap.asImageBitmap()
@@ -193,6 +202,9 @@ internal object ContributorAvatars {
         "${contributor.avatarUrl ?: contributor.name}@$targetPx"
 
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
+    private val sha256 = object : ThreadLocal<MessageDigest>() {
+        override fun initialValue(): MessageDigest = MessageDigest.getInstance("SHA-256")
+    }
     @Volatile
     private var ensuredDiskDir: File? = null
 
@@ -207,7 +219,9 @@ internal object ContributorAvatars {
 
     private fun fileFor(context: Context, url: String): File {
         val directory = diskDir(context)
-        val bytes = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        val digest = sha256.get() ?: MessageDigest.getInstance("SHA-256")
+        digest.reset()
+        val bytes = digest.digest(url.toByteArray(Charsets.UTF_8))
         val hex = CharArray(bytes.size * 2)
         for (i in bytes.indices) {
             val v = bytes[i].toInt() and 0xFF

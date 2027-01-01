@@ -7,6 +7,7 @@ import android.system.OsConstants
 import androidx.annotation.Keep
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.Arrays
 
 /**
  * The other side of [IPrivilegedFiles], running in a process Shizuku started for this app.
@@ -63,7 +64,7 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
                         kept += toWrite
                     }
                 }
-                out.toByteArray().toString(Charsets.UTF_8)
+                out.toString("UTF-8")
             }
             val code = process.waitFor()
             if (code != 0) {
@@ -87,23 +88,30 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
      * the filesystem actually holds, and the escaping in [escape] keeps a name from forging a
      * record of its own.
      */
+    private class ListedEntry(val file: File, val isDir: Boolean)
+
     override fun list(path: String): String {
         val entries = File(path).listFiles() ?: return ""
+        if (entries.isEmpty()) return ""
 
         // Directories first, then by name, so the screen and the service agree on the order and
         // the app is not sorting several hundred records it just paid a binder call for.
-        val sorted = entries
-            .map { entry -> entry to entry.isDirectory }
-            .sortedWith { a, b ->
-                val dirCmp = b.second.compareTo(a.second)
-                if (dirCmp != 0) dirCmp
-                else String.CASE_INSENSITIVE_ORDER.compare(a.first.name, b.first.name)
-            }
+        val sorted = Array(entries.size) { i ->
+            val file = entries[i]
+            ListedEntry(file, file.isDirectory)
+        }
+        Arrays.sort(sorted) { a, b ->
+            val dirCmp = b.isDir.compareTo(a.isDir)
+            if (dirCmp != 0) dirCmp
+            else String.CASE_INSENSITIVE_ORDER.compare(a.file.name, b.file.name)
+        }
 
         val sb = StringBuilder(sorted.size * 48)
         for (i in sorted.indices) {
             if (i > 0) sb.append('\n')
-            val (entry, isDir) = sorted[i]
+            val item = sorted[i]
+            val entry = item.file
+            val isDir = item.isDir
             val size = if (isDir) 0L else runCatching { entry.length() }.getOrDefault(0L)
             sb.append(escape(entry.name))
                 .append('\t')

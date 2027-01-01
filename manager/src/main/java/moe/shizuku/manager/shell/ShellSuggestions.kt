@@ -197,17 +197,20 @@ object ShellSuggestions {
 
         // Every permission any app on this device declares, which is a shorter and far more
         // useful list than every permission the platform defines.
-        val permissions = java.util.TreeSet<String>()
+        val permissionSet = HashSet<String>(128)
         for (info in installed) {
             val req = info.requestedPermissions ?: continue
             for (p in req) {
                 if (p.startsWith("$ANDROID_NAMESPACE.")) {
-                    permissions.add(p)
+                    permissionSet.add(p)
                 }
             }
         }
+        val permissions = ArrayList<String>(permissionSet.size)
+        permissions.addAll(permissionSet)
+        permissions.sort()
 
-        return SuggestionSource(packages, ArrayList(permissions))
+        return SuggestionSource(packages, permissions)
     }
 
     /**

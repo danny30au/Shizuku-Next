@@ -8,6 +8,7 @@ import android.os.RemoteException
 import android.os.SystemClock
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.util.Collections
 import rikka.hidden.compat.PackageManagerApis
 import rikka.hidden.compat.PermissionManagerApis
 import rikka.hidden.compat.UserManagerApis
@@ -23,19 +24,16 @@ object ShizukuSystemApis {
         }
     }
 
-    private val users = arrayListOf<UserInfoCompat>()
+    private val usersLock = Any()
+    @Volatile
+    private var cachedUsers: List<UserInfoCompat> = emptyList()
+    @Volatile
     private var usersAt = 0L
+    @Volatile
+    private var usersFromShell = false
 
     /** How long the user list is trusted before the platform is asked again. */
     private const val USERS_TTL_MS = 30_000L
-
-    /** The platform's user list, or null when the shell could not answer. */
-    private fun readUsers(): List<UserInfoCompat>? {
-        if (!ShizukuStateMachine.isRunning()) {
-            return arrayListOf(UserInfoCompat(UserHandleCompat.myUserId(), "Owner"))
-        }
-        return readUsersFromShell()
-    }
 
     private data class UserManagerReflection(
         val userManagerBinderField: Field,
@@ -104,31 +102,56 @@ object ShizukuSystemApis {
     }
 
     fun getUsers(useCache: Boolean = true): List<UserInfoCompat> {
-        synchronized(users) {
+        val running = ShizukuStateMachine.isRunning()
+        if (useCache) {
+            val snapshot = cachedUsers
+            if (snapshot.isNotEmpty() &&
+                (!running || usersFromShell) &&
+                SystemClock.elapsedRealtime() - usersAt <= USERS_TTL_MS
+            ) {
+                return snapshot
+            }
+        }
+        synchronized(usersLock) {
+            val nowRunning = ShizukuStateMachine.isRunning()
             val now = SystemClock.elapsedRealtime()
+            val needsShellUpgrade = nowRunning && !usersFromShell
             val stale = now - usersAt > USERS_TTL_MS
-            if (!useCache || users.isEmpty() || stale) {
-                val fresh = readUsers()
-                if (fresh != null) {
-                    users.clear()
-                    users.addAll(fresh)
+            if (!useCache || cachedUsers.isEmpty() || stale || needsShellUpgrade) {
+                if (!nowRunning) {
+                    val fallback = Collections.singletonList(
+                        UserInfoCompat(UserHandleCompat.myUserId(), "Owner")
+                    )
+                    cachedUsers = fallback
+                    usersFromShell = false
                     usersAt = SystemClock.elapsedRealtime()
-                } else if (users.isEmpty()) {
-                    // Nothing cached and no shell: the current user is the only safe answer.
-                    // A failed refresh with a cache is not allowed to replace it, or a work
-                    // profile that was just created would vanish from every list.
-                    users.add(UserInfoCompat(UserHandleCompat.myUserId(), "Owner"))
-                    usersAt = SystemClock.elapsedRealtime()
+                } else {
+                    val fresh = readUsersFromShell()
+                    if (fresh != null) {
+                        cachedUsers = Collections.unmodifiableList(fresh)
+                        usersFromShell = true
+                        usersAt = SystemClock.elapsedRealtime()
+                    } else if (cachedUsers.isEmpty()) {
+                        // Nothing cached and no shell: the current user is the only safe answer.
+                        // A failed refresh with a cache is not allowed to replace it, or a work
+                        // profile that was just created would vanish from every list.
+                        cachedUsers = Collections.singletonList(
+                            UserInfoCompat(UserHandleCompat.myUserId(), "Owner")
+                        )
+                        usersFromShell = false
+                        usersAt = SystemClock.elapsedRealtime()
+                    }
                 }
             }
-            return users.toList()
+            return cachedUsers
         }
     }
 
     fun invalidateUsersCache() {
-        synchronized(users) {
-            users.clear()
+        synchronized(usersLock) {
+            cachedUsers = emptyList()
             usersAt = 0L
+            usersFromShell = false
         }
     }
 

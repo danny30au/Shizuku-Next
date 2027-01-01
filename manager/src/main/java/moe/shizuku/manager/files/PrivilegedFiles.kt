@@ -212,9 +212,14 @@ object PrivilegedFiles {
 
     /** Writes a file, making its parent directory if that is what is missing. */
     @Throws(IOException::class)
-    fun openWrite(path: String): ParcelFileDescriptor {
-        File(path).parent?.let { parent ->
-            if (!exists(parent)) runCatching { mkdir(parent) }
+    fun openWrite(path: String): ParcelFileDescriptor = openWrite(path, ensureParent = true)
+
+    @Throws(IOException::class)
+    internal fun openWrite(path: String, ensureParent: Boolean): ParcelFileDescriptor {
+        if (ensureParent) {
+            File(path).parent?.let { parent ->
+                if (!exists(parent)) runCatching { mkdir(parent) }
+            }
         }
         return open(
             path,
@@ -390,23 +395,87 @@ object PrivilegedFiles {
      * A record that is not one is dropped rather than guessed at: the service writes these, so a
      * malformed one means something is very wrong and inventing an entry from it would hide that.
      */
-    internal fun parse(listing: String): List<Entry> = listing
-        .lineSequence()
-        .mapNotNull { line ->
-            val fields = line.split('\t', limit = 4)
-            if (fields.size != 4) return@mapNotNull null
-            val kind = fields[1]
-            if (kind != "d" && kind != "f") return@mapNotNull null
-            val size = fields[2].toLongOrNull() ?: return@mapNotNull null
-            val modified = fields[3].toLongOrNull() ?: return@mapNotNull null
-            Entry(
-                name = unescape(fields[0]),
-                directory = kind == "d",
-                size = size,
-                modified = modified
-            )
+    internal fun parse(listing: String): List<Entry> {
+        if (listing.isEmpty()) return emptyList()
+        val out = ArrayList<Entry>((listing.length / 40).coerceIn(8, 1024))
+        val len = listing.length
+        var lineStart = 0
+        while (lineStart < len) {
+            var lineEnd = lineStart
+            while (lineEnd < len) {
+                val c = listing[lineEnd]
+                if (c == '\n' || c == '\r') break
+                lineEnd++
+            }
+            if (lineEnd > lineStart) {
+                val t1 = indexOfChar(listing, '\t', lineStart, lineEnd)
+                if (t1 >= 0) {
+                    val t2 = indexOfChar(listing, '\t', t1 + 1, lineEnd)
+                    if (t2 == t1 + 2) {
+                        val kindChar = listing[t1 + 1]
+                        if (kindChar == 'd' || kindChar == 'f') {
+                            val t3 = indexOfChar(listing, '\t', t2 + 1, lineEnd)
+                            if (t3 > t2 + 1 && t3 + 1 < lineEnd) {
+                                val size = parseLongOrNull(listing, t2 + 1, t3)
+                                val modified = parseLongOrNull(listing, t3 + 1, lineEnd)
+                                if (size != null && modified != null) {
+                                    out.add(
+                                        Entry(
+                                            name = unescape(listing.substring(lineStart, t1)),
+                                            directory = kindChar == 'd',
+                                            size = size,
+                                            modified = modified
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            lineStart = if (lineEnd + 1 < len && listing[lineEnd] == '\r' && listing[lineEnd + 1] == '\n') {
+                lineEnd + 2
+            } else {
+                lineEnd + 1
+            }
         }
-        .toList()
+        return out
+    }
+
+    private fun indexOfChar(s: String, ch: Char, start: Int, end: Int): Int {
+        val idx = s.indexOf(ch, start)
+        return if (idx in start until end) idx else -1
+    }
+
+    private fun parseLongOrNull(s: String, start: Int, end: Int): Long? {
+        if (start >= end) return null
+        var i = start
+        var negative = false
+        var limit = -Long.MAX_VALUE
+        val first = s[i]
+        if (first < '0') {
+            if (first == '-') {
+                negative = true
+                limit = Long.MIN_VALUE
+            } else if (first != '+') {
+                return null
+            }
+            if (end - start == 1) return null
+            i++
+        }
+        val multMin = limit / 10L
+        var result = 0L
+        while (i < end) {
+            val digit = s[i] - '0'
+            if (digit !in 0..9) return null
+            if (result < multMin) return null
+            result *= 10L
+            if (result < limit + digit) return null
+            result -= digit
+            i++
+        }
+        return if (negative) result else -result
+    }
 
     /**
      * Backslashes first, then the escapes: done the other way round, the backslash added for a

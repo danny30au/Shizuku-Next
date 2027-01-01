@@ -41,7 +41,7 @@ public final class ServerWatchdog {
     private static final Logger LOGGER = new Logger("ServerWatchdog");
 
     /** How often the main thread says it is still there. */
-    private static final long BEAT_INTERVAL_MS = 15_000;
+    private static final long BEAT_INTERVAL_MS = 20_000;
 
     /**
      * How long the main thread may stay silent before this process is considered stuck.
@@ -53,13 +53,13 @@ public final class ServerWatchdog {
     private static final long HANG_TIMEOUT_MS = 60_000;
 
     /** How often the watchdog thread checks the main-looper heartbeat. */
-    private static final long CHECK_INTERVAL_MS = 15_000;
+    private static final long CHECK_INTERVAL_MS = 20_000;
 
     /**
      * Fallback system-service ping cadence (in check cycles) when all [IBinder.DeathRecipient]
-     * links are registered: 8 * 15s = 120s instead of frequent polling.
+     * links are registered: 6 * 20s = 120s instead of frequent polling.
      */
-    private static final int SERVICE_PING_EVERY_N_CHECKS = 8;
+    private static final int SERVICE_PING_EVERY_N_CHECKS = 6;
 
     /**
      * The system services this process cannot work without.
@@ -225,7 +225,11 @@ public final class ServerWatchdog {
                 LOGGER.w(tr, "could not link death recipient for %s service", name);
             }
         }
-        allServicesLinked = allLinked;
+        synchronized (LINK_LOCK) {
+            if (!stopped) {
+                allServicesLinked = allLinked;
+            }
+        }
     }
 
     private static void unlinkRequiredServices() {

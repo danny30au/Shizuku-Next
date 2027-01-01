@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.newShellProcess
+import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
@@ -142,7 +143,7 @@ object Logcat {
 
     internal fun nextId(): Long = ids.incrementAndGet()
 
-    private val ring = ArrayDeque<Line>()
+    private val ring = ArrayDeque<Line>(MAX_LINES + 1)
     private var startedNanos = 0L
     private var written = 0L
     private var crashes = 0
@@ -207,16 +208,20 @@ object Logcat {
                 }
                 try {
                     runCatching { proc.outputStream.close() }
-                    writer = OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8).buffered()
+                    writer = BufferedWriter(
+                        OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8),
+                        32 * 1024
+                    )
                     proc.inputStream.bufferedReader().useLines { lines ->
                         for (raw in lines) {
+                            val nowNanos = System.nanoTime()
                             val line = parseInternal(raw, System.currentTimeMillis(), nextId(), "")
-                            val currentWritten = append(line, raw, writer)
+                            val currentWritten = append(line, raw, writer, nowNanos)
 
                             if (currentWritten >= MAX_BYTES) {
                                 stopIfCurrent(selfJob, StopReason.SIZE)
                                 break
-                            } else if ((System.nanoTime() - startedNanos) / 1_000_000L >= MAX_MILLIS) {
+                            } else if ((nowNanos - startedNanos) / 1_000_000L >= MAX_MILLIS) {
                                 stopIfCurrent(selfJob, StopReason.TIME)
                                 break
                             }
@@ -339,32 +344,47 @@ object Logcat {
         if (len < 31 || raw[2] != '-' || raw[5] != ' ' || raw[8] != ':' || raw[11] != ':' || raw[14] != '.') {
             return null
         }
-        if (!raw[0].isDigit() || !raw[1].isDigit() || !raw[3].isDigit() || !raw[4].isDigit()) return null
+        if (raw[0] !in '0'..'9' || raw[1] !in '0'..'9' || raw[3] !in '0'..'9' || raw[4] !in '0'..'9') {
+            return null
+        }
 
         var i = 18
         while (i < len && raw[i] == ' ') i++
         val pidStart = i
-        while (i < len && raw[i].isDigit()) i++
+        var pid = 0
+        while (i < len) {
+            val ch = raw[i]
+            if (ch !in '0'..'9') break
+            val digit = ch.code - '0'.code
+            if (pid > (Int.MAX_VALUE - digit) / 10) return null
+            pid = pid * 10 + digit
+            i++
+        }
         if (i == pidStart) return null
-        val pid = raw.substring(pidStart, i).toIntOrNull() ?: return null
 
         while (i < len && raw[i] == ' ') i++
         val tidStart = i
-        while (i < len && raw[i].isDigit()) i++
+        while (i < len && raw[i] in '0'..'9') i++
         if (i == tidStart) return null
 
         while (i < len && raw[i] == ' ') i++
         if (i >= len) return null
         val level = raw[i]
-        if (level !in "VDIWEFAS") return null
+        when (level) {
+            'V', 'D', 'I', 'W', 'E', 'F', 'A', 'S' -> Unit
+            else -> return null
+        }
         i++
 
         while (i < len && raw[i] == ' ') i++
-        val tagStart = i
+        var tagStart = i
         val colonIdx = raw.indexOf(':', tagStart)
         if (colonIdx < 0) return null
 
-        val tag = raw.substring(tagStart, colonIdx).trim()
+        while (tagStart < colonIdx && raw[tagStart] <= ' ') tagStart++
+        var tagEnd = colonIdx
+        while (tagEnd > tagStart && raw[tagEnd - 1] <= ' ') tagEnd--
+        val tag = if (tagEnd > tagStart) raw.substring(tagStart, tagEnd) else ""
         val msgStart = if (colonIdx + 1 < len && raw[colonIdx + 1] == ' ') colonIdx + 2 else colonIdx + 1
         val message = if (msgStart <= len) raw.substring(msgStart) else ""
 
@@ -383,6 +403,9 @@ object Logcat {
     fun parse(raw: String, at: Long): Line = parseInternal(raw, at, 0L, raw)
 
     private fun parseInternal(raw: String, at: Long, id: Long, retainedRaw: String): Line {
+        if (raw.isEmpty() || raw[0] !in '0'..'9') {
+            return Line(at, 'I', 0, "", raw, crash = isCrash(raw), id = id, raw = retainedRaw)
+        }
         parseThreadTime(raw, at, id, retainedRaw)?.let { return it }
         val match = LINE.matchEntire(raw)
             ?: return Line(at, 'I', 0, "", raw, crash = isCrash(raw), id = id, raw = retainedRaw)
@@ -467,14 +490,16 @@ object Logcat {
         "Fatal signal",
         "ANR in ",
         "beginning of crash",
-        "Process: ",
-        "signal 6",
-        "signal 11"
+        "Process: "
     )
 
     fun isCrash(message: String): Boolean {
+        if (message.length < 7) return false
         for (i in 0 until CRASH_MARKERS.size) {
             if (message.contains(CRASH_MARKERS[i])) return true
+        }
+        if (message.contains("signal ")) {
+            if (message.contains("signal 6") || message.contains("signal 11")) return true
         }
         return false
     }
@@ -516,17 +541,21 @@ object Logcat {
 
     private const val MARK = "#shizuku-logcat"
 
-    private fun append(line: Line, rawText: String, writer: Writer?): Long {
+    private fun append(
+        line: Line,
+        rawText: String,
+        writer: Writer?,
+        nowNanos: Long = System.nanoTime()
+    ): Long {
         // The file gets the line as logcat wrote it, not as this app parsed it: whoever reads it
         // afterwards may have a better parser, and its own stamp carries the date, which the one
         // this app builds out of it does not.
         val text = rawText.ifEmpty { line.text }
         runCatching {
             writer?.write(text)
-            writer?.write("\n")
+            writer?.append('\n')
         }
 
-        val nowNanos = System.nanoTime()
         val currentWritten: Long
         val snapshotLines: List<Line>?
         val snapshotCrashes: Int

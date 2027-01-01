@@ -27,6 +27,7 @@ import androidx.core.content.ContextCompat
 import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -59,11 +60,12 @@ import moe.shizuku.manager.utils.SettingsPage
 import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.createChannelCompat
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import moe.shizuku.manager.utils.Diag
 
 class WatchdogService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val recoveryWake = Channel<Unit>(Channel.CONFLATED)
     private val notificationManager by lazy {
         getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -95,9 +97,17 @@ class WatchdogService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
+    private val startNowPendingIntent by lazy {
+        PendingIntent.getService(
+            this,
+            2,
+            Intent(this, WatchdogService::class.java).setAction(ACTION_START_NOW),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
     @Volatile
     private var pendingRestart = false
-    private var probeJob: Job? = null
+    private val probeJob = AtomicReference<Job?>(null)
 
     /** Set while the user owes a notification that an outage is over. */
     @Volatile
@@ -117,7 +127,7 @@ class WatchdogService : Service() {
 
     @Volatile
     private var lastWifiNetworkHandle: Long? = null
-    private var wifiReconnectJob: Job? = null
+    private val wifiReconnectJob = AtomicReference<Job?>(null)
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var adbWifiSettingsObserver: ContentObserver? = null
 
@@ -234,8 +244,9 @@ class WatchdogService : Service() {
      * request or a confirmed RUNNING state clears it).
      */
     private fun checkServerAndRestartIfDead() {
-        if (probeJob?.isActive == true) return
-        probeJob = serviceScope.launch {
+        val existing = probeJob.get()
+        if (existing?.isActive == true) return
+        val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             // Grace period so a sticky binder delivered right after process start
             // can flip the state to RUNNING before we probe it.
             delay(BINDER_GRACE_MS)
@@ -266,6 +277,11 @@ class WatchdogService : Service() {
                 Diag.debug(TAG, "Server not running while watchdog active attempting restart")
                 attemptRestart()
             }
+        }
+        if (probeJob.compareAndSet(existing, job)) {
+            job.start()
+        } else {
+            job.cancel()
         }
     }
 
@@ -377,13 +393,13 @@ class WatchdogService : Service() {
                 resetBreaker()
             }
 
-            wifiReconnectJob?.cancel()
-            wifiReconnectJob = serviceScope.launch {
+            val nextJob = serviceScope.launch {
                 delay(TRUSTED_NETWORK_SETTLE_MS)
                 if (ShizukuStateMachine.isRunning() || ShizukuSettings.getManuallyStopped()) return@launch
                 Diag.info(TAG, "Retrying watchdog recovery after $reason")
                 attemptRestart()
             }
+            wifiReconnectJob.getAndSet(nextJob)?.cancel()
         }
     }
 
@@ -438,8 +454,7 @@ class WatchdogService : Service() {
     }
 
     private fun unregisterTrustedNetworkObservers() {
-        wifiReconnectJob?.cancel()
-        wifiReconnectJob = null
+        wifiReconnectJob.getAndSet(null)?.cancel()
         wifiNetworkCallback?.let { callback ->
             runCatching {
                 connectivityManager?.unregisterNetworkCallback(callback)
@@ -558,23 +573,19 @@ class WatchdogService : Service() {
         }
         recordAttempt(now)
 
-        // Cancel any prior WorkManager attempt so we don't inherit exponential backoff.
-        //
-        // Nothing from here to the launch may throw: the claim above is released by the launch's
-        // own finally, so anything that failed in between left it held forever. Asking for
-        // WorkManager in a process that started before the first unlock is exactly such a
-        // failure, and it was the one that did it.
-        if (applicationContext.ensureWorkManager()) {
-            runCatching {
-                WorkManager.getInstance(applicationContext)
-                    .cancelUniqueWork(AdbStartWorker.UNIQUE_WORK_NAME)
-            }.onFailure { Diag.warn(TAG, "Could not cancel the queued start", it) }
-        } else {
-            Diag.warn(TAG, "No WorkManager to cancel a queued start with; restarting anyway")
-        }
-
         serviceScope.launch {
             try {
+                // Cancel any prior WorkManager attempt off the main thread so we don't inherit
+                // exponential backoff and so restartClaim is always released by finally below.
+                if (applicationContext.ensureWorkManager()) {
+                    runCatching {
+                        WorkManager.getInstance(applicationContext)
+                            .cancelUniqueWork(AdbStartWorker.UNIQUE_WORK_NAME)
+                    }.onFailure { Diag.warn(TAG, "Could not cancel the queued start", it) }
+                } else {
+                    Diag.warn(TAG, "No WorkManager to cancel a queued start with; restarting anyway")
+                }
+
                 // A Stop that landed after the checks above must not be undone by this
                 // restart, and must not clear the stop left for an older start.
                 if (ShizukuSettings.getManuallyStopped()) return@launch
@@ -858,14 +869,7 @@ class WatchdogService : Service() {
                 getString(R.string.watchdog_shizuku_recovered_text) + runningMethodSuffix()
             )
             .setSmallIcon(R.drawable.ic_system_icon)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this,
-                    0,
-                    Intent(this, MainActivity::class.java),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            )
+            .setContentIntent(launchPendingIntent)
             .setAutoCancel(true)
             .build()
 
@@ -884,37 +888,19 @@ class WatchdogService : Service() {
      * breaker is meant to stop the app retrying on its own, never to take the decision away.
      */
     private fun showGaveUpNotification() {
+        val gaveUpText = getString(R.string.watchdog_given_up_text, BREAKER_MAX_ATTEMPTS) +
+            runningMethodSuffix()
         val notification = NotificationCompat.Builder(this, CRASH_CHANNEL_ID)
             .setContentTitle(getString(R.string.watchdog_given_up_title))
-            .setContentText(
-                getString(R.string.watchdog_given_up_text, BREAKER_MAX_ATTEMPTS) +
-                    runningMethodSuffix()
-            )
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(
-                    getString(R.string.watchdog_given_up_text, BREAKER_MAX_ATTEMPTS) +
-                        runningMethodSuffix()
-                )
-            )
+            .setContentText(gaveUpText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(gaveUpText))
             .setSmallIcon(R.drawable.ic_system_icon)
-            .setContentIntent(
-                PendingIntent.getActivity(
-                    this,
-                    0,
-                    Intent(this, MainActivity::class.java),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
-            )
+            .setContentIntent(launchPendingIntent)
             .setAutoCancel(true)
             .addAction(
                 0,
                 getString(R.string.watchdog_given_up_action_start),
-                PendingIntent.getService(
-                    this,
-                    2,
-                    Intent(this, WatchdogService::class.java).setAction(ACTION_START_NOW),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-                )
+                startNowPendingIntent
             )
             .build()
 

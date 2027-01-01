@@ -70,6 +70,18 @@ class SmartForegroundFirewallService : Service() {
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val powerManager by lazy { getSystemService(PowerManager::class.java) }
     private val notificationManager by lazy { getSystemService(NotificationManager::class.java) }
+    private val openPendingIntent by lazy {
+        PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+    private val stopPendingIntent by lazy {
+        PendingIntent.getService(
+            this, 0, Intent(this, SmartForegroundFirewallService::class.java)
+                .putExtra(MODE, FirewallMode.DEFAULT.name),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
     private var lastStartId = 0
 
     @Volatile
@@ -118,8 +130,12 @@ class SmartForegroundFirewallService : Service() {
         lastStartId = startId
         // A sticky restart restores outstanding blocks and ends the session.
         val name = intent?.getStringExtra(MODE)
-        requestedMode = FirewallMode.entries.firstOrNull { it.name == name && Shizuku.pingBinder() }
-            ?: FirewallMode.DEFAULT
+        val parsed = if (name != null) FirewallMode.entries.firstOrNull { it.name == name } else null
+        requestedMode = if (parsed != null && parsed != FirewallMode.DEFAULT && Shizuku.pingBinder()) {
+            parsed
+        } else {
+            FirewallMode.DEFAULT
+        }
         mutableMode.value = requestedMode
         if (firstStart) scope.launch { watch() }
         wake.trySend(Unit)
@@ -194,14 +210,6 @@ class SmartForegroundFirewallService : Service() {
     }
 
     private fun notification(status: Status, mode: FirewallMode): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
-        )
-        val stop = PendingIntent.getService(
-            this, 0, Intent(this, SmartForegroundFirewallService::class.java)
-                .putExtra(MODE, FirewallMode.DEFAULT.name),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
         val message = when (status) {
             Status.RESTORING -> R.string.firewall_smart_restoring
             Status.UNAVAILABLE -> R.string.firewall_smart_unavailable
@@ -215,9 +223,9 @@ class SmartForegroundFirewallService : Service() {
                 FirewallMode.HYBRID -> R.string.firewall_hybrid_title
             }))
             .setContentText(getString(message))
-            .setContentIntent(open)
+            .setContentIntent(openPendingIntent)
             .setOngoing(true)
-            .addAction(0, getString(R.string.firewall_smart_stop), stop)
+            .addAction(0, getString(R.string.firewall_smart_stop), stopPendingIntent)
             .build()
     }
 }

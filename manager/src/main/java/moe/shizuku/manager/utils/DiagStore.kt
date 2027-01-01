@@ -1,5 +1,6 @@
 package moe.shizuku.manager.utils
 
+import java.io.BufferedWriter
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStreamWriter
@@ -51,11 +52,9 @@ internal class DiagStore(
                 } else {
                     OutputStreamWriter(FileOutputStream(f, true), Charsets.UTF_8).buffered().use { writer ->
                         for (queued in pending) {
-                            writer.write(queued.serialise())
-                            writer.newLine()
+                            writer.writeEntry(queued)
                         }
-                        writer.write(entry.serialise())
-                        writer.newLine()
+                        writer.writeEntry(entry)
                     }
                 }
             }.isSuccess
@@ -124,7 +123,7 @@ internal class DiagStore(
     }
 
     private fun readWindowLocked(file: File, cutoff: Long): Pair<ArrayDeque<Diag.Entry>, Boolean> {
-        val window = ArrayDeque<Diag.Entry>()
+        val window = ArrayDeque<Diag.Entry>(minOf(maxLines, 256).coerceAtLeast(16))
         var pruned = false
         if (file.exists()) {
             runCatching {
@@ -180,16 +179,41 @@ internal class DiagStore(
             file.delete()
             return
         }
-        file.parentFile?.mkdirs()
-        file.bufferedWriter(Charsets.UTF_8).use { writer ->
-            for (entry in window) {
-                writer.write(entry.serialise())
-                writer.newLine()
+        val parent = file.parentFile
+        parent?.mkdirs()
+        // Write to a sibling temporary file and atomically swap it into place so a process kill
+        // mid-compaction cannot leave the diagnostic log truncated or empty.
+        val tmp = File(parent, "${file.name}.tmp")
+        try {
+            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                for (entry in window) {
+                    writer.writeEntry(entry)
+                }
             }
+            if (!tmp.renameTo(file)) {
+                file.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    for (entry in window) {
+                        writer.writeEntry(entry)
+                    }
+                }
+                tmp.delete()
+            }
+        } catch (t: Throwable) {
+            tmp.delete()
+            throw t
         }
     }
 
-    private fun Diag.Entry.serialise(): String = "$at${Diag.SEP}$level${Diag.SEP}$tag${Diag.SEP}$message"
+    private fun BufferedWriter.writeEntry(entry: Diag.Entry) {
+        write(entry.at.toString())
+        append(Diag.SEP)
+        append(entry.level)
+        append(Diag.SEP)
+        write(entry.tag)
+        append(Diag.SEP)
+        write(entry.message)
+        append('\n')
+    }
 
     private fun Diag.Entry.serialiseLine(): String =
         StringBuilder(tag.length + message.length + 24)

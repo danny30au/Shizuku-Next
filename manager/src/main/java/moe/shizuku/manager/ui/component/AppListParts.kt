@@ -52,9 +52,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
-import moe.shizuku.manager.manage.FirewallKey
 import moe.shizuku.manager.manage.RemovedPackageInfo
 import moe.shizuku.manager.manage.firewallKey
 import moe.shizuku.manager.utils.MemoryCacheBudget
@@ -70,11 +70,17 @@ import java.util.Locale
 
 private const val MAX_APP_LABEL_CACHE_ENTRIES = 1024
 
+private class CachedAppLabel(
+    val lastUpdateTime: Long,
+    val labelRes: Int,
+    val label: String
+)
+
 private val appLabelCacheLock = Any()
 @Volatile
 private var appLabelCacheLocale: Locale? = null
 private val appLabelCacheLazy = lazy {
-    LruCache<String, String>(MAX_APP_LABEL_CACHE_ENTRIES)
+    LruCache<String, CachedAppLabel>(MAX_APP_LABEL_CACHE_ENTRIES)
 }
 
 /** The label, or the package name when there is no application record to read one from. */
@@ -98,14 +104,18 @@ fun appLabel(pm: PackageManager, pi: PackageInfo): String {
             }
         }
     }
-    val key = "${pi.packageName}:${pi.lastUpdateTime}:${ai.labelRes}"
-    appLabelCacheLazy.value.get(key)?.let { return it }
+    val cache = appLabelCacheLazy.value
+    val pkg = pi.packageName
+    val cached = cache.get(pkg)
+    if (cached != null && cached.lastUpdateTime == pi.lastUpdateTime && cached.labelRes == ai.labelRes) {
+        return cached.label
+    }
 
     val resolved = runCatching { ai.loadLabel(pm).toString() }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
-        ?: pi.packageName
-    appLabelCacheLazy.value.put(key, resolved)
+        ?: pkg
+    cache.put(pkg, CachedAppLabel(pi.lastUpdateTime, ai.labelRes, resolved))
     return resolved
 }
 
@@ -305,7 +315,7 @@ fun statusChipMinWidth(labels: List<Int>): Dp {
     val style = MaterialTheme.typography.labelSmall
     val density = LocalDensity.current
 
-    return remember(measurer, style, density) {
+    return remember(labels, measurer, style, density) {
         val widest = labels.maxOf { id ->
             measurer.measure(AnnotatedString(context.getString(id)), style).size.width
         }
@@ -426,9 +436,13 @@ fun PackageInfo.rowKey(): String =
     if (this is RemovedPackageInfo) "removed:${firewallKey()}"
     else appRowKey(packageName, applicationInfo?.uid ?: 0)
 
+private fun PackageInfo.profileUserId(): Int =
+    if (this is RemovedPackageInfo) removedUser
+    else UserHandleCompat.getUserId(applicationInfo?.uid ?: 0)
+
 /** True for the apps in the profile of the person holding the phone, not a work profile. */
 fun PackageInfo.isPersonalProfile(): Boolean =
-    FirewallKey.userIdOf(firewallKey()) == UserHandleCompat.myUserId()
+    profileUserId() == UserHandleCompat.myUserId()
 
 /**
  * The user a row belongs to, when it is not the one holding the phone, and null when it is.
@@ -443,10 +457,9 @@ fun otherUserId(uid: Int, myUserId: Int): Int? =
 /** The package name, with the user it belongs to when that is not the reader's own. */
 @Composable
 fun PackageInfo.packageLine(): String {
-    val other = FirewallKey.userIdOf(firewallKey())
-        .takeIf { it != UserHandleCompat.myUserId() }
-    return if (other == null) packageName else "$packageName  \u00b7  " +
-        stringResource(R.string.app_row_user, other)
+    val userId = profileUserId()
+    return if (userId == UserHandleCompat.myUserId()) packageName else "$packageName  \u00b7  " +
+        stringResource(R.string.app_row_user, userId)
 }
 
 /**
@@ -603,16 +616,25 @@ internal fun clearAppIconCache() {
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
+private val appIconDispatcher = Dispatchers.IO.limitedParallelism(4)
+private val AppIconModifier = Modifier.size(40.dp)
+
 @Composable
 fun AppIcon(pi: PackageInfo) {
-    val pm = LocalContext.current.applicationContext.packageManager
     val iconPx = with(LocalDensity.current) { 40.dp.roundToPx().coerceIn(48, 96) }
-    val key = pi.rowKey()
-    val cacheKey = if (iconPx == 96) key else "$key@$iconPx"
+    val cacheKey = remember(pi, iconPx) {
+        val key = pi.rowKey()
+        if (iconPx == 96) key else "$key@$iconPx"
+    }
     val cached = remember(cacheKey) { appIconCache.get(cacheKey) }
-    val bitmap by produceState<ImageBitmap?>(cached, cacheKey, iconPx) {
-        if (value != null) return@produceState
-        val loaded = withContext(Dispatchers.IO) {
+    if (cached != null) {
+        AppIconImage(cached)
+        return
+    }
+    val pm = LocalContext.current.applicationContext.packageManager
+    val bitmap by produceState<ImageBitmap?>(null, cacheKey, iconPx) {
+        val loaded = withContext(appIconDispatcher) {
             runCatching {
                 pi.applicationInfo?.loadIcon(pm)?.toBitmap(iconPx, iconPx)?.apply {
                     prepareToDraw()
@@ -633,13 +655,18 @@ fun AppIcon(pi: PackageInfo) {
  */
 @Composable
 fun AppIcon(packageName: String) {
-    val pm = LocalContext.current.applicationContext.packageManager
     val iconPx = with(LocalDensity.current) { 40.dp.roundToPx().coerceIn(48, 96) }
-    val cacheKey = if (iconPx == 96) packageName else "$packageName@$iconPx"
+    val cacheKey = remember(packageName, iconPx) {
+        if (iconPx == 96) packageName else "$packageName@$iconPx"
+    }
     val cached = remember(cacheKey) { appIconCache.get(cacheKey) }
-    val bitmap by produceState<ImageBitmap?>(cached, cacheKey, iconPx) {
-        if (value != null) return@produceState
-        val loaded = withContext(Dispatchers.IO) {
+    if (cached != null) {
+        AppIconImage(cached)
+        return
+    }
+    val pm = LocalContext.current.applicationContext.packageManager
+    val bitmap by produceState<ImageBitmap?>(null, cacheKey, iconPx) {
+        val loaded = withContext(appIconDispatcher) {
             runCatching {
                 pm.getApplicationIcon(packageName).toBitmap(iconPx, iconPx).apply {
                     prepareToDraw()
@@ -657,8 +684,8 @@ fun AppIcon(packageName: String) {
 @Composable
 private fun AppIconImage(bitmap: ImageBitmap?) {
     if (bitmap != null) {
-        Image(bitmap = bitmap, contentDescription = null, modifier = Modifier.size(40.dp))
+        Image(bitmap = bitmap, contentDescription = null, modifier = AppIconModifier)
     } else {
-        Spacer(modifier = Modifier.size(40.dp))
+        Spacer(modifier = AppIconModifier)
     }
 }

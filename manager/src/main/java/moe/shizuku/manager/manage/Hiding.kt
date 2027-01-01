@@ -250,10 +250,15 @@ object Hiding {
     @Volatile
     private var cachedRecordUsers: Set<Int>? = null
     @Volatile
+    private var cachedHasAnyRecord: Boolean? = null
+    @Volatile
     private var listeningPrefs: android.content.SharedPreferences? = null
     private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null || key.startsWith(PREF_PREFIX_ORIGINALS) || key.startsWith(PREF_HIDDEN_KEYS)) {
             cachedRecordUsers = null
+            cachedHasAnyRecord = null
+        } else if (key == PREF_VPN_CLIENT) {
+            cachedHasAnyRecord = null
         }
     }
 
@@ -265,6 +270,7 @@ object Hiding {
             prefs.registerOnSharedPreferenceChangeListener(prefListener)
             listeningPrefs = prefs
             cachedRecordUsers = null
+            cachedHasAnyRecord = null
         }
     }
 
@@ -340,6 +346,7 @@ object Hiding {
             val keys = current.orEmpty().toMutableSet()
             keys.add(key.id)
             prefs.edit().putStringSet(prefKey, keys).apply()
+            cachedHasAnyRecord = null
             if (userId != UserHandleCompat.myUserId()) cachedRecordUsers = null
         } else {
             if (current == null || key.id !in current) return
@@ -348,6 +355,7 @@ object Hiding {
             prefs.edit().apply {
                 if (keys.isEmpty()) remove(prefKey) else putStringSet(prefKey, keys)
             }.apply()
+            cachedHasAnyRecord = null
             if (userId != UserHandleCompat.myUserId() && keys.isEmpty()) cachedRecordUsers = null
         }
     }
@@ -841,18 +849,22 @@ object Hiding {
             rules.isNotEmpty() && restart(inFront)
         ) return null
 
+        val inFrontUserId = if (inFront != null) FirewallKey.userIdOf(inFront) else 0
         var appliedSet: java.util.EnumSet<Signal>? = null
         for (signal in Signal.entries) {
             if (inFront != null && signal in rules) {
-                val userId = FirewallKey.userIdOf(inFront)
-                if (!isHidden(signal, userId)) hide(signal, userId)
-                // Only a signal that is really hidden names the app, so the notification says
-                // what is true rather than what was asked for.
-                if (isHidden(signal, userId)) {
+                var hiddenNow = isHidden(signal, inFrontUserId)
+                if (!hiddenNow) {
+                    hide(signal, inFrontUserId)
+                    // Only a signal that is really hidden names the app, so the notification says
+                    // what is true rather than what was asked for.
+                    hiddenNow = isHidden(signal, inFrontUserId)
+                }
+                if (hiddenNow) {
                     hidingFor = inFront
                     // Already-off settings have no original to restore. A launch that has not
                     // reached the foreground yet has its own, separate opening hold.
-                    if (opening == null && hasRecord(signal, userId)) {
+                    if (opening == null && hasRecord(signal, inFrontUserId)) {
                         if (appliedSet == null) appliedSet = java.util.EnumSet.noneOf(Signal::class.java)
                         appliedSet.add(signal)
                     }
@@ -1293,12 +1305,21 @@ object Hiding {
          */
         @Synchronized
         fun userExits(packageName: String, exits: List<Long>): List<Long> {
+            val recorded = stops[packageName]
+            if (recorded.isNullOrEmpty() || exits.isEmpty()) return exits
             val unmatched = exits.toMutableList()
-            stops[packageName].orEmpty().sorted().forEach { stop ->
-                unmatched
-                    .filter { kotlin.math.abs(it - stop) <= FORCED_STOP_SLACK_MS }
-                    .minByOrNull { kotlin.math.abs(it - stop) }
-                    ?.let { unmatched.remove(it) }
+            val sortedStops = if (recorded.size > 1) recorded.sorted() else recorded
+            for (stop in sortedStops) {
+                var bestIdx = -1
+                var bestDiff = Long.MAX_VALUE
+                for (i in unmatched.indices) {
+                    val diff = kotlin.math.abs(unmatched[i] - stop)
+                    if (diff <= FORCED_STOP_SLACK_MS && diff < bestDiff) {
+                        bestDiff = diff
+                        bestIdx = i
+                    }
+                }
+                if (bestIdx >= 0) unmatched.removeAt(bestIdx)
             }
             return unmatched
         }
@@ -1311,8 +1332,15 @@ object Hiding {
          * out first, it was never matched, and the stop left over took the user's own close.
          */
         @Synchronized
-        fun latestUserExit(packageName: String, exits: List<Long>, sinceMillis: Long): Long? =
-            userExits(packageName, exits).filter { it >= sinceMillis }.maxOrNull()
+        fun latestUserExit(packageName: String, exits: List<Long>, sinceMillis: Long): Long? {
+            var latest: Long? = null
+            for (exit in userExits(packageName, exits)) {
+                if (exit >= sinceMillis && (latest == null || exit > latest)) {
+                    latest = exit
+                }
+            }
+            return latest
+        }
 
         /** Drops a stop recorded at [at] that did not happen, so it cannot take a user's exit. */
         @Synchronized
@@ -1518,6 +1546,24 @@ object Hiding {
         return ids
     }
 
+    private fun hasAnyRecord(recordUsers: Set<Int>): Boolean {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedHasAnyRecord?.let { return it }
+        var found = false
+        for (signal in Signal.entries) {
+            for (userId in recordUsers) {
+                if (hasRecord(signal, userId)) {
+                    found = true
+                    break
+                }
+            }
+            if (found) break
+        }
+        cachedHasAnyRecord = found
+        return found
+    }
+
     /**
      * Puts a signal back only when this app recorded hiding it.
      *
@@ -1525,6 +1571,7 @@ object Hiding {
      * "Disable Developer options" and any debugging switch the user turned off themselves.
      */
     private fun putBack(signal: Signal, recordUsers: Set<Int> = usersWithRecords()) {
+        if (!hasAnyRecord(recordUsers)) return
         for (userId in recordUsers) {
             if (hasRecord(signal, userId)) restore(signal, userId)
         }
@@ -1680,10 +1727,12 @@ object Hiding {
 
     private fun rememberVpnClient(key: String) {
         ShizukuSettings.getPreferences().edit().putString(PREF_VPN_CLIENT, key).apply()
+        cachedHasAnyRecord = null
     }
 
     private fun forgetVpnClient() {
         ShizukuSettings.getPreferences().edit().remove(PREF_VPN_CLIENT).apply()
+        cachedHasAnyRecord = null
     }
 
     /** Hidden means: this app took a tunnel down, and it is still down. */
@@ -1804,6 +1853,7 @@ object Hiding {
         if (saved.isEmpty()) {
             if (prefs.contains(prefKey)) {
                 prefs.edit().remove(prefKey).apply()
+                cachedHasAnyRecord = null
                 if (userId != UserHandleCompat.myUserId()) cachedRecordUsers = null
             }
             return
@@ -1813,6 +1863,7 @@ object Hiding {
             entries.add(if (value == null) id else "$id=$value")
         }
         prefs.edit().putStringSet(prefKey, entries).apply()
+        cachedHasAnyRecord = null
         if (userId != UserHandleCompat.myUserId()) cachedRecordUsers = null
     }
 

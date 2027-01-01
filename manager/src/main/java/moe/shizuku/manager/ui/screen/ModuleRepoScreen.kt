@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,6 +79,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -307,6 +311,7 @@ fun ModuleRepoScreen(
                             ModuleRepoCard(
                                 repo = repo,
                                 release = releases[repo.fullName],
+                                listState = listState,
                                 installed = ModuleSettings.installedMatch(installedKeys, repo),
                                 installing = installing == repo.fullName,
                                 onLoadRelease = {
@@ -314,7 +319,9 @@ fun ModuleRepoScreen(
                                         scope.launch {
                                             try {
                                                 val release = try {
-                                                    ModuleCatalog.latestRelease(repo.fullName)
+                                                    repoReleaseFetches.withPermit {
+                                                        ModuleCatalog.latestRelease(repo.fullName)
+                                                    }
                                                 } catch (e: CancellationException) {
                                                     throw e
                                                 } catch (_: Throwable) {
@@ -375,16 +382,26 @@ fun ModuleRepoScreen(
 private fun ModuleRepoCard(
     repo: ModuleRepo,
     release: Release?,
+    listState: LazyListState,
     installed: Boolean,
     installing: Boolean,
     onLoadRelease: () -> Unit,
     onOpen: () -> Unit,
     onInstall: (String) -> Unit,
 ) {
-    // Their card carries the version, so the version is fetched when the card appears rather
-    // than held back behind a tap. The callback is idempotent, and a card that scrolls back
-    // into view asks for a release already in hand for nothing.
-    LaunchedEffect(repo.fullName) { onLoadRelease() }
+    // Their card carries the version, so the version is fetched when the card settles into view
+    // rather than firing a burst of GitHub API calls mid-fling. The callback is idempotent.
+    LaunchedEffect(repo.fullName) {
+        if (release != null) return@LaunchedEffect
+        if (listState.isScrollInProgress) {
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+        }
+        delay(120)
+        if (listState.isScrollInProgress) {
+            snapshotFlow { listState.isScrollInProgress }.first { !it }
+        }
+        onLoadRelease()
+    }
 
     val zip = release?.moduleZip
 
@@ -527,6 +544,7 @@ private val repoBannerCache: LruCache<String, ImageBitmap>
     get() = repoBannerCacheLazy.value
 
 private val repoBannerFetches = Semaphore(6)
+private val repoReleaseFetches = Semaphore(4)
 private const val MAX_REPO_BANNER_BYTES = 4 * 1024 * 1024
 
 internal fun clearRepoBannerCache() {
@@ -642,10 +660,10 @@ private data class RepoSort(
     val starsHighToLow: Boolean = false,
 ) {
     fun order(): Comparator<ModuleRepo> = when {
-        zToA -> Comparator { a, b -> b.name.compareTo(a.name, ignoreCase = true) }
-        starsLowToHigh -> compareBy { it.stars }
-        starsHighToLow -> compareByDescending { it.stars }
-        else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        zToA -> ORDER_Z_TO_A
+        starsLowToHigh -> ORDER_STARS_ASC
+        starsHighToLow -> ORDER_STARS_DESC
+        else -> ORDER_A_TO_Z
     }
 
     fun saved(): RepoSort {
@@ -658,6 +676,13 @@ private data class RepoSort(
     }
 
     companion object {
+        private val ORDER_A_TO_Z: Comparator<ModuleRepo> =
+            compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        private val ORDER_Z_TO_A: Comparator<ModuleRepo> =
+            Comparator { a, b -> b.name.compareTo(a.name, ignoreCase = true) }
+        private val ORDER_STARS_ASC: Comparator<ModuleRepo> = compareBy { it.stars }
+        private val ORDER_STARS_DESC: Comparator<ModuleRepo> = compareByDescending { it.stars }
+
         fun load(): RepoSort = RepoSort(
             aToZ = ModuleSettings.sortFlag(ModuleSettings.REPO_SORT_A_TO_Z, true),
             zToA = ModuleSettings.sortFlag(ModuleSettings.REPO_SORT_Z_TO_A),

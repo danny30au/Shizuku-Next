@@ -347,7 +347,7 @@ object ModuleCatalog {
                 val releases = appReleaseJson.decodeFromString<List<Release>>(
                     getOnce("https://api.github.com/repos/$repo/releases?per_page=$APP_RELEASE_PAGE_SIZE", appClient)
                 )
-                val selected = appRelease(releases, Build.SUPPORTED_ABIS.orEmpty().toList(), repo)
+                val selected = appRelease(releases, DEVICE_ABIS, repo)
                 // Older pages may still contain the last compatible release we saw.
                 if (selected == null && releases.size >= APP_RELEASE_PAGE_SIZE) return@withLock
                 checkedApps.value = if (selected == null) {
@@ -371,10 +371,13 @@ object ModuleCatalog {
         }
     }
 
+    private val DEVICE_ABIS: List<String> by lazy { Build.SUPPORTED_ABIS.orEmpty().toList() }
+    private val NORMALIZED_DEVICE_ABIS: List<String> by lazy { DEVICE_ABIS.map(::normalizeAbi) }
+
     internal fun effectiveAppRelease(
         repo: ModuleRepo,
         selected: ModuleRepo.RepoRelease?,
-        supported: List<String> = Build.SUPPORTED_ABIS.orEmpty().toList(),
+        supported: List<String> = DEVICE_ABIS,
     ): ModuleRepo.RepoRelease? {
         val fallback = repo.release ?: return selected
         val url = fallback.apkUrl.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return selected
@@ -422,21 +425,30 @@ object ModuleCatalog {
             "armv7a?|arm|x86[-_]64|x86|riscv[-_]?64|mips64|mips|loongarch64|universal)(?![a-z0-9])"
     )
 
+    private fun normalizeAbi(abi: String): String = when (val name = abi.replace('-', '_').lowercase(Locale.ROOT)) {
+        "arm64_v8a", "arm64v8a", "aarch64" -> "arm64"
+        "armeabi_v7a", "armeabiv7a", "armeabi", "armv7", "armv7a" -> "arm"
+        "arm_all", "armall" -> "arm_all"
+        "riscv_64" -> "riscv64"
+        else -> name
+    }
+
     private fun abiRank(filename: String, supported: List<String>): Int? {
         if (supported.isEmpty() || filename.isSplitBundle()) return 0
-        fun normalize(abi: String): String = when (val name = abi.replace('-', '_').lowercase(Locale.ROOT)) {
-            "arm64_v8a", "arm64v8a", "aarch64" -> "arm64"
-            "armeabi_v7a", "armeabiv7a", "armeabi", "armv7", "armv7a" -> "arm"
-            "arm_all", "armall" -> "arm_all"
-            "riscv_64" -> "riscv64"
-            else -> name
+        val device = if (supported === DEVICE_ABIS) NORMALIZED_DEVICE_ABIS else supported.map(::normalizeAbi)
+        val stem = filename.substringBeforeLast('.').lowercase(Locale.ROOT)
+        var tags: HashSet<String>? = null
+        for (match in abiTokens.findAll(stem)) {
+            val set = tags ?: HashSet<String>(2).also { tags = it }
+            set.add(normalizeAbi(match.value))
         }
-        val tags = abiTokens.findAll(filename.substringBeforeLast('.').lowercase(Locale.ROOT)).map { normalize(it.value) }.toSet()
-        val device = supported.map(::normalize)
-        return device.indexOfFirst(tags::contains).takeIf { it >= 0 } ?: when {
-            "arm_all" in tags && device.any { it == "arm64" || it == "arm" } -> device.size
-            "universal" in tags -> device.size + 1
-            tags.isEmpty() -> device.size + 2
+        val foundTags = tags ?: return device.size + 2
+        for (i in device.indices) {
+            if (device[i] in foundTags) return i
+        }
+        return when {
+            "arm_all" in foundTags && device.any { it == "arm64" || it == "arm" } -> device.size
+            "universal" in foundTags -> device.size + 1
             else -> null
         }
     }
@@ -504,7 +516,7 @@ object ModuleCatalog {
                     return@withContext open(candidate).use { response ->
                         val body = response.body
                             ?: throw ModuleCatalogException("The download came back empty.")
-                        readBoundedBytes(body.byteStream(), maxBytes)
+                        readBoundedBytes(body.byteStream(), maxBytes, body.contentLength())
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -537,12 +549,17 @@ object ModuleCatalog {
     private fun getOnce(url: String, httpClient: OkHttpClient = client): String =
         open(url, httpClient).use { response ->
             val body = response.body ?: throw ModuleCatalogException("The answer came back empty.")
-            String(readBoundedBytes(body.byteStream(), MAX_TEXT_RESPONSE_BYTES), Charsets.UTF_8)
+            String(readBoundedBytes(body.byteStream(), MAX_TEXT_RESPONSE_BYTES, body.contentLength()), Charsets.UTF_8)
         }
 
-    private fun readBoundedBytes(stream: InputStream, maxBytes: Int): ByteArray {
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Int, contentLength: Long = -1L): ByteArray {
         stream.use { input ->
-            val out = ByteArrayOutputStream()
+            val initialCapacity = if (contentLength in 1L..maxBytes.toLong()) {
+                minOf(contentLength.toInt(), 1024 * 1024)
+            } else {
+                8192
+            }
+            val out = ByteArrayOutputStream(initialCapacity)
             val buf = ByteArray(8192)
             var total = 0
             while (true) {

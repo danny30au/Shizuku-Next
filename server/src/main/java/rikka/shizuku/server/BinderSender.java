@@ -17,6 +17,7 @@ import androidx.annotation.RequiresApi;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.hidden.compat.ActivityManagerApis;
@@ -42,12 +43,65 @@ public class BinderSender {
     private static final int LAST_ISOLATED_APP_ID = 99999;
 
     /**
+     * Bounded integer set with lock-free read/duplicate-hit fast paths. ProcessObserver and
+     * UidObserver callbacks fire on every OS-wide process/UID transition; avoiding monitor
+     * acquisition on the common already-seen / known-non-client checks removes Binder-thread
+     * lock contention while preserving exact bounded FIFO eviction.
+     */
+    private static final class BoundedIntSet {
+        private final int maxEntries;
+        private final ConcurrentHashMap<Integer, Boolean> map;
+        private final LinkedHashSet<Integer> order;
+
+        BoundedIntSet(int initialCapacity, int maxEntries) {
+            this.maxEntries = maxEntries;
+            this.map = new ConcurrentHashMap<>(initialCapacity);
+            this.order = new LinkedHashSet<>(initialCapacity);
+        }
+
+        boolean contains(int value) {
+            return map.containsKey(value);
+        }
+
+        boolean add(int value) {
+            if (map.containsKey(value)) {
+                return false;
+            }
+            synchronized (order) {
+                if (map.putIfAbsent(value, Boolean.TRUE) != null) {
+                    return false;
+                }
+                if (order.size() >= maxEntries) {
+                    Iterator<Integer> it = order.iterator();
+                    if (it.hasNext()) {
+                        Integer oldest = it.next();
+                        it.remove();
+                        map.remove(oldest);
+                    }
+                }
+                order.add(value);
+                return true;
+            }
+        }
+
+        boolean remove(int value) {
+            if (!map.containsKey(value)) {
+                return false;
+            }
+            synchronized (order) {
+                order.remove(value);
+                return map.remove(value) != null;
+            }
+        }
+    }
+
+    /**
      * Running UIDs verified not to declare Shizuku permissions. Cleared on `onUidGone` (including
      * package upgrade/uninstall kills), so active non-Shizuku multi-process apps never repeat
      * PackageManager IPCs while freshly updated apps are always re-evaluated.
      */
     private static final int MAX_NON_CLIENT_UIDS = 1024;
-    private static final LinkedHashSet<Integer> NON_CLIENT_UIDS = new LinkedHashSet<>(256);
+    private static final BoundedIntSet NON_CLIENT_UIDS = new BoundedIntSet(256, MAX_NON_CLIENT_UIDS);
 
     private static boolean isIsolatedUid(int uid) {
         int appId = uid % PER_USER_RANGE;
@@ -55,68 +109,32 @@ public class BinderSender {
     }
 
     private static boolean isKnownNonClientUid(int uid) {
-        if (!sUidObserverRegistered) {
-            return false;
-        }
-        synchronized (NON_CLIENT_UIDS) {
-            return NON_CLIENT_UIDS.contains(uid);
-        }
+        return sUidObserverRegistered && NON_CLIENT_UIDS.contains(uid);
     }
 
     private static void markNonClientUid(int uid) {
         if (!sUidObserverRegistered) {
             return;
         }
-        synchronized (NON_CLIENT_UIDS) {
-            if (NON_CLIENT_UIDS.contains(uid)) {
-                return;
-            }
-            if (NON_CLIENT_UIDS.size() >= MAX_NON_CLIENT_UIDS) {
-                Iterator<Integer> it = NON_CLIENT_UIDS.iterator();
-                if (it.hasNext()) {
-                    it.next();
-                    it.remove();
-                }
-            }
-            NON_CLIENT_UIDS.add(uid);
-        }
+        NON_CLIENT_UIDS.add(uid);
     }
 
     static void clearNonClientUid(int uid) {
-        synchronized (NON_CLIENT_UIDS) {
-            NON_CLIENT_UIDS.remove(uid);
-        }
+        NON_CLIENT_UIDS.remove(uid);
     }
 
     private static class ProcessObserver extends ProcessObserverAdapter {
 
         private static final int MAX_TRACKED_PIDS = 1024;
-        private static final LinkedHashSet<Integer> PID_LIST = new LinkedHashSet<>(256);
-
-        private static boolean trackPidLocked(int pid) {
-            if (PID_LIST.contains(pid)) {
-                return false;
-            }
-            if (PID_LIST.size() >= MAX_TRACKED_PIDS) {
-                Iterator<Integer> it = PID_LIST.iterator();
-                if (it.hasNext()) {
-                    it.next();
-                    it.remove();
-                }
-            }
-            PID_LIST.add(pid);
-            return true;
-        }
+        private static final BoundedIntSet PID_LIST = new BoundedIntSet(256, MAX_TRACKED_PIDS);
 
         @Override
         public void onForegroundActivitiesChanged(int pid, int uid, boolean foregroundActivities) throws RemoteException {
             if (!foregroundActivities || isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
-            synchronized (PID_LIST) {
-                if (!trackPidLocked(pid)) {
-                    return;
-                }
+            if (!PID_LIST.add(pid)) {
+                return;
             }
             LOGGER.d("onForegroundActivitiesChanged: pid=%d, uid=%d, foregroundActivities=true", pid, uid);
 
@@ -125,9 +143,7 @@ public class BinderSender {
 
         @Override
         public void onProcessDied(int pid, int uid) {
-            synchronized (PID_LIST) {
-                PID_LIST.remove(pid);
-            }
+            PID_LIST.remove(pid);
         }
 
         @Override
@@ -135,10 +151,8 @@ public class BinderSender {
             if (isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
-            synchronized (PID_LIST) {
-                if (!trackPidLocked(pid)) {
-                    return;
-                }
+            if (!PID_LIST.add(pid)) {
+                return;
             }
             LOGGER.d("onProcessStateChanged: pid=%d, uid=%d, procState=%d", pid, uid, procState);
 
@@ -150,7 +164,7 @@ public class BinderSender {
     private static class UidObserver extends UidObserverAdapter {
 
         private static final int MAX_TRACKED_UIDS = 1024;
-        private static final LinkedHashSet<Integer> UID_LIST = new LinkedHashSet<>(256);
+        private static final BoundedIntSet UID_LIST = new BoundedIntSet(256, MAX_TRACKED_UIDS);
 
         @Override
         public void onUidActive(int uid) throws RemoteException {
@@ -178,18 +192,8 @@ public class BinderSender {
             if (isIsolatedUid(uid) || isKnownNonClientUid(uid)) {
                 return;
             }
-            synchronized (UID_LIST) {
-                if (UID_LIST.contains(uid)) {
-                    return;
-                }
-                if (UID_LIST.size() >= MAX_TRACKED_UIDS) {
-                    Iterator<Integer> it = UID_LIST.iterator();
-                    if (it.hasNext()) {
-                        it.next();
-                        it.remove();
-                    }
-                }
-                UID_LIST.add(uid);
+            if (!UID_LIST.add(uid)) {
+                return;
             }
             LOGGER.d("%s: uid=%d", source, uid);
 
@@ -197,10 +201,7 @@ public class BinderSender {
         }
 
         private void uidGone(int uid, boolean disabled) {
-            boolean removed;
-            synchronized (UID_LIST) {
-                removed = UID_LIST.remove(uid);
-            }
+            boolean removed = UID_LIST.remove(uid);
             clearNonClientUid(uid);
             if (removed) {
                 LOGGER.d("onUidGone: uid=%d, disabled=%s", uid, Boolean.toString(disabled));

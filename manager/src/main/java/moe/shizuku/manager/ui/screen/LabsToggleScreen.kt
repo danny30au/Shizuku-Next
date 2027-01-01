@@ -81,6 +81,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ui.component.televisionTextInput
@@ -345,39 +347,62 @@ fun LabsToggleScreen(
         if (initialLoad) loading = true
         Log.d(AppConstants.TAG, "${feature.name}: reading the apps and their state")
 
-        val installed = if (autostart && !initialLoad) {
-            apps
-        } else {
-            withContext(Dispatchers.IO) {
-                if (feature == AppToggleFeature.FIREWALL) {
-                    InstalledPackages.allUsers(context, 0)
+        val (installed, restrictions, actual, loadedMobileOnly) = withContext(Dispatchers.IO) {
+            coroutineScope {
+                val installedDeferred = if (autostart && !initialLoad) {
+                    null
                 } else {
-                    InstalledPackages.all(context, 0)
+                    async {
+                        val list = if (feature == AppToggleFeature.FIREWALL) {
+                            InstalledPackages.allUsers(context, 0)
+                        } else {
+                            InstalledPackages.all(context, 0)
+                        }
+                        // Pre-warm label cache off the main thread so sorting/filtering never stalls UI.
+                        for (pi in list) {
+                            appLabel(pm, pi)
+                        }
+                        list
+                    }
                 }
+                val restrictionsDeferred = if (autostart) {
+                    async { AutoStartGate.restrictions() }
+                } else {
+                    null
+                }
+                val actualDeferred = if (autostart) {
+                    null
+                } else {
+                    async { readBlocked(feature, context) }
+                }
+                val mobileDeferred = if (feature == AppToggleFeature.FIREWALL) {
+                    async { PackageTools.readFirewallMobileOnly(context) }
+                } else {
+                    null
+                }
+
+                val loadedApps = installedDeferred?.await() ?: apps
+                val loadedRestrictions = restrictionsDeferred?.await()
+                val loadedActual = if (autostart) loadedRestrictions?.blocked else actualDeferred?.await()
+                val loadedMobile = mobileDeferred?.await() ?: emptySet()
+
+                // Opening a list is as good a reason as any to make sure the watch is up: it may have
+                // stood itself down while Shizuku was away, and a list that does nothing would look
+                // like a broken switch.
+                if (feature.signal != null) {
+                    // Opening a hiding list is the first time the feature could be used, so the two
+                    // grants it needs are asked for here rather than left to a settings page somebody
+                    // has to find. Nothing is shown: there is no decision in it.
+                    HidingGrants.ensureQuietly()
+                    if (Hiding.isActive()) {
+                        HidingWatchService.refresh(context)
+                    }
+                }
+                LabsLoadSnapshot(loadedApps, loadedRestrictions, loadedActual, loadedMobile)
             }
         }
-        val restrictions = if (autostart) withContext(Dispatchers.IO) { AutoStartGate.restrictions() } else null
-        val actual = if (autostart) restrictions?.blocked else withContext(Dispatchers.IO) { readBlocked(feature, context) }
-        mobileOnly = withContext(Dispatchers.IO) {
-            if (feature == AppToggleFeature.FIREWALL) {
-                PackageTools.readFirewallMobileOnly(context)
-            } else {
-                emptySet()
-            }
-        }
+        mobileOnly = loadedMobileOnly
         running = ShizukuStateMachine.isRunning()
-        // Opening a list is as good a reason as any to make sure the watch is up: it may have
-        // stood itself down while Shizuku was away, and a list that does nothing would look
-        // like a broken switch.
-        if (feature.signal != null) {
-            // Opening a hiding list is the first time the feature could be used, so the two
-            // grants it needs are asked for here rather than left to a settings page somebody
-            // has to find. Nothing is shown: there is no decision in it.
-            withContext(Dispatchers.IO) { HidingGrants.ensureQuietly() }
-        }
-        if (feature.signal != null && Hiding.isActive()) {
-            withContext(Dispatchers.IO) { HidingWatchService.refresh(context) }
-        }
         vpnClient = Hiding.chosenVpnClient()
         // Read back the same way it is first read, and for both kinds of list: the two that are about
         // an app op keep their gate in this app's settings, and reading "on" for them here would put
@@ -580,16 +605,17 @@ fun LabsToggleScreen(
     }
 
     if (pickingVpn) {
-        val candidates = remember(apps) { Hiding.vpnCandidates() }
+        val candidateApps = remember(apps) {
+            val byKey = apps.associateBy { it.firewallKey() }
+            Hiding.vpnCandidates().mapNotNull { byKey[it] }
+        }
         AppAlertDialog(
             onDismissRequest = { pickingVpn = false },
             title = { Text(stringResource(R.string.hiding_vpn_client)) },
             text = {
                 LazyColumn {
                     items(
-                        candidates.mapNotNull { key ->
-                            apps.firstOrNull { it.firewallKey() == key }
-                        },
+                        candidateApps,
                         key = { it.rowKey() }
                     ) { pi ->
                         // The same row the rest of the app's single-choice lists use, with the
@@ -1577,4 +1603,11 @@ private data class LabsAppIndex(
     val user: Set<String>,
     val disabled: Set<String>,
     val personalCount: Int
+)
+
+private data class LabsLoadSnapshot(
+    val apps: List<PackageInfo>,
+    val restrictions: AutoStartGate.Restrictions?,
+    val blocked: Set<String>?,
+    val mobileOnly: Set<String>
 )

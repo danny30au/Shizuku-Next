@@ -51,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +70,7 @@ import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -136,8 +138,53 @@ private val isoDateFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.
     timeZone = TimeZone.getTimeZone("UTC")
 }
 
+private fun parseIsoDigits(s: String, start: Int, count: Int): Int {
+    var value = 0
+    for (i in start until start + count) {
+        val d = s[i] - '0'
+        if (d !in 0..9) return -1
+        value = value * 10 + d
+    }
+    return value
+}
+
+/** Proleptic Gregorian civil date to days since 1970-01-01 (Howard Hinnant). */
+private fun daysFromCivil(year: Int, month: Int, day: Int): Long {
+    val y = (year - if (month <= 2) 1 else 0).toLong()
+    val era = (if (y >= 0) y else y - 399) / 400
+    val yoe = y - era * 400
+    val doy = (153 * (month + if (month > 2) -3 else 9) + 2) / 5 + day - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
 /** An ISO 8601 UTC stamp in milliseconds, or null when it is empty or not one. */
 private fun isoMillis(timestamp: String): Long? {
+    if (timestamp.length >= 19 &&
+        timestamp[4] == '-' && timestamp[7] == '-' &&
+        timestamp[10] == 'T' && timestamp[13] == ':' && timestamp[16] == ':'
+    ) {
+        val year = parseIsoDigits(timestamp, 0, 4)
+        val month = parseIsoDigits(timestamp, 5, 2)
+        val day = parseIsoDigits(timestamp, 8, 2)
+        val hour = parseIsoDigits(timestamp, 11, 2)
+        val minute = parseIsoDigits(timestamp, 14, 2)
+        val second = parseIsoDigits(timestamp, 17, 2)
+        if (year >= 0 && month in 1..12 && day in 1..31 &&
+            hour in 0..23 && minute in 0..59 && second in 0..59
+        ) {
+            var rest = 19
+            if (rest < timestamp.length && timestamp[rest] == '.') {
+                rest++
+                while (rest < timestamp.length && timestamp[rest] in '0'..'9') rest++
+            }
+            if (rest == timestamp.length || (rest == timestamp.length - 1 && timestamp[rest] == 'Z')) {
+                val days = daysFromCivil(year, month, day)
+                val secs = days * 86_400L + hour * 3_600L + minute * 60L + second
+                return secs * 1_000L
+            }
+        }
+    }
     if (timestamp.isBlank()) return null
 
     // GitHub's stamps carry whole seconds and the directory's added_at carries milliseconds, so
@@ -264,14 +311,17 @@ fun CatalogScreen(
             matchesQuery && matchesCategory
         }
     }
-    val shown = remember(matches, sort, updatedWithin, releaseChecks, refreshRequest, filterVersion) {
+    val categoryOptions = remember(categories) { listOf(null) + categories }
+
+    val ageRefreshKey = if (updatedWithin != UpdatedWithin.ANY) refreshRequest else 0
+    val shown = remember(matches, sort, updatedWithin, releaseChecks, ageRefreshKey, filterVersion) {
         val days = updatedWithin.days
         val now = if (days > 0) System.currentTimeMillis() else 0L
         val filtered = ArrayList<ModuleRepo>(matches.size)
         for (repo in matches) {
-            val effective = repo.copy(
-                release = ModuleCatalog.effectiveAppRelease(repo, releaseChecks[repo.fullName.lowercase()])
-            )
+            val selected = if (releaseChecks.isEmpty()) null else releaseChecks[repo.fullName.lowercase(Locale.ROOT)]
+            val resolvedRelease = ModuleCatalog.effectiveAppRelease(repo, selected)
+            val effective = if (resolvedRelease === repo.release) repo else repo.copy(release = resolvedRelease)
             if (days <= 0 || withinDays(effective.releasedAt, days, now)) {
                 filtered.add(effective)
             }
@@ -283,16 +333,18 @@ fun CatalogScreen(
         refreshing = true
         try {
             if (repos == null) {
-                repos = ModuleCatalog.index().distinctBy { it.fullName.lowercase() }
+                repos = ModuleCatalog.index().distinctBy { it.fullName.lowercase(Locale.ROOT) }
                 error = null
                 return@LaunchedEffect
             }
             val filtered = updatedWithin != UpdatedWithin.ANY
+            val shownNames = shown.mapTo(HashSet(shown.size)) { it.fullName }
             val onScreen = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
-                .filter { name -> shown.any { it.fullName == name } }.take(8)
-            val preferred = listOfNotNull(openRepo?.takeIf { name -> shown.any { it.fullName == name } })
+                .filter { it in shownNames }.take(8)
+            val preferred = listOfNotNull(openRepo?.takeIf { it in shownNames })
             val visible = if (filtered) (preferred + onScreen).distinct().take(4) else preferred.ifEmpty { onScreen }
-            val names = matches.map { it.fullName } - visible.toSet()
+            val visibleSet = visible.toHashSet()
+            val names = matches.mapNotNull { repo -> repo.fullName.takeIf { it !in visibleSet } }
             val start = if (names.isEmpty()) 0 else refreshCursor % names.size
             val slots = if (filtered || visible.isEmpty()) 8 - visible.size else 0
             val batch = List(minOf(slots, names.size)) { names[(start + it) % names.size] }
@@ -425,7 +477,7 @@ fun CatalogScreen(
                         CatalogFilter(
                             label = stringResource(R.string.catalog_filter_category),
                             text = { it ?: stringResource(R.string.catalog_filter_all_categories) },
-                            options = listOf(null) + categories,
+                            options = categoryOptions,
                             selected = category,
                             onSelect = { category = it }
                         )
@@ -460,10 +512,16 @@ fun CatalogScreen(
                 val repo = shown[index]
                 val expanded = openRepo == repo.fullName
                 var checked by remember(expanded) { mutableStateOf(false) }
-                val canCheck = expanded || !listState.isScrollInProgress
-                LaunchedEffect(expanded, canCheck) {
-                    if (!canCheck) return@LaunchedEffect
-                    if (!expanded) delay(300)
+                LaunchedEffect(repo.fullName, expanded) {
+                    if (!expanded) {
+                        if (listState.isScrollInProgress) {
+                            snapshotFlow { listState.isScrollInProgress }.first { !it }
+                        }
+                        delay(300)
+                        if (listState.isScrollInProgress) {
+                            snapshotFlow { listState.isScrollInProgress }.first { !it }
+                        }
+                    }
                     ModuleCatalog.checkAppRelease(repo.fullName, explicit = expanded)
                     checked = true
                 }

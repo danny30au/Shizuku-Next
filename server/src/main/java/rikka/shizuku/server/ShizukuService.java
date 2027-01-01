@@ -73,6 +73,8 @@ import rikka.shizuku.server.util.UsersCompat;
 
 public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuClientManager, ShizukuConfigManager> {
 
+    private static final int[] EMPTY_INT_ARRAY = new int[0];
+
     public static final String MANAGER_APPLICATION_ID;
 
     static {
@@ -959,7 +961,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             // an empty answer rather than every user's installed packages.
             ParcelableListSlice<PackageInfo> result = isManagerAppId(Binder.getCallingUid())
                     ? getApplications(userId)
-                    : new ParcelableListSlice<>(new ArrayList<>());
+                    : new ParcelableListSlice<>(Collections.<PackageInfo>emptyList());
             reply.writeNoException();
             result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
             return true;
@@ -974,10 +976,10 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                     data.readIntArray(uids);
                     result = getClientProcesses(uids);
                 } else {
-                    result = new ParcelableListSlice<>(new ArrayList<>());
+                    result = new ParcelableListSlice<>(Collections.<Bundle>emptyList());
                 }
             } else {
-                result = new ParcelableListSlice<>(new ArrayList<>());
+                result = new ParcelableListSlice<>(Collections.<Bundle>emptyList());
             }
             reply.writeNoException();
             result.writeToParcel(reply, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
@@ -1001,7 +1003,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 if (count >= 0 && count <= data.dataAvail() / 4) {
                     int[] uids = new int[count];
                     data.readIntArray(uids);
-                    matched = new ArrayList<>();
+                    matched = new ArrayList<>(count);
                     for (int uid : uids) {
                         matched.addAll(clientManager.findClients(uid));
                     }
@@ -1037,7 +1039,7 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
                 }
             }
             reply.writeNoException();
-            reply.writeIntArray(flagsOut != null ? flagsOut : new int[0]);
+            reply.writeIntArray(flagsOut != null ? flagsOut : EMPTY_INT_ARRAY);
             return true;
         }
         if (code == ServerConstants.BINDER_TRANSACTION_registerManagerObserver) {

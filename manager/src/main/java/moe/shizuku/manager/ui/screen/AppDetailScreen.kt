@@ -88,6 +88,7 @@ import moe.shizuku.manager.ui.component.SegmentedColumn
 import moe.shizuku.manager.ui.component.SegmentedListItem
 import moe.shizuku.manager.ui.component.StatusChip
 import moe.shizuku.manager.ui.component.WatchDialogPanel
+import moe.shizuku.manager.ui.component.segmentedItems
 import moe.shizuku.manager.ui.component.statusChipMinWidth
 import moe.shizuku.manager.ui.theme.LocalWatch
 import moe.shizuku.manager.service.HidingWatchService
@@ -156,7 +157,7 @@ fun AppDetailScreen(
     LaunchedEffect(packageName, userId, version) {
         loading = detail == null
         val loaded = withContext(Dispatchers.IO) {
-            PackageTools.loadDetail(context, packageName, userId)
+            PackageTools.loadDetailAsync(context, packageName, userId)
         }
         detail = loaded
         loading = false
@@ -306,7 +307,17 @@ fun AppDetailScreen(
                 // granted-at-install permissions. Away from a removed app it is the
                 // fastest way to anything the app itself owns.
                 if (loaded?.uninstalled != true) {
-                    IconButton(onClick = { openAppInfo(context, packageName, userId) }) {
+                    IconButton(onClick = {
+                        if (userId != UserHandleCompat.myUserId()) {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    openAppInfo(context, packageName, userId)
+                                }
+                            }
+                        } else {
+                            openAppInfo(context, packageName, userId)
+                        }
+                    }) {
                         Icon(
                             Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = stringResource(R.string.app_open_info)
@@ -342,10 +353,9 @@ fun AppDetailScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = bottomPadding),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = bottomPadding)
             ) {
-                item {
+                item(key = "app_header") {
                     SegmentedColumn {
                         item {
                             val status = when {
@@ -385,96 +395,94 @@ fun AppDetailScreen(
                 }
 
                 // ---- permissions ------------------------------------------------------
-                item { SectionHeader(R.string.app_section_permissions) }
+                item(key = "hdr_permissions") { SectionHeader(R.string.app_section_permissions) }
 
-                item { NoteCard(R.string.app_permissions_note) }
+                item(key = "note_permissions") {
+                    NoteCard(R.string.app_permissions_note, Modifier.padding(bottom = 8.dp))
+                }
 
                 if (app.permissions.isEmpty()) {
-                    item { NoteCard(R.string.app_permissions_none) }
+                    item(key = "note_permissions_none") { NoteCard(R.string.app_permissions_none) }
                 } else {
                     if (privileged.isNotEmpty()) {
-                        item {
-                            SegmentedColumn {
-                                privileged.forEach { permission ->
-                                    item {
-                                        PermissionRow(permission, running && !busy) { checked ->
-                                            // Confirmation is for handing an app adb-level power.
-                                            // A runtime permission is the user turning on a
-                                            // switch they can see, and asking again would be
-                                            // ceremony for a decision they just made.
-                                            if (checked && permission.dangerous) confirmGrant = permission
-                                            else changePermission(permission, checked)
-                                        }
-                                    }
-                                }
+                        segmentedItems(
+                            items = privileged,
+                            key = { "priv:${it.name}" },
+                            contentType = { "permission" }
+                        ) { permission ->
+                            PermissionRow(permission, running && !busy) { checked ->
+                                // Confirmation is for handing an app adb-level power.
+                                // A runtime permission is the user turning on a
+                                // switch they can see, and asking again would be
+                                // ceremony for a decision they just made.
+                                if (checked && permission.dangerous) confirmGrant = permission
+                                else changePermission(permission, checked)
                             }
                         }
                     }
 
                     if (runtime.isNotEmpty()) {
-                        item { SectionHeader(R.string.app_section_runtime) }
-                        item {
-                            SegmentedColumn {
-                                runtime.forEach { permission ->
-                                    item {
-                                        // No confirmation here: these are the permissions the
-                                        // user can also change in system settings, and the
-                                        // switch they just touched is the whole decision.
-                                        PermissionRow(permission, running && !busy) { checked ->
-                                            changePermission(permission, checked)
-                                        }
-                                    }
-                                }
+                        item(key = "hdr_runtime") { SectionHeader(R.string.app_section_runtime) }
+                        segmentedItems(
+                            items = runtime,
+                            key = { "rt:${it.name}" },
+                            contentType = { "permission" }
+                        ) { permission ->
+                            // No confirmation here: these are the permissions the
+                            // user can also change in system settings, and the
+                            // switch they just touched is the whole decision.
+                            PermissionRow(permission, running && !busy) { checked ->
+                                changePermission(permission, checked)
                             }
                         }
                     }
                 }
 
                 // ---- app ops ----------------------------------------------------------
-                item { SectionHeader(R.string.app_section_ops) }
-                item { NoteCard(R.string.app_ops_note) }
+                item(key = "hdr_ops") { SectionHeader(R.string.app_section_ops) }
+                item(key = "note_ops") {
+                    NoteCard(R.string.app_ops_note, Modifier.padding(bottom = 8.dp))
+                }
 
                 if (!running || app.ops.isEmpty()) {
-                    item { NoteCard(R.string.app_ops_needs_shizuku) }
+                    item(key = "note_ops_shizuku") { NoteCard(R.string.app_ops_needs_shizuku) }
                 } else {
-                    item {
-                        SegmentedColumn {
-                            app.ops.forEach { op ->
-                                item {
-                                    SegmentedListItem(
-                                        // Both are strings already: the ones this app
-                                        // describes are translated, and an op it does not
-                                        // describe is named the way the platform names it.
-                                        headlineContent = { Text(op.label) },
-                                        supportingContent = op.note?.let { note ->
-                                            { Text(note) }
-                                        },
-                                        trailingContent = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    modeLabel(op.mode),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = if (op.mode == OpMode.DEFAULT) {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    } else {
-                                                        MaterialTheme.colorScheme.primary
-                                                    }
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Icon(
-                                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        },
-                                        onClick = { opPicker = op },
-                                        enabled = !busy,
-                                        centerSlots = true
+                    segmentedItems(
+                        items = app.ops,
+                        key = { "op:${it.name}" },
+                        contentType = { "app_op" }
+                    ) { op ->
+                        SegmentedListItem(
+                            // Both are strings already: the ones this app
+                            // describes are translated, and an op it does not
+                            // describe is named the way the platform names it.
+                            headlineContent = { Text(op.label) },
+                            supportingContent = op.note?.let { note ->
+                                { Text(note) }
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        modeLabel(op.mode),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (op.mode == OpMode.DEFAULT) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            }
-                        }
+                            },
+                            onClick = { opPicker = op },
+                            enabled = !busy,
+                            centerSlots = true
+                        )
                     }
                 }
 
@@ -643,7 +651,9 @@ fun AppDetailScreen(
                     if (!running) {
                         item { NoteCard(R.string.app_data_needs_shizuku) }
                     } else {
-                        item { NoteCard(R.string.app_data_note) }
+                        item {
+                            NoteCard(R.string.app_data_note, Modifier.padding(bottom = 8.dp))
+                        }
                         item {
                             SegmentedColumn {
                                 item {
@@ -970,13 +980,13 @@ private fun SectionHeader(@StringRes title: Int) {
         text = stringResource(title),
         style = MaterialTheme.typography.labelLarge,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp, end = 16.dp)
+        modifier = Modifier.padding(start = 16.dp, top = 28.dp, bottom = 12.dp, end = 16.dp)
     )
 }
 
 @Composable
-private fun NoteCard(@StringRes text: Int) {
-    SegmentedCard(color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+private fun NoteCard(@StringRes text: Int, modifier: Modifier = Modifier) {
+    SegmentedCard(modifier = modifier, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
         Text(
             text = stringResource(text),
             style = MaterialTheme.typography.bodySmall,

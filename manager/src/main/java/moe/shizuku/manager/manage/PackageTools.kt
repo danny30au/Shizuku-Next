@@ -9,6 +9,10 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.StringRes
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.utils.Diag
@@ -228,6 +232,16 @@ object PackageTools {
     private val DESCRIBED_OP_NAMES = APP_OPS.mapTo(HashSet(APP_OPS.size)) { it.name }
     private val HEX_CHARS = "0123456789abcdef".toCharArray()
 
+    private data class PermissionMeta(
+        val kind: PermissionKind?,
+        val changeable: Boolean,
+        val protection: String,
+        val dangerous: Boolean
+    )
+
+    private const val MAX_PERMISSION_META_CACHE = 1024
+    private val permissionMetaCache = ConcurrentHashMap<String, PermissionMeta>()
+
     // ---- reading -----------------------------------------------------------------
 
     /**
@@ -298,7 +312,7 @@ object PackageTools {
             permissions = permissionsOf(pm, info),
             ops = if (running) readOps(context, packageName, userId) else emptyList(),
             bucket = if (running) readBucket(context, packageName, userId) else null,
-            batteryUnrestricted = running && isBatteryUnrestricted(context, packageName, userId),
+            batteryUnrestricted = running && isBatteryUnrestricted(context, packageName, userId, ai?.uid),
             networkBlocked = if (running) {
                 readNetworkBlockedForDisplay(context, FirewallKey.of(userId, packageName))
             } else {
@@ -311,6 +325,104 @@ object PackageTools {
             }
         )
     }
+
+    /**
+     * Asynchronous variant of [loadDetail] that overlaps independent shell and package-manager
+     * queries concurrently on [Dispatchers.IO] instead of serializing 4+ shell round trips.
+     */
+    suspend fun loadDetailAsync(context: Context, packageName: String, userId: Int): AppDetail? =
+        coroutineScope {
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val flags = PackageManager.GET_PERMISSIONS or PackageManager.MATCH_UNINSTALLED_PACKAGES or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES
+                else PackageManager.GET_SIGNATURES
+
+            val info = InstalledPackages.one(context, packageName, flags, userId)
+                ?: return@coroutineScope null
+
+            val ai = info.applicationInfo
+            val uninstalled = ai == null
+            val running = ShizukuStateMachine.isRunning()
+            val knownUid = ai?.uid
+
+            val opsDeferred = if (running) {
+                async(Dispatchers.IO) { readOps(context, packageName, userId) }
+            } else {
+                null
+            }
+            val bucketDeferred = if (running) {
+                async(Dispatchers.IO) { readBucket(context, packageName, userId) }
+            } else {
+                null
+            }
+            val batteryDeferred = if (running) {
+                async(Dispatchers.IO) { isBatteryUnrestricted(context, packageName, userId, knownUid) }
+            } else {
+                null
+            }
+            val networkDeferred = if (running) {
+                async(Dispatchers.IO) {
+                    readNetworkBlockedForDisplay(context, FirewallKey.of(userId, packageName))
+                }
+            } else {
+                null
+            }
+            val installerDeferred = async(Dispatchers.IO) {
+                installerOf(context, packageName, userId)
+            }
+
+            val label = if (userId == UserHandleCompat.myUserId()) {
+                runCatching { ai?.loadLabel(pm)?.toString() }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: packageName
+            } else {
+                packageName
+            }
+            val hasLauncher = InstalledPackages.hasLauncher(context, packageName, userId)
+            val signature = signatureOf(info)
+            val permissions = permissionsOf(pm, info)
+            val rotationMode = if (RotationOverride.isSupported()) {
+                RotationOverride.modeFor(userId, packageName)
+            } else {
+                null
+            }
+
+            AppDetail(
+                packageName = packageName,
+                label = label,
+                versionName = info.versionName,
+                versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    info.longVersionCode
+                } else {
+                    @Suppress("DEPRECATION")
+                    info.versionCode.toLong()
+                },
+                uid = knownUid ?: 0,
+                targetSdk = ai?.targetSdkVersion ?: 0,
+                minSdk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) ai?.minSdkVersion ?: 0 else 0,
+                abi = abiOf(ai),
+                dataDir = ai?.dataDir,
+                signature = signature,
+                installer = installerDeferred.await(),
+                debuggable = ai != null && (ai.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+                backupAllowed = ai != null && (ai.flags and ApplicationInfo.FLAG_ALLOW_BACKUP) != 0,
+                systemApp = ai != null && (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0,
+                uninstalled = uninstalled,
+                suspended = ai != null && (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0,
+                enabled = ai?.enabled ?: false,
+                firstInstall = info.firstInstallTime,
+                lastUpdate = info.lastUpdateTime,
+                hasLauncher = hasLauncher,
+                permissions = permissions,
+                ops = opsDeferred?.await() ?: emptyList(),
+                bucket = bucketDeferred?.await(),
+                batteryUnrestricted = batteryDeferred?.await() ?: false,
+                networkBlocked = networkDeferred?.await(),
+                rotationMode = rotationMode
+            )
+        }
 
     /**
      * Splits the declared permissions in two and works out what can be changed.
@@ -334,24 +446,8 @@ object PackageTools {
                 false
             }
 
-            val pi = runCatching { pm.getPermissionInfo(name, 0) }.getOrNull()
-            val raw = pi?.protectionLevel ?: 0
-            val base = raw and PROTECTION_MASK_BASE
-            val development = raw and PermissionInfo.PROTECTION_FLAG_DEVELOPMENT != 0
-            val privileged = raw and PermissionInfo.PROTECTION_FLAG_PRIVILEGED != 0
-            val dangerous = base == PermissionInfo.PROTECTION_DANGEROUS
-            val signature = base == PermissionInfo.PROTECTION_SIGNATURE
-            // PROTECTION_INTERNAL is 4, and is not a constant we can rely on being visible.
-            val internal = base == 4
-
-            val known = name in DANGEROUS_GRANTS
-            val kind = when {
-                dangerous -> PermissionKind.RUNTIME
-                signature || privileged || internal || development -> PermissionKind.PRIVILEGED
-                // Nothing to go on, but we know this one matters.
-                known -> PermissionKind.PRIVILEGED
-                else -> continue
-            }
+            val meta = resolvePermissionMeta(pm, name)
+            val kind = meta.kind ?: continue
 
             result.add(
                 AppPermission(
@@ -359,12 +455,9 @@ object PackageTools {
                     short = name.substringAfterLast('.'),
                     kind = kind,
                     granted = granted,
-
-                    // What adb is actually allowed to change. Everything else is shown
-                    // read-only instead of pretending a toggle would work.
-                    changeable = development || (dangerous && pi != null),
-                    protection = protectionLabel(base, development, privileged, dangerous, pi),
-                    dangerous = dangerous || known
+                    changeable = meta.changeable,
+                    protection = meta.protection,
+                    dangerous = meta.dangerous
                 )
             )
         }
@@ -375,6 +468,51 @@ object PackageTools {
             if (pA != pB) pA.compareTo(pB) else a.short.compareTo(b.short)
         }
         return result
+    }
+
+    private fun resolvePermissionMeta(pm: PackageManager, name: String): PermissionMeta {
+        permissionMetaCache[name]?.let { return it }
+
+        val pi = runCatching { pm.getPermissionInfo(name, 0) }.getOrNull()
+        val known = name in DANGEROUS_GRANTS
+        if (pi == null) {
+            return PermissionMeta(
+                kind = if (known) PermissionKind.PRIVILEGED else null,
+                changeable = false,
+                protection = "unknown",
+                dangerous = known
+            )
+        }
+
+        val raw = pi.protectionLevel
+        val base = raw and PROTECTION_MASK_BASE
+        val development = raw and PermissionInfo.PROTECTION_FLAG_DEVELOPMENT != 0
+        val privileged = raw and PermissionInfo.PROTECTION_FLAG_PRIVILEGED != 0
+        val dangerous = base == PermissionInfo.PROTECTION_DANGEROUS
+        val signature = base == PermissionInfo.PROTECTION_SIGNATURE
+        // PROTECTION_INTERNAL is 4, and is not a constant we can rely on being visible.
+        val internal = base == 4
+
+        val kind = when {
+            dangerous -> PermissionKind.RUNTIME
+            signature || privileged || internal || development -> PermissionKind.PRIVILEGED
+            known -> PermissionKind.PRIVILEGED
+            else -> null
+        }
+
+        val meta = PermissionMeta(
+            kind = kind,
+            // What adb is actually allowed to change. Everything else is shown
+            // read-only instead of pretending a toggle would work.
+            changeable = development || dangerous,
+            protection = protectionLabel(base, development, privileged, dangerous, pi),
+            dangerous = dangerous || known
+        )
+        if (permissionMetaCache.size >= MAX_PERMISSION_META_CACHE) {
+            permissionMetaCache.clear()
+        }
+        permissionMetaCache[name] = meta
+        return meta
     }
 
     private fun protectionLabel(
@@ -532,10 +670,11 @@ object PackageTools {
     private fun isBatteryUnrestricted(
         context: Context,
         packageName: String,
-        userId: Int = UserHandleCompat.myUserId()
+        userId: Int = UserHandleCompat.myUserId(),
+        knownUid: Int? = null
     ): Boolean {
         val output = runShellCommand("dumpsys deviceidle whitelist") ?: return false
-        val uid = uidOf(context, packageName, userId) ?: return false
+        val uid = knownUid ?: uidOf(context, packageName, userId) ?: return false
         // Lines are "<list>,<package>" or, on newer platforms, "<list>,<package>,<uid>".
         // The platform keeps the whitelist by app id, which every user's copy shares: a work
         // copy of a whitelisted app is exempt too, and the uid it prints is whichever copy the

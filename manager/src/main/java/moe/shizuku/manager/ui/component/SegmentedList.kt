@@ -10,6 +10,11 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.ZeroCornerSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
@@ -20,8 +25,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -111,6 +121,102 @@ class SegmentedColumnScope {
         }
         count++
         content()
+    }
+}
+
+/**
+ * Lazy-virtualized equivalent of [SegmentedColumn] for long dynamic lists inside a [LazyColumn]
+ * (such as dozens of permissions or 100+ app ops). Renders the same rounded outer container,
+ * dividers, and AMOLED hairline outline while composing only visible rows.
+ */
+fun <T> LazyListScope.segmentedItems(
+    items: List<T>,
+    key: ((item: T) -> Any)? = null,
+    contentType: (item: T) -> Any? = { null },
+    itemContent: @Composable LazyItemScope.(item: T) -> Unit
+) {
+    val lastIndex = items.lastIndex
+    itemsIndexed(
+        items = items,
+        key = if (key != null) { _, item -> key(item) } else null,
+        contentType = { _, item -> contentType(item) }
+    ) { index, item ->
+        val isFirst = index == 0
+        val isLast = index == lastIndex
+        val largeShape = MaterialTheme.shapes.large
+        val rowShape = when {
+            isFirst && isLast -> largeShape
+            isFirst -> RoundedCornerShape(
+                topStart = largeShape.topStart,
+                topEnd = largeShape.topEnd,
+                bottomStart = ZeroCornerSize,
+                bottomEnd = ZeroCornerSize
+            )
+            isLast -> RoundedCornerShape(
+                topStart = ZeroCornerSize,
+                topEnd = ZeroCornerSize,
+                bottomStart = largeShape.bottomStart,
+                bottomEnd = largeShape.bottomEnd
+            )
+            else -> RoundedCornerShape(0.dp)
+        }
+        val outlined = LocalAmoledTheme.current
+        val outlineColor = MaterialTheme.colorScheme.outlineVariant
+        val borderModifier = when {
+            !outlined -> Modifier
+            isFirst && isLast -> Modifier.border(1.dp, outlineColor, largeShape)
+            else -> Modifier.drawWithCache {
+                val strokePx = 1.dp.toPx()
+                val half = strokePx / 2f
+                val w = size.width
+                val h = size.height
+                val r = largeShape.topStart.toPx(size, this).coerceAtMost(minOf(w, h) / 2f)
+                val stroke = Stroke(width = strokePx)
+                val cachedPath = when {
+                    isFirst -> Path().apply {
+                        moveTo(half, h)
+                        lineTo(half, r)
+                        arcTo(Rect(half, half, 2f * r - half, 2f * r - half), 180f, 90f, false)
+                        lineTo(w - r, half)
+                        arcTo(Rect(w - 2f * r + half, half, w - half, 2f * r - half), 270f, 90f, false)
+                        lineTo(w - half, h)
+                    }
+                    isLast -> Path().apply {
+                        moveTo(half, 0f)
+                        lineTo(half, h - r)
+                        arcTo(Rect(half, h - 2f * r + half, 2f * r - half, h - half), 180f, -90f, false)
+                        lineTo(w - r, h - half)
+                        arcTo(Rect(w - 2f * r + half, h - 2f * r + half, w - half, h - half), 90f, -90f, false)
+                        lineTo(w - half, 0f)
+                    }
+                    else -> null
+                }
+                onDrawWithContent {
+                    drawContent()
+                    if (cachedPath != null) {
+                        drawPath(cachedPath, outlineColor, style = stroke)
+                    } else {
+                        drawLine(outlineColor, Offset(half, 0f), Offset(half, h), strokeWidth = strokePx)
+                        drawLine(outlineColor, Offset(w - half, 0f), Offset(w - half, h), strokeWidth = strokePx)
+                    }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(borderModifier),
+            shape = rowShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column {
+                if (!isFirst) {
+                    HorizontalDivider(color = outlineColor)
+                }
+                itemContent(item)
+            }
+        }
     }
 }
 

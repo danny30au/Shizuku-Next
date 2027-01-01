@@ -48,6 +48,7 @@ object AppDataArchive {
 
     private const val CHUNK = 64 * 1024
     private const val MAX_MANIFEST = 64 * 1024
+    private const val PROGRESS_INTERVAL_NS = 100_000_000L
     private const val WORKSPACE = "/data/local/tmp"
 
     private data class Section(val key: String, val root: String)
@@ -160,6 +161,7 @@ object AppDataArchive {
                 onProgress(FileOperations.Progress(FileOperations.Stage.COMPRESSING, "", 0, total))
 
                 var done = 0L
+                var lastProgressNs = System.nanoTime()
                 val buffer = ByteArray(CHUNK)
                 val emittedSections = HashSet<Section>()
 
@@ -184,14 +186,18 @@ object AppDataArchive {
                             val moved = pump(input, zip, cancelled, buffer)
                                 ?: return Outcome.Cancelled
                             done += moved
-                            onProgress(
-                                FileOperations.Progress(
-                                    FileOperations.Stage.COMPRESSING,
-                                    File(path).name,
-                                    done,
-                                    total
+                            val nowNs = System.nanoTime()
+                            if (done >= total || nowNs - lastProgressNs >= PROGRESS_INTERVAL_NS) {
+                                lastProgressNs = nowNs
+                                onProgress(
+                                    FileOperations.Progress(
+                                        FileOperations.Stage.COMPRESSING,
+                                        path.substringAfterLast('/'),
+                                        done,
+                                        total
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                     zip.closeEntry()
@@ -380,7 +386,7 @@ object AppDataArchive {
     }.getOrNull()
 
     private fun readLimited(input: InputStream): String? {
-        val output = ByteArrayOutputStream()
+        val output = ByteArrayOutputStream(1024)
         val buffer = ByteArray(4096)
         while (true) {
             val read = input.read(buffer)
@@ -440,8 +446,10 @@ object AppDataArchive {
     private const val MAX_TREE_DEPTH = 64
 
     private fun entryOf(path: String): PrivilegedFiles.Entry? = runCatching {
-        PrivilegedFiles.list(File(path).parent ?: "/")
-            .firstOrNull { it.name == File(path).name }
+        val file = File(path)
+        val name = file.name
+        PrivilegedFiles.list(file.parent ?: "/")
+            .firstOrNull { it.name == name }
     }.getOrNull()
 
     private fun pump(

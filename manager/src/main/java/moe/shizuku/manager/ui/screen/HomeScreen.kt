@@ -111,6 +111,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ShizukuSettings.StartMethod
 import moe.shizuku.manager.ui.component.ChoiceRow
@@ -433,40 +435,74 @@ fun HomeScreen(bottomPadding: Dp) {
             }
         }
 
-        withContext(Dispatchers.IO) {
-            // The redacted switches ask the shell, so they are read here rather than on the
-            // main thread.
-            // An unreadable switch keeps the state the button already shows. Forcing it off
-            // made a stopped server look as if it had turned wireless debugging off, when the
-            // setting was still on in Developer options.
-            devOptions = LabSwitch.DEVELOPER_OPTIONS.isOn() ?: devOptions
-            usbDebugging = LabSwitch.USB_DEBUGGING.isOn() ?: usbDebugging
-            wirelessDebugging = LabSwitch.WIRELESS_DEBUGGING.isOn() ?: wirelessDebugging
-            // Reset rather than keep: the card must not show the uid of a server that is
-            // gone.
-            uid = if (running) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
-            // Probing a cached non-root shell can spawn another shell. Keep that off the
-            // main thread. Diagnostics show the saved default even if this launch fell back.
-            // Written by a pairing or a handshake, so it can change while this screen is open.
-            paired = ShizukuSettings.getAdbPaired()
-            rooted = runCatching { EnvironmentUtils.isRooted() }.getOrDefault(false)
-            val (selinux, seccomp) = readDeviceStatus()
-            selinuxRes = selinux
-            seccompRes = seccomp
-            // Read off the same pass as the rest of the state, so the card cannot describe a
-            // service that was there when the screen appeared and not now.
-            diagnostics = buildDiagnostics(
-                context = context,
-                running = running,
-                uid = uid,
-                method = defaultMethod,
-                hidingActive = hidingActive,
-                batteryIgnored = batteryIgnored,
-                rooted = rooted == true
-            )
+        val currentDevOptions = devOptions
+        val currentUsbDebugging = usbDebugging
+        val currentWirelessDebugging = wirelessDebugging
+        val isRunning = running
+        val currentMethod = defaultMethod
+        val isHidingActive = hidingActive
+        val isBatteryIgnored = batteryIgnored
+
+        val snapshot = withContext(Dispatchers.IO) {
+            coroutineScope {
+                // Run independent shell/system/socket probes concurrently instead of serializing
+                // every switch and diagnostic lookup, then commit all Compose state updates once on Main.
+                val devOptionsDef = async { LabSwitch.DEVELOPER_OPTIONS.isOn() }
+                val usbDebuggingDef = async { LabSwitch.USB_DEBUGGING.isOn() }
+                val wirelessDebuggingDef = async { LabSwitch.WIRELESS_DEBUGGING.isOn() }
+                val uidDef = async {
+                    if (isRunning) runCatching { Shizuku.getUid() }.getOrDefault(-1) else -1
+                }
+                val rootedDef = async { runCatching { EnvironmentUtils.isRooted() }.getOrDefault(false) }
+                val deviceStatusDef = async { readDeviceStatus() }
+                val classicPortDef = async {
+                    val port = EnvironmentUtils.getAdbTcpPort()
+                    ShizukuSettings.getTcpMode() && port > 0 && AdbStarter.isPortListening(port)
+                }
+
+                val resolvedDevOptions = devOptionsDef.await() ?: currentDevOptions
+                val resolvedUsb = usbDebuggingDef.await() ?: currentUsbDebugging
+                val resolvedWireless = wirelessDebuggingDef.await() ?: currentWirelessDebugging
+                val resolvedUid = uidDef.await()
+                val resolvedPaired = ShizukuSettings.getAdbPaired()
+                val resolvedRooted = rootedDef.await()
+                val (selinux, seccomp) = deviceStatusDef.await()
+                val resolvedClassicPort = classicPortDef.await()
+                val resolvedDiagnostics = buildDiagnostics(
+                    context = context,
+                    running = isRunning,
+                    uid = resolvedUid,
+                    method = currentMethod,
+                    hidingActive = isHidingActive,
+                    batteryIgnored = isBatteryIgnored,
+                    rooted = resolvedRooted
+                )
+
+                HomeRefreshSnapshot(
+                    devOptions = resolvedDevOptions,
+                    usbDebugging = resolvedUsb,
+                    wirelessDebugging = resolvedWireless,
+                    uid = resolvedUid,
+                    paired = resolvedPaired,
+                    rooted = resolvedRooted,
+                    selinuxRes = selinux,
+                    seccompRes = seccomp,
+                    diagnostics = resolvedDiagnostics,
+                    classicPortOpen = resolvedClassicPort
+                )
+            }
         }
 
-        refreshClassicPort()
+        devOptions = snapshot.devOptions
+        usbDebugging = snapshot.usbDebugging
+        wirelessDebugging = snapshot.wirelessDebugging
+        uid = snapshot.uid
+        paired = snapshot.paired
+        rooted = snapshot.rooted
+        selinuxRes = snapshot.selinuxRes
+        seccompRes = snapshot.seccompRes
+        diagnostics = snapshot.diagnostics
+        classicPortOpen = snapshot.classicPortOpen
     }
 
     /**
@@ -514,26 +550,31 @@ fun HomeScreen(bottomPadding: Dp) {
         onDispose { ShizukuStateMachine.removeListener(listener) }
     }
 
+    var hasCompletedInitialLoad by remember { mutableStateOf(false) }
+
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        scope.launch { refresh() }
-
-        // Asked again every time the screen comes back: what clears this is the platform reading
-        // the declaration, or a reboot, and a warning that outlives its cause is one nobody reads.
-        permissionOwner = readPermissionOwnership(context)
-
+        if (!hasCompletedInitialLoad) return@LifecycleEventEffect
+        scope.launch {
+            refresh()
+            // Asked again every time the screen comes back: what clears this is the platform reading
+            // the declaration, or a reboot, and a warning that outlives its cause is one nobody reads.
+            permissionOwner = withContext(Dispatchers.IO) { readPermissionOwnership(context) }
+        }
     }
 
     LaunchedEffect(Unit) {
         refresh()
+        hasCompletedInitialLoad = true
 
         // Asked once when the screen first opens, and again on every resume: a reinstall
         // commonly leaves the platform answering with a package that owns Shizuku's permission
         // and is not installed any more, and this is what tells the user whose it is.
-        permissionOwner = readPermissionOwnership(context)
+        permissionOwner = withContext(Dispatchers.IO) { readPermissionOwnership(context) }
 
         pendingUpdate = runCatching {
             if (UpdateHelper.isCheckForUpdatesEnabled()) UpdateHelper.availableRelease() else null
-        }.getOrNull()    }
+        }.getOrNull()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -1661,3 +1702,16 @@ private fun readPermissionOwnership(context: Context): PermissionOwnership {
 
     return permissionOwnership(context.packageName, owner, groupResolved)
 }
+
+private data class HomeRefreshSnapshot(
+    val devOptions: Boolean,
+    val usbDebugging: Boolean,
+    val wirelessDebugging: Boolean,
+    val uid: Int,
+    val paired: Boolean,
+    val rooted: Boolean,
+    val selinuxRes: Int?,
+    val seccompRes: Int?,
+    val diagnostics: String,
+    val classicPortOpen: Boolean
+)

@@ -137,9 +137,14 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
     LaunchedEffect(version) {
         loading = true
         apps = withContext(Dispatchers.IO) {
-            InstalledPackages.all(context, android.content.pm.PackageManager.GET_ACTIVITIES)
+            val list = InstalledPackages.all(context, android.content.pm.PackageManager.GET_ACTIVITIES)
                 // An app with no activities has nothing to show here, and there are a few.
                 .filter { !it.activities.isNullOrEmpty() }
+            // Pre-warm the label cache off the main thread so sorting/filtering never stalls UI composition.
+            for (pi in list) {
+                appLabel(pm, pi)
+            }
+            list
         }
         loading = false
     }

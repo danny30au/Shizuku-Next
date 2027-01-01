@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -107,7 +108,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.module.AdbModule
@@ -207,15 +213,17 @@ fun ModulesScreen(
      */
     suspend fun refreshNow() {
         val listed = AdbModuleManager.list(context)
-        val disabled = withContext(Dispatchers.IO) {
-            listed.filterNot { it.enabled }.map { it.id }.toSet()
+        val (disabled, trusted, runningNow) = withContext(Dispatchers.IO) {
+            val disabledSet = listed.filterNot { it.enabled }.mapTo(HashSet()) { it.id }
+            val trustedSet = listed.filter { ModuleSettings.isTrusted(it.id) }.mapTo(HashSet()) { it.id }
+            val runningSet = listed.filter { AdbModuleManager.isServiceRunning(it) }.mapTo(HashSet()) { it.id }
+            Triple(disabledSet, trustedSet, runningSet)
         }
-        val trusted = listed.filter { ModuleSettings.isTrusted(it.id) }.map { it.id }.toSet()
         modules = listed
         disabledIds = disabled
         trustedIds = trusted
+        running = runningNow
         reads++
-        running = listed.filter { AdbModuleManager.isServiceRunning(it) }.map { it.id }.toSet()
     }
 
     fun reload() {
@@ -257,9 +265,15 @@ fun ModulesScreen(
     // module that has no update to offer costs one file read.
     LaunchedEffect(modules) {
         updates = withContext(Dispatchers.IO) {
-            modules.mapNotNull { module ->
-                AdbModuleManager.checkUpdate(module)?.let { module.id to it }
-            }.toMap()
+            coroutineScope {
+                modules.map { module ->
+                    async {
+                        moduleUpdateFetches.withPermit {
+                            AdbModuleManager.checkUpdate(module)?.let { module.id to it }
+                        }
+                    }
+                }.awaitAll().filterNotNull().toMap()
+            }
         }
     }
 
@@ -542,9 +556,8 @@ fun ModulesScreen(
                     }
                 }
 
-                shown.forEach { module ->
-                    item(key = module.id) {
-                        ModuleCard(
+                items(shown, key = { it.id }) { module ->
+                    ModuleCard(
                             module = module,
                             // Passed rather than read inside the card, and that is the whole of the
                             // fix for a switch that flicked and snapped back: a module is a state
@@ -619,8 +632,12 @@ fun ModulesScreen(
                             onRunAction = { actionFor = module },
                             onToggleService = {
                                 if (module.id in running) {
-                                    AdbModuleManager.stopService(module)
                                     running = running - module.id
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            AdbModuleManager.stopService(module)
+                                        }
+                                    }
                                 } else {
                                     scope.launch {
                                         busy = true
@@ -659,7 +676,6 @@ fun ModulesScreen(
                             },
                             onDelete = { pendingDelete = module }
                         )
-                    }
                 }
             }
             }
@@ -869,8 +885,12 @@ fun ModulesScreen(
                 PillButton(onClick = {
                     pendingDelete = null
                     running = running - module.id
-                    AdbModuleManager.delete(module)
-                    reload()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            AdbModuleManager.delete(module)
+                        }
+                        refreshNow()
+                    }
                 }) { Text(stringResource(R.string.modules_delete)) }
             },
             dismissButton = {
@@ -895,14 +915,18 @@ fun ModulesScreen(
     }
 }
 
+private data class CachedModuleBanner(val lastModified: Long, val bitmap: ImageBitmap)
+
+private val moduleUpdateFetches = Semaphore(4)
+
 private val moduleBannerCacheLazy = lazy {
-    object : LruCache<String, ImageBitmap>(MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.MODULE_BANNERS)) {
-        override fun sizeOf(key: String, value: ImageBitmap): Int =
-            MemoryCacheBudget.imageBitmapBytes(value)
+    object : LruCache<String, CachedModuleBanner>(MemoryCacheBudget.bytesFor(MemoryCacheBudget.Cache.MODULE_BANNERS)) {
+        override fun sizeOf(key: String, value: CachedModuleBanner): Int =
+            MemoryCacheBudget.imageBitmapBytes(value.bitmap)
     }
 }
 
-private val moduleBannerCache: LruCache<String, ImageBitmap>
+private val moduleBannerCache: LruCache<String, CachedModuleBanner>
     get() = moduleBannerCacheLazy.value
 
 internal fun clearModuleBannerCache() {
@@ -957,21 +981,28 @@ private fun ModuleCard(
     onDelete: () -> Unit,
 ) {
     val banner = module.banner
-    val cacheKey = remember(banner) {
-        banner?.let { "${it.absolutePath}:${it.lastModified()}" }
+    val bannerPath = banner?.absolutePath
+    var bitmap by remember(bannerPath) {
+        mutableStateOf(bannerPath?.let { moduleBannerCache.get(it)?.bitmap })
     }
-    var bitmap by remember(cacheKey) { mutableStateOf(cacheKey?.let { moduleBannerCache.get(it) }) }
 
-    LaunchedEffect(cacheKey) {
+    LaunchedEffect(bannerPath) {
         val file = banner ?: return@LaunchedEffect
-        val key = cacheKey ?: return@LaunchedEffect
-        if (bitmap != null) return@LaunchedEffect
+        val path = bannerPath ?: return@LaunchedEffect
+        val cached = moduleBannerCache.get(path)
 
         val decoded = withContext(Dispatchers.IO) {
-            runCatching { decodeSampledBannerFile(file.absolutePath, 512) }.getOrNull()
+            val modified = runCatching { file.lastModified() }.getOrDefault(0L)
+            if (cached != null && cached.lastModified == modified) {
+                return@withContext cached.bitmap
+            }
+            val fresh = runCatching { decodeSampledBannerFile(path, 512) }.getOrNull()
+            if (fresh != null) {
+                moduleBannerCache.put(path, CachedModuleBanner(modified, fresh))
+            }
+            fresh
         }
-        if (decoded != null) {
-            moduleBannerCache.put(key, decoded)
+        if (decoded != null && decoded !== bitmap) {
             bitmap = decoded
         }
     }

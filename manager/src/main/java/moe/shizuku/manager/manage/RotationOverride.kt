@@ -84,17 +84,29 @@ object RotationOverride {
     @Volatile
     private var cachedHasForceWork = false
     @Volatile
+    private var cachedEnabled: Boolean? = null
+    @Volatile
+    private var cachedBaseLoaded = false
+    @Volatile
+    private var cachedBase: DisplayState? = null
+    @Volatile
     private var cachedAppliedLoaded = false
     @Volatile
     private var cachedApplied: Applied? = null
     @Volatile
     private var listeningPrefs: SharedPreferences? = null
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == null || key == PREF_MODES) {
-            cachedModes = null
-        }
-        if (key == null || key == PREF_APPLIED) {
-            cachedAppliedLoaded = false
+        when (key) {
+            null -> {
+                cachedModes = null
+                cachedEnabled = null
+                cachedBaseLoaded = false
+                cachedAppliedLoaded = false
+            }
+            PREF_MODES -> cachedModes = null
+            PREF_ENABLED -> cachedEnabled = null
+            PREF_BASE -> cachedBaseLoaded = false
+            PREF_APPLIED -> cachedAppliedLoaded = false
         }
     }
 
@@ -108,6 +120,8 @@ object RotationOverride {
             preferences.registerOnSharedPreferenceChangeListener(prefListener)
             listeningPrefs = preferences
             cachedModes = null
+            cachedEnabled = null
+            cachedBaseLoaded = false
             cachedAppliedLoaded = false
         }
     }
@@ -119,7 +133,14 @@ object RotationOverride {
      * Whether the per-app rules are being applied. The modes stay saved while this is off, so
      * switching it back on restores the list exactly as it was.
      */
-    fun isEnabled(): Boolean = prefs().getBoolean(PREF_ENABLED, true)
+    fun isEnabled(): Boolean {
+        val preferences = prefs()
+        ensureListening(preferences)
+        cachedEnabled?.let { return it }
+        val enabled = preferences.getBoolean(PREF_ENABLED, true)
+        cachedEnabled = enabled
+        return enabled
+    }
 
     /**
      * Every app with a mode other than Off, keyed the way an app is keyed everywhere else: the
@@ -182,10 +203,12 @@ object RotationOverride {
                 return false
             }
             prefs().edit().putBoolean(PREF_ENABLED, true).apply()
+            cachedEnabled = true
             return true
         }
 
         prefs().edit().putBoolean(PREF_ENABLED, false).apply()
+        cachedEnabled = false
         restore()
         var ok = true
         for ((key, mode) in modes) {
@@ -429,25 +452,41 @@ object RotationOverride {
                 state.userRotationMode
             ).joinToString(FIELD) { it ?: "" }
         ).apply()
+        cachedBase = state
+        cachedBaseLoaded = true
     }
 
     private fun readBase(): DisplayState? {
-        val raw = prefs().getString(PREF_BASE, null) ?: return null
-        val fields = raw.split(FIELD)
-        if (fields.size != 4) return null
-        return DisplayState(
-            fields[0].usable(),
-            fields[1].usable(),
-            fields[2].usable(),
-            fields[3].usable()
-        )
+        val preferences = prefs()
+        ensureListening(preferences)
+        if (cachedBaseLoaded) return cachedBase
+        val raw = preferences.getString(PREF_BASE, null)
+        val parsed = if (raw == null) {
+            null
+        } else {
+            val fields = raw.split(FIELD)
+            if (fields.size != 4) null
+            else DisplayState(
+                fields[0].usable(),
+                fields[1].usable(),
+                fields[2].usable(),
+                fields[3].usable()
+            )
+        }
+        cachedBase = parsed
+        cachedBaseLoaded = true
+        return parsed
     }
 
     private fun clearBase() {
         val preferences = prefs()
+        ensureListening(preferences)
+        if (cachedBaseLoaded && cachedBase == null) return
         if (preferences.contains(PREF_BASE)) {
             preferences.edit().remove(PREF_BASE).apply()
         }
+        cachedBase = null
+        cachedBaseLoaded = true
     }
 
     private fun saveApplied(applied: Applied) {
@@ -459,6 +498,8 @@ object RotationOverride {
 
     private fun clearApplied() {
         val preferences = prefs()
+        ensureListening(preferences)
+        if (cachedAppliedLoaded && cachedApplied == null) return
         if (preferences.contains(PREF_APPLIED)) {
             preferences.edit().remove(PREF_APPLIED).apply()
         }

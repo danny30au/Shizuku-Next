@@ -46,7 +46,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -175,7 +174,11 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
     private volatile int managerAppId;
 
     /** When each caller was last looked up because it did not match, for the rate limit. */
-    private final Map<Integer, Long> managerRecheckedAt = new ConcurrentHashMap<>();
+    private static final int MANAGER_RECHECK_CACHE_SIZE = 64;
+    private final Object managerRecheckLock = new Object();
+    private final int[] managerRecheckAppIds = new int[MANAGER_RECHECK_CACHE_SIZE];
+    private final long[] managerRecheckTimes = new long[MANAGER_RECHECK_CACHE_SIZE];
+    private int managerRecheckCount;
 
     /** Coalesced callback for APK observer events so rapid reinstall events do not stack. */
     private final Runnable managerApkChangedRunnable = this::onManagerApkChanged;
@@ -413,7 +416,9 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
         if (appId != managerAppId) {
             LOGGER.i("manager app id changed from %d to %d", managerAppId, appId);
             managerAppId = appId;
-            managerRecheckedAt.clear();
+            synchronized (managerRecheckLock) {
+                managerRecheckCount = 0;
+            }
             BinderSender.clearNonClientUid(ai.uid);
             return true;
         }
@@ -434,14 +439,27 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             return true;
         }
         long now = SystemClock.uptimeMillis();
-        Long recheckedAt = managerRecheckedAt.get(appId);
-        if (recheckedAt != null && now - recheckedAt < MANAGER_RECHECK_INTERVAL_MS) {
-            return false;
+        synchronized (managerRecheckLock) {
+            int count = managerRecheckCount;
+            for (int i = 0; i < count; i++) {
+                if (managerRecheckAppIds[i] == appId) {
+                    if (now - managerRecheckTimes[i] < MANAGER_RECHECK_INTERVAL_MS) {
+                        return false;
+                    }
+                    managerRecheckTimes[i] = now;
+                    count = -1;
+                    break;
+                }
+            }
+            if (count >= 0) {
+                if (count >= MANAGER_RECHECK_CACHE_SIZE) {
+                    count = 0;
+                }
+                managerRecheckAppIds[count] = appId;
+                managerRecheckTimes[count] = now;
+                managerRecheckCount = count + 1;
+            }
         }
-        if (managerRecheckedAt.size() > 64) {
-            managerRecheckedAt.clear();
-        }
-        managerRecheckedAt.put(appId, now);
         ApplicationInfo ai = getManagerApplicationInfo();
         if (ai == null) {
             return false;

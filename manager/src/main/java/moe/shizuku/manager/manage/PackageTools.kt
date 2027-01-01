@@ -1,6 +1,7 @@
 package moe.shizuku.manager.manage
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -241,6 +242,32 @@ object PackageTools {
 
     private const val MAX_PERMISSION_META_CACHE = 1024
     private val permissionMetaCache = ConcurrentHashMap<String, PermissionMeta>()
+
+    internal fun clearPermissionMetaCache() {
+        permissionMetaCache.clear()
+    }
+
+    private val firewallPrefsLock = Any()
+    @Volatile
+    private var cachedFirewallBlocked: Set<String>? = null
+    @Volatile
+    private var listeningFirewallPrefs: SharedPreferences? = null
+    private val firewallPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == null || key == PREF_FIREWALL_BLOCKED) {
+            cachedFirewallBlocked = null
+        }
+    }
+
+    private fun ensureFirewallListening(prefs: SharedPreferences) {
+        if (listeningFirewallPrefs === prefs) return
+        synchronized(firewallPrefsLock) {
+            if (listeningFirewallPrefs === prefs) return
+            listeningFirewallPrefs?.unregisterOnSharedPreferenceChangeListener(firewallPrefListener)
+            prefs.registerOnSharedPreferenceChangeListener(firewallPrefListener)
+            listeningFirewallPrefs = prefs
+            cachedFirewallBlocked = null
+        }
+    }
 
     // ---- reading -----------------------------------------------------------------
 
@@ -1244,9 +1271,17 @@ object PackageTools {
      * answer is cheap, and that page is where the truth is read: another app can block a
      * package through the same chain, and this list will not know it.
      */
-    internal fun rawFirewallBlocked(): Set<String> =
-        ShizukuSettings.getPreferences()
-            .getStringSet(PREF_FIREWALL_BLOCKED, null) ?: emptySet()
+    internal fun rawFirewallBlocked(): Set<String> {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureFirewallListening(prefs)
+        cachedFirewallBlocked?.let { return it }
+        val loaded = prefs.getStringSet(PREF_FIREWALL_BLOCKED, null)
+            ?.takeIf { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        cachedFirewallBlocked = loaded
+        return loaded
+    }
 
     fun readFirewallBlocked(context: Context): Set<String> =
         rawFirewallBlocked().toSet()
@@ -1336,6 +1371,7 @@ object PackageTools {
                 ShizukuSettings.getPreferences().edit()
                     .putStringSet(PREF_FIREWALL_BLOCKED, updated)
                     .apply()
+                cachedFirewallBlocked = updated.toSet()
             }
             updated
         }
@@ -1404,6 +1440,7 @@ object PackageTools {
             ShizukuSettings.getPreferences().edit()
                 .putStringSet(PREF_FIREWALL_BLOCKED, known)
                 .apply()
+            cachedFirewallBlocked = known.toSet()
         }
     }
 

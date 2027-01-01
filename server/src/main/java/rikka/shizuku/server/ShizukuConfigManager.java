@@ -23,6 +23,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -31,7 +32,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.shizuku.server.util.Android17Compat;
@@ -256,8 +256,25 @@ public class ShizukuConfigManager extends ConfigManager {
         }
     };
 
+    private static final class UidIndex {
+        static final UidIndex EMPTY = new UidIndex(new int[0], new ShizukuConfig.PackageEntry[0]);
+        final int[] uids;
+        final ShizukuConfig.PackageEntry[] entries;
+
+        UidIndex(int[] uids, ShizukuConfig.PackageEntry[] entries) {
+            this.uids = uids;
+            this.entries = entries;
+        }
+
+        @Nullable
+        ShizukuConfig.PackageEntry get(int uid) {
+            int idx = Arrays.binarySearch(uids, uid);
+            return idx >= 0 ? entries[idx] : null;
+        }
+    }
+
     private final ShizukuConfig config;
-    private final Map<Integer, ShizukuConfig.PackageEntry> packageIndex = new ConcurrentHashMap<>();
+    private volatile UidIndex packageIndex = UidIndex.EMPTY;
     /** UIDs updated or removed before startup reconciliation completes, so reconciliation does not overwrite them. */
     private final Set<Integer> mutatedUids = new HashSet<>();
     private final AtomicBoolean reconciled = new AtomicBoolean(false);
@@ -287,13 +304,47 @@ public class ShizukuConfigManager extends ConfigManager {
             if (entry.packages == null) {
                 entry.packages = new ArrayList<>();
             }
-            packageIndex.put(entry.uid, entry);
         }
+        rebuildIndexLocked();
 
         if (changed) {
             scheduleWriteLocked();
         }
         ServerLog.phase("ShizukuConfigManager: loaded " + config.packages.size() + " entries");
+    }
+
+    private void rebuildIndexLocked() {
+        int n = config.packages.size();
+        if (n == 0) {
+            packageIndex = UidIndex.EMPTY;
+            return;
+        }
+        int[] uids = new int[n];
+        ShizukuConfig.PackageEntry[] entries = new ShizukuConfig.PackageEntry[n];
+        int size = 0;
+        for (int i = 0; i < n; i++) {
+            ShizukuConfig.PackageEntry entry = config.packages.get(i);
+            int uid = entry.uid;
+            int pos = Arrays.binarySearch(uids, 0, size, uid);
+            if (pos >= 0) {
+                // Keep the latest entry if duplicate UIDs exist, matching Map.put semantics.
+                entries[pos] = entry;
+            } else {
+                int ins = -(pos + 1);
+                if (ins < size) {
+                    System.arraycopy(uids, ins, uids, ins + 1, size - ins);
+                    System.arraycopy(entries, ins, entries, ins + 1, size - ins);
+                }
+                uids[ins] = uid;
+                entries[ins] = entry;
+                size++;
+            }
+        }
+        if (size < n) {
+            uids = Arrays.copyOf(uids, size);
+            entries = Arrays.copyOf(entries, size);
+        }
+        packageIndex = new UidIndex(uids, entries);
     }
 
     /**
@@ -432,7 +483,7 @@ public class ShizukuConfigManager extends ConfigManager {
                 if (packages.isEmpty()) {
                     LOGGER.i("remove config for uid %d since it has gone", entry.uid);
                     config.packages.remove(entry);
-                    packageIndex.remove(entry.uid);
+                    rebuildIndexLocked();
                     changed = true;
                     continue;
                 }
@@ -459,7 +510,7 @@ public class ShizukuConfigManager extends ConfigManager {
                 if (packagesChanged) {
                     LOGGER.i("remove config for uid %d since the packages for it changed", entry.uid);
                     config.packages.remove(entry);
-                    packageIndex.remove(entry.uid);
+                    rebuildIndexLocked();
                     changed = true;
                 }
             }
@@ -619,7 +670,7 @@ public class ShizukuConfigManager extends ConfigManager {
         if (entry == null) {
             entry = new ShizukuConfig.PackageEntry(uid, mask & values);
             config.packages.add(entry);
-            packageIndex.put(uid, entry);
+            rebuildIndexLocked();
             changed = true;
         } else {
             int newValue = (entry.flags & ~mask) | (mask & values);
@@ -668,7 +719,7 @@ public class ShizukuConfigManager extends ConfigManager {
             return;
         }
         config.packages.remove(entry);
-        packageIndex.remove(uid);
+        rebuildIndexLocked();
         scheduleWriteLocked();
     }
 

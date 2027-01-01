@@ -29,6 +29,7 @@ import moe.shizuku.manager.utils.ShizukuSystemApis
 import moe.shizuku.manager.utils.TtlMemo
 import moe.shizuku.manager.utils.UserHandleCompat
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
  * One setting a restrictive app reads, and the value it is unhappy with.
@@ -251,14 +252,61 @@ object Hiding {
     private var cachedRecordUsers: Set<Int>? = null
     @Volatile
     private var cachedHasAnyRecord: Boolean? = null
+    private val cachedAppsBySignal = AtomicReferenceArray<Set<String>?>(Signal.entries.size)
+    @Volatile
+    private var cachedDisabledSignals: Set<String>? = null
+    @Volatile
+    private var cachedPaused: Boolean? = null
+    @Volatile
+    private var cachedRestoreDelaySeconds: Int? = null
+    @Volatile
+    private var cachedHiddenSince: Long? = null
+    @Volatile
+    private var cachedHasWorkToDo: Boolean? = null
     @Volatile
     private var listeningPrefs: android.content.SharedPreferences? = null
+
+    private fun clearAppsCache() {
+        for (i in 0 until cachedAppsBySignal.length()) {
+            cachedAppsBySignal.set(i, null)
+        }
+        cachedHasWorkToDo = null
+    }
+
     private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == null || key.startsWith(PREF_PREFIX_ORIGINALS) || key.startsWith(PREF_HIDDEN_KEYS)) {
-            cachedRecordUsers = null
-            cachedHasAnyRecord = null
-        } else if (key == PREF_VPN_CLIENT) {
-            cachedHasAnyRecord = null
+        when {
+            key == null -> {
+                cachedRecordUsers = null
+                cachedHasAnyRecord = null
+                cachedDisabledSignals = null
+                cachedPaused = null
+                cachedRestoreDelaySeconds = null
+                cachedHiddenSince = null
+                clearAppsCache()
+            }
+            key.startsWith(PREF_PREFIX_ORIGINALS) || key.startsWith(PREF_HIDDEN_KEYS) -> {
+                cachedRecordUsers = null
+                cachedHasAnyRecord = null
+            }
+            key == PREF_VPN_CLIENT -> {
+                cachedHasAnyRecord = null
+            }
+            key.startsWith(PREF_PREFIX_APPS) -> {
+                clearAppsCache()
+            }
+            key == PREF_DISABLED -> {
+                cachedDisabledSignals = null
+                cachedHasWorkToDo = null
+            }
+            key == PREF_PAUSED -> {
+                cachedPaused = null
+            }
+            key == PREF_RESTORE_DELAY -> {
+                cachedRestoreDelaySeconds = null
+            }
+            key == PREF_HIDDEN_SINCE -> {
+                cachedHiddenSince = null
+            }
         }
     }
 
@@ -271,6 +319,11 @@ object Hiding {
             listeningPrefs = prefs
             cachedRecordUsers = null
             cachedHasAnyRecord = null
+            cachedDisabledSignals = null
+            cachedPaused = null
+            cachedRestoreDelaySeconds = null
+            cachedHiddenSince = null
+            clearAppsCache()
         }
     }
 
@@ -360,8 +413,17 @@ object Hiding {
         }
     }
 
-    private fun rawAppsFor(signal: Signal): Set<String> =
-        ShizukuSettings.getPreferences().getStringSet(appsPref(signal), null) ?: emptySet()
+    private fun rawAppsFor(signal: Signal): Set<String> {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedAppsBySignal.get(signal.ordinal)?.let { return it }
+        val loaded = prefs.getStringSet(appsPref(signal), null)
+            ?.takeIf { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        cachedAppsBySignal.set(signal.ordinal, loaded)
+        return loaded
+    }
 
     internal fun hasAppsFor(signal: Signal): Boolean = rawAppsFor(signal).isNotEmpty()
 
@@ -372,14 +434,23 @@ object Hiding {
         rawAppsFor(signal).toSet()
 
     /** When the settings were first hidden for the app in front, or 0 when nothing is hidden. */
-    private fun hiddenSince(): Long =
-        ShizukuSettings.getPreferences().getLong(PREF_HIDDEN_SINCE, 0L)
+    private fun hiddenSince(): Long {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedHiddenSince?.let { return it }
+        val value = prefs.getLong(PREF_HIDDEN_SINCE, 0L)
+        cachedHiddenSince = value
+        return value
+    }
 
     private fun forgetHiddenSince() {
         val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        if (cachedHiddenSince == 0L) return
         if (prefs.contains(PREF_HIDDEN_SINCE)) {
             prefs.edit().remove(PREF_HIDDEN_SINCE).apply()
         }
+        cachedHiddenSince = 0L
     }
 
     /**
@@ -397,14 +468,17 @@ object Hiding {
             val manager = activityManager ?: return null
             val packageName = FirewallKey.packageOf(key)
             val rawExits = manager.getHistoricalProcessExitReasons(packageName, 0, EXIT_RECORDS)
-            val exits = ArrayList<Long>(rawExits.size)
+            if (rawExits.isEmpty()) return null
+            var exits: ArrayList<Long>? = null
             for (info in rawExits) {
                 if (info.reason == ApplicationExitInfo.REASON_USER_REQUESTED &&
                     FirewallKey.fromUid(info.packageUid, packageName) == key
                 ) {
+                    if (exits == null) exits = ArrayList(rawExits.size)
                     exits.add(info.timestamp)
                 }
             }
+            if (exits == null) return null
             // A force-stop is recorded as the user's request, and the one a restart makes is not
             // the user leaving - but only that one exit is ours.
             managerStops.latestUserExit(key, exits, sinceMillis)
@@ -427,8 +501,13 @@ object Hiding {
      * that says hiding is on should not be there either.
      */
     fun hasWorkToDo(): Boolean {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedHasWorkToDo?.let { return it }
         val disabled = rawDisabledSignals()
-        return Signal.entries.any { it.name !in disabled && rawAppsFor(it).isNotEmpty() }
+        val hasWork = Signal.entries.any { it.name !in disabled && rawAppsFor(it).isNotEmpty() }
+        cachedHasWorkToDo = hasWork
+        return hasWork
     }
 
     /**
@@ -456,10 +535,21 @@ object Hiding {
         ShizukuSettings.getPreferences().edit()
             .putStringSet(PREF_DISABLED, disabled)
             .apply()
+        cachedDisabledSignals = null
+        cachedHasWorkToDo = null
     }
 
-    private fun rawDisabledSignals(): Set<String> =
-        ShizukuSettings.getPreferences().getStringSet(PREF_DISABLED, null) ?: emptySet()
+    private fun rawDisabledSignals(): Set<String> {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedDisabledSignals?.let { return it }
+        val loaded = prefs.getStringSet(PREF_DISABLED, null)
+            ?.takeIf { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
+        cachedDisabledSignals = loaded
+        return loaded
+    }
 
     /**
      * Whether hiding is suspended.
@@ -469,10 +559,18 @@ object Hiding {
      * the app is still open means now, and a watch that put them back within the second would be
      * obeying the rule and ignoring the person.
      */
-    fun isPaused(): Boolean = ShizukuSettings.getPreferences().getBoolean(PREF_PAUSED, false)
+    fun isPaused(): Boolean {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedPaused?.let { return it }
+        val paused = prefs.getBoolean(PREF_PAUSED, false)
+        cachedPaused = paused
+        return paused
+    }
 
     fun setPaused(paused: Boolean) {
         ShizukuSettings.getPreferences().edit().putBoolean(PREF_PAUSED, paused).apply()
+        cachedPaused = paused
     }
 
     /**
@@ -495,13 +593,22 @@ object Hiding {
         ShizukuSettings.getPreferences().edit().putBoolean(PREF_RESTART_ON_OPEN, enabled).apply()
     }
 
-    fun restoreDelaySeconds(): Int = RestoreDelay.seconds(
-        ShizukuSettings.getPreferences().getInt(PREF_RESTORE_DELAY, RestoreDelay.DEFAULT_SECONDS)
-    )
+    fun restoreDelaySeconds(): Int {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedRestoreDelaySeconds?.let { return it }
+        val seconds = RestoreDelay.seconds(
+            prefs.getInt(PREF_RESTORE_DELAY, RestoreDelay.DEFAULT_SECONDS)
+        )
+        cachedRestoreDelaySeconds = seconds
+        return seconds
+    }
 
     fun setRestoreDelaySeconds(seconds: Int) {
+        val clamped = RestoreDelay.seconds(seconds)
         ShizukuSettings.getPreferences().edit()
-            .putInt(PREF_RESTORE_DELAY, RestoreDelay.seconds(seconds)).apply()
+            .putInt(PREF_RESTORE_DELAY, clamped).apply()
+        cachedRestoreDelaySeconds = clamped
     }
 
     // ---- the rule ----------------------------------------------------------------
@@ -717,9 +824,38 @@ object Hiding {
      * measured at about twenty milliseconds, which is what makes a poll every second or so
      * affordable.
      */
+    private const val TOP_RESUMED_HEADER =
+        "ACTIVITY MANAGER TOP-RESUMED (dumpsys activity top-resumed)"
+
+    @Volatile
+    private var topResumedSupported: Boolean? = null
+
     private fun foregroundFromShell(): String? {
         // A live read: there is no event, so nothing to call stale.
         foregroundResumedAt = null
+        // Prefer `dumpsys -t 1 activity top-resumed` when the platform supports it: it serializes
+        // only the single top-resumed activity (~4 lines) instead of locking ActivityTaskManager
+        // to dump the entire task/activity stack through `grep` on every poll pass.
+        if (topResumedSupported != false) {
+            val output = runShellCommand("dumpsys -t 1 activity top-resumed")
+            if (output == null) {
+                return null
+            }
+            if (output.startsWith(TOP_RESUMED_HEADER)) {
+                val parsed = SmartForegroundFirewall.foregroundApp(output)
+                if (parsed != null) {
+                    topResumedSupported = true
+                    cachedForegroundUser = parsed.userId
+                    return parsed.packageName
+                }
+                if (!output.contains("packageName=")) {
+                    topResumedSupported = true
+                    cachedForegroundUser = null
+                    return null
+                }
+            }
+            topResumedSupported = false
+        }
         val line = runShellCommand(
             "dumpsys activity activities 2>/dev/null | " +
                 "grep -m1 -E 'topResumedActivity|mResumedActivity'"
@@ -784,8 +920,9 @@ object Hiding {
         val since = hiddenSince()
         val closedAt = previous?.let { userCloseSince(it, since) }
         val inFront = opening ?: foregroundKey?.takeIf { key ->
+            if (!mayActFor(key)) return@takeIf false
             val exit = if (key == previous) closedAt else userCloseSince(key, since)
-            exit == null && mayActFor(key)
+            exit == null
         }
         val rules: Set<Signal> = if (inFront != null) {
             val disabled = rawDisabledSignals()
@@ -812,9 +949,11 @@ object Hiding {
         val recordUsers = usersWithRecords()
         if (action == RestoreDelay.Action.WAIT) {
             // A partial write can leave a saved original without a working hide.
-            for (signal in Signal.entries) {
-                if (signal !in restoreDelay.applied) {
-                    putBack(signal, recordUsers)
+            if (hasAnyRecord(recordUsers)) {
+                for (signal in Signal.entries) {
+                    if (signal !in restoreDelay.applied) {
+                        putBack(signal, recordUsers)
+                    }
                 }
             }
             return previous?.let(FirewallKey::packageOf)
@@ -851,29 +990,32 @@ object Hiding {
 
         val inFrontUserId = if (inFront != null) FirewallKey.userIdOf(inFront) else 0
         var appliedSet: java.util.EnumSet<Signal>? = null
-        for (signal in Signal.entries) {
-            if (inFront != null && signal in rules) {
-                var hiddenNow = isHidden(signal, inFrontUserId)
-                if (!hiddenNow) {
-                    hide(signal, inFrontUserId)
-                    // Only a signal that is really hidden names the app, so the notification says
-                    // what is true rather than what was asked for.
-                    hiddenNow = isHidden(signal, inFrontUserId)
-                }
-                if (hiddenNow) {
-                    hidingFor = inFront
-                    // Already-off settings have no original to restore. A launch that has not
-                    // reached the foreground yet has its own, separate opening hold.
-                    if (opening == null && hasRecord(signal, inFrontUserId)) {
-                        if (appliedSet == null) appliedSet = java.util.EnumSet.noneOf(Signal::class.java)
-                        appliedSet.add(signal)
+        val anyRecord = hasAnyRecord(recordUsers)
+        if (rules.isNotEmpty() || anyRecord) {
+            for (signal in Signal.entries) {
+                if (inFront != null && signal in rules) {
+                    var hiddenNow = isHidden(signal, inFrontUserId)
+                    if (!hiddenNow) {
+                        hide(signal, inFrontUserId)
+                        // Only a signal that is really hidden names the app, so the notification says
+                        // what is true rather than what was asked for.
+                        hiddenNow = isHidden(signal, inFrontUserId)
                     }
+                    if (hiddenNow) {
+                        hidingFor = inFront
+                        // Already-off settings have no original to restore. A launch that has not
+                        // reached the foreground yet has its own, separate opening hold.
+                        if (opening == null && hasRecord(signal, inFrontUserId)) {
+                            if (appliedSet == null) appliedSet = java.util.EnumSet.noneOf(Signal::class.java)
+                            appliedSet.add(signal)
+                        }
+                    }
+                } else if (anyRecord) {
+                    // Only signals this app hid are put back; a setting that is already off with no
+                    // record belongs to the user or to another setting such as "Disable Developer
+                    // options" and must be left alone.
+                    putBack(signal, recordUsers)
                 }
-            } else {
-                // Only signals this app hid are put back; a setting that is already off with no
-                // record belongs to the user or to another setting such as "Disable Developer
-                // options" and must be left alone.
-                putBack(signal, recordUsers)
             }
         }
         val applied: Set<Signal> = appliedSet ?: emptySet()
@@ -1059,6 +1201,8 @@ object Hiding {
         val apps = appsFor(signal).toMutableSet()
         if (listed) apps.add(key) else apps.remove(key)
         ShizukuSettings.getPreferences().edit().putStringSet(appsPref(signal), apps).apply()
+        cachedAppsBySignal.set(signal.ordinal, null)
+        cachedHasWorkToDo = null
         // Changing a list is asking for the rule to run, so it also ends a suspension.
         setPaused(false)
         return appsFor(signal).contains(key) == listed
@@ -1408,9 +1552,11 @@ object Hiding {
         // When the hiding started, which is what the exit records are compared against: an app
         // closed before this was hidden is not news.
         if (hiddenSince() == 0L) {
+            val now = System.currentTimeMillis()
             ShizukuSettings.getPreferences().edit()
-                .putLong(PREF_HIDDEN_SINCE, System.currentTimeMillis())
+                .putLong(PREF_HIDDEN_SINCE, now)
                 .apply()
+            cachedHiddenSince = now
         }
     }
 

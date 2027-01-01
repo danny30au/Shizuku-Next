@@ -2,6 +2,7 @@ package moe.shizuku.manager.manage
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.UserHandle
@@ -10,6 +11,7 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.ktx.isUserUnlockedCompat
@@ -48,8 +50,54 @@ object SmartForegroundFirewall {
 
     enum class Pass { WATCHING, UNAVAILABLE, RESTORING }
 
-    fun appMode(key: String): FirewallAppMode =
-        decodeAppMode(ShizukuSettings.getPreferences().getString(APP_MODE_PREFIX + key, null))
+    private val appModePrefsLock = Any()
+    private val cachedAppModes = ConcurrentHashMap<String, FirewallAppMode>()
+    @Volatile
+    private var cachedHybridHasForegroundOnly: Boolean? = null
+    @Volatile
+    private var listeningPrefs: SharedPreferences? = null
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when {
+            key == null -> {
+                cachedAppModes.clear()
+                cachedHybridHasForegroundOnly = null
+            }
+            key.startsWith(APP_MODE_PREFIX) -> {
+                cachedAppModes.remove(key.substring(APP_MODE_PREFIX.length))
+                cachedHybridHasForegroundOnly = null
+            }
+            key == "firewall_blocked_packages" -> {
+                cachedHybridHasForegroundOnly = null
+            }
+        }
+    }
+
+    private fun ensureListening(prefs: SharedPreferences) {
+        if (listeningPrefs === prefs) return
+        synchronized(appModePrefsLock) {
+            if (listeningPrefs === prefs) return
+            listeningPrefs?.unregisterOnSharedPreferenceChangeListener(prefListener)
+            prefs.registerOnSharedPreferenceChangeListener(prefListener)
+            listeningPrefs = prefs
+            cachedAppModes.clear()
+            cachedHybridHasForegroundOnly = null
+        }
+    }
+
+    internal fun clearTransientCaches() {
+        cachedAppModes.clear()
+        cachedUidEligibility = null
+    }
+
+    fun appMode(key: String): FirewallAppMode {
+        val prefs = ShizukuSettings.getPreferences()
+        ensureListening(prefs)
+        cachedAppModes[key]?.let { return it }
+        val resolved = decodeAppMode(prefs.getString(APP_MODE_PREFIX + key, null))
+        if (cachedAppModes.size > 512) cachedAppModes.clear()
+        cachedAppModes[key] = resolved
+        return resolved
+    }
 
     internal fun decodeAppMode(saved: String?): FirewallAppMode = when (saved) {
         FirewallAppMode.FOREGROUND_ONLY.name -> FirewallAppMode.FOREGROUND_ONLY
@@ -67,6 +115,8 @@ object SmartForegroundFirewall {
                 edit.putString(APP_MODE_PREFIX + key, mode.name)
             }
             edit.apply()
+            cachedAppModes[key] = mode
+            cachedHybridHasForegroundOnly = null
             cachedUidEligibility = null
             true
         }
@@ -85,7 +135,15 @@ object SmartForegroundFirewall {
         return when (mode) {
             FirewallMode.DEFAULT -> false
             FirewallMode.SMART_FOREGROUND -> selected.isNotEmpty()
-            FirewallMode.HYBRID -> selected.any { appMode(it) == FirewallAppMode.FOREGROUND_ONLY }
+            FirewallMode.HYBRID -> {
+                if (selected.isEmpty()) return false
+                val prefs = ShizukuSettings.getPreferences()
+                ensureListening(prefs)
+                cachedHybridHasForegroundOnly?.let { return it }
+                val hasAny = selected.any { appMode(it) == FirewallAppMode.FOREGROUND_ONLY }
+                cachedHybridHasForegroundOnly = hasAny
+                hasAny
+            }
         }
     }
 
@@ -201,9 +259,12 @@ object SmartForegroundFirewall {
             resolved
         }
         return uid?.takeIf {
+            if (UserHandleCompat.getUserId(it) != userId) return@takeIf false
+            // Primary user 0 is always present and cannot enter managed-profile quiet mode;
+            // skip per-second UserManager Binder IPCs for user 0 while keeping full checks for profiles.
+            if (userId == 0 && UserHandleCompat.myUserId() == 0) return@takeIf true
             val profile = UserHandle.getUserHandleForUid(it)
-            UserHandleCompat.getUserId(it) == userId &&
-                profile in users.userProfiles &&
+            profile in users.userProfiles &&
                 runCatching { !users.isQuietModeEnabled(profile) }.getOrDefault(false)
         }
     }

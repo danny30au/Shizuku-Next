@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import java.lang.ref.SoftReference
 import java.util.Collections
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.ShizukuStateMachine
@@ -42,7 +43,13 @@ object InstalledPackages {
     private const val CACHE_TTL_MS = 20_000L
     private const val MAX_CACHED_FLAGS = 2
 
-    private data class CachedPackages(val cachedAt: Long, val list: List<PackageInfo>)
+    private class CachedPackages(
+        val cachedAt: Long,
+        private val strongList: List<PackageInfo>?,
+        private val softList: SoftReference<List<PackageInfo>>?
+    ) {
+        fun get(): List<PackageInfo>? = strongList ?: softList?.get()
+    }
     private data class CachedLaunchables(val cachedAt: Long, val keys: Set<String>)
 
     private val cacheLock = Any()
@@ -51,6 +58,17 @@ object InstalledPackages {
     private val packagesCache = HashMap<Int, CachedPackages>(4)
     private var launchableCache: CachedLaunchables? = null
     private var launchableKeysCache: CachedLaunchables? = null
+
+    private fun pruneExpiredPackagesLocked(now: Long) {
+        if (packagesCache.isEmpty()) return
+        val it = packagesCache.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next().value
+            if (now - entry.cachedAt > CACHE_TTL_MS || entry.get() == null) {
+                it.remove()
+            }
+        }
+    }
 
     fun invalidateCache() {
         synchronized(cacheLock) {
@@ -94,18 +112,20 @@ object InstalledPackages {
 
         val now = SystemClock.elapsedRealtime()
         synchronized(cacheLock) {
-            val cached = packagesCache[flags]
-            if (cached != null && now - cached.cachedAt <= CACHE_TTL_MS) {
-                return cached.list
+            pruneExpiredPackagesLocked(now)
+            val cached = packagesCache[flags]?.get()
+            if (cached != null) {
+                return cached
             }
         }
 
         synchronized(shellFetchLock) {
             val checkNow = SystemClock.elapsedRealtime()
             synchronized(cacheLock) {
-                val cached = packagesCache[flags]
-                if (cached != null && checkNow - cached.cachedAt <= CACHE_TTL_MS) {
-                    return cached.list
+                pruneExpiredPackagesLocked(checkNow)
+                val cached = packagesCache[flags]?.get()
+                if (cached != null) {
+                    return cached
                 }
             }
 
@@ -140,12 +160,21 @@ object InstalledPackages {
 
             if (packages.isNotEmpty()) {
                 val snapshot = Collections.unmodifiableList(packages)
+                val cachedAt = SystemClock.elapsedRealtime()
+                val entry = if (flags == 0) {
+                    CachedPackages(cachedAt, snapshot, null)
+                } else {
+                    // Heavy flag queries (e.g. GET_ACTIVITIES) can retain tens of megabytes;
+                    // keep them softly referenced so ART can reclaim them under memory pressure.
+                    CachedPackages(cachedAt, null, SoftReference(snapshot))
+                }
                 synchronized(cacheLock) {
+                    pruneExpiredPackagesLocked(cachedAt)
                     if (!packagesCache.containsKey(flags) && packagesCache.size >= MAX_CACHED_FLAGS) {
                         val oldestKey = packagesCache.minByOrNull { it.value.cachedAt }?.key
                         if (oldestKey != null) packagesCache.remove(oldestKey)
                     }
-                    packagesCache[flags] = CachedPackages(SystemClock.elapsedRealtime(), snapshot)
+                    packagesCache[flags] = entry
                 }
                 return snapshot
             }

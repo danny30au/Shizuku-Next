@@ -20,7 +20,9 @@ import moe.shizuku.manager.manage.Activities
 import moe.shizuku.manager.manage.InstalledPackages
 import moe.shizuku.manager.manage.LabSwitch
 import moe.shizuku.manager.manage.Logcat
+import moe.shizuku.manager.manage.PackageTools
 import moe.shizuku.manager.manage.PrivateDns
+import moe.shizuku.manager.manage.SmartForegroundFirewall
 import moe.shizuku.manager.manage.SwitchIcon
 import moe.shizuku.manager.module.ModuleCatalog
 import moe.shizuku.manager.receiver.UserUnlockedStarter
@@ -283,6 +285,8 @@ class ShizukuApplication : Application() {
         NetworkModeTileIcon.clearCache()
         Logcat.clearIdleBuffer()
         InstalledPackages.invalidateCache()
+        PackageTools.clearPermissionMetaCache()
+        SmartForegroundFirewall.clearTransientCaches()
         ShizukuSystemApis.invalidateUsersCache()
         SharedHttpClient.evictIdleConnections()
         if (PrivilegedFiles.isBound()) {

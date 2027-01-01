@@ -53,10 +53,21 @@ object ForceDark {
     @Volatile
     private var cachedApps: Set<String>? = null
     @Volatile
+    private var cachedEnabled: Boolean? = null
+    @Volatile
+    private var cachedApplied: Boolean? = null
+    @Volatile
     private var listeningPrefs: SharedPreferences? = null
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == null || key == PREF_APPS) {
-            cachedApps = null
+        when (key) {
+            null -> {
+                cachedApps = null
+                cachedEnabled = null
+                cachedApplied = null
+            }
+            PREF_APPS -> cachedApps = null
+            PREF_ENABLED -> cachedEnabled = null
+            PREF_APPLIED -> cachedApplied = null
         }
     }
 
@@ -70,14 +81,24 @@ object ForceDark {
             preferences.registerOnSharedPreferenceChangeListener(prefListener)
             listeningPrefs = preferences
             cachedApps = null
+            cachedEnabled = null
+            cachedApplied = null
         }
     }
 
     /** Whether the whole feature is switched on. */
-    fun isEnabled(): Boolean = prefs().getBoolean(PREF_ENABLED, false)
+    fun isEnabled(): Boolean {
+        val preferences = prefs()
+        ensureListening(preferences)
+        cachedEnabled?.let { return it }
+        val enabled = preferences.getBoolean(PREF_ENABLED, false)
+        cachedEnabled = enabled
+        return enabled
+    }
 
     fun setEnabled(enabled: Boolean) {
         prefs().edit().putBoolean(PREF_ENABLED, enabled).apply()
+        cachedEnabled = enabled
     }
 
     /**
@@ -171,7 +192,14 @@ object ForceDark {
      */
     private const val PREF_APPLIED = "force_dark_applied"
 
-    fun isApplied(): Boolean = prefs().getBoolean(PREF_APPLIED, false)
+    fun isApplied(): Boolean {
+        val preferences = prefs()
+        ensureListening(preferences)
+        cachedApplied?.let { return it }
+        val applied = preferences.getBoolean(PREF_APPLIED, false)
+        cachedApplied = applied
+        return applied
+    }
 
     /**
      * One pass of the rule: the app in front decides.
@@ -224,6 +252,7 @@ object ForceDark {
             return
         }
         prefs().edit().putBoolean(PREF_APPLIED, on).apply()
+        cachedApplied = on
     }
 
     /**

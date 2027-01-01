@@ -1,5 +1,6 @@
 package moe.shizuku.manager.ui.screen
 
+import android.content.Intent
 import android.content.pm.PackageInfo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -106,31 +107,46 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
 
     LaunchedEffect(version) {
         loading = true
-        apps = withContext(Dispatchers.IO) {
+        val loaded = withContext(Dispatchers.IO) {
             // Only apps with something in the launcher: force dark applies to an app somebody
             // opens. Which those are is asked of the shell, for the same reason the list is.
             val all = InstalledPackages.all(context, 0)
             // Every user's launcher entries, as the keys the list is stored under.
             val launchable = InstalledPackages.launchableKeys()
-            if (launchable != null) {
+            val filtered = if (launchable != null) {
                 all.filter { it.firewallKey() in launchable }
             } else {
-                all.filter {
-                    runCatching { pm.getLaunchIntentForPackage(it.packageName) != null }
-                        .getOrDefault(false)
+                val launcherPkgs = runCatching {
+                    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    pm.queryIntentActivities(intent, 0).mapTo(HashSet()) { it.activityInfo.packageName }
+                }.getOrNull()
+                if (launcherPkgs != null) {
+                    all.filter { it.packageName in launcherPkgs }
+                } else {
+                    all.filter {
+                        runCatching { pm.getLaunchIntentForPackage(it.packageName) != null }
+                            .getOrDefault(false)
+                    }
                 }
             }
+            // Pre-warm label cache off the main thread so sorting and row rendering hit RAM.
+            filtered.forEach { appLabel(pm, it) }
+            val forcedApps = ForceDark.apps()
+            val isGateOn = ForceDark.isEnabled()
+            val isSystemTheme = ForceDark.usesSystemTheme()
+            // Opening the list is as good a reason as any to make sure the watch is up: it may have
+            // stood itself down while Shizuku was away, and a list that does nothing looks like a
+            // broken switch.
+            if (ForceDark.hasWorkToDo()) {
+                HidingWatchService.refresh(context)
+            }
+            ForceDarkLoad(filtered, forcedApps, isGateOn, isSystemTheme)
         }
-        forced = withContext(Dispatchers.IO) { ForceDark.apps() }
+        apps = loaded.apps
+        forced = loaded.forced
         running = ShizukuStateMachine.isRunning()
-        gateOn = ForceDark.isEnabled()
-        systemTheme = ForceDark.usesSystemTheme()
-        // Opening the list is as good a reason as any to make sure the watch is up: it may have
-        // stood itself down while Shizuku was away, and a list that does nothing looks like a
-        // broken switch.
-        if (ForceDark.hasWorkToDo()) {
-            withContext(Dispatchers.IO) { HidingWatchService.refresh(context) }
-        }
+        gateOn = loaded.gateOn
+        systemTheme = loaded.systemTheme
         loading = false
     }
 
@@ -208,14 +224,19 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
     fun setGate(checked: Boolean) {
         gateOn = checked
         scope.launch {
-            withContext(Dispatchers.IO) {
+            val (updatedForced, updatedGate, updatedSystemTheme) = withContext(Dispatchers.IO) {
                 ForceDark.setEnabled(checked)
                 // Turning it off has to put the switches back whether or not this app is the one
                 // holding them: the user has just asked for exactly that.
                 if (!checked) ForceDark.restoreAlways()
                 HidingWatchService.refresh(context)
+                Triple(ForceDark.apps(), ForceDark.isEnabled(), ForceDark.usesSystemTheme())
             }
-            version++
+            forced = updatedForced
+            gateOn = updatedGate
+            systemTheme = updatedSystemTheme
+            running = ShizukuStateMachine.isRunning()
+            if (apps.isEmpty()) version++
         }
     }
 
@@ -475,3 +496,10 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 }
+
+private data class ForceDarkLoad(
+    val apps: List<PackageInfo>,
+    val forced: Set<String>,
+    val gateOn: Boolean,
+    val systemTheme: Boolean
+)

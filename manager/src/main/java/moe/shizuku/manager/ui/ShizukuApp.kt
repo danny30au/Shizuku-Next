@@ -730,13 +730,18 @@ private fun MainTabs(
             navigationBottom
     }
 
+    val backdropSourceModifier = remember(backdrop) { backdrop?.source() ?: Modifier }
+    val nestedScrollModifier = remember(compactScroll) {
+        if (compactScroll != null) Modifier.nestedScroll(compactScroll) else Modifier
+    }
+    val isModulesPage by remember(pagerState) {
+        derivedStateOf { pagerState.currentPage == 2 }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .then(
-                if (compactScroll != null) Modifier.nestedScroll(compactScroll)
-                else Modifier
-            )
+            .then(nestedScrollModifier)
     ) {
         CenteredContent(
             // Reserve the watch bar's band instead of letting the pager run underneath it.
@@ -763,8 +768,8 @@ private fun MainTabs(
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = !(pagerState.currentPage == 2 && modulesFullscreen),
-                modifier = Modifier.fillMaxSize().then(backdrop?.source() ?: Modifier),
+                userScrollEnabled = !(isModulesPage && modulesFullscreen),
+                modifier = Modifier.fillMaxSize().then(backdropSourceModifier),
                 // Every page stays composed. The pager otherwise builds a page only as it is
                 // dragged in, which is what the app lists were reading on; keeping them all
                 // alive is what lets the warm-up below reach them before anyone opens them,
@@ -847,9 +852,9 @@ private fun MainTabs(
                     .padding(start = 8.dp, end = 8.dp, bottom = FloatingToolbarDefaults.ScreenOffset),
                 contentAlignment = Alignment.Center
             ) {
-                PhoneTabBar(
-                    selectedTab = pagerState.currentPage,
-                    compact = compactScroll?.compact == true,
+                PhoneTabBarHost(
+                    pagerState = pagerState,
+                    compactScroll = compactScroll,
                     pillPosition = pillPosition,
                     grantedCount = grantedCount,
                     backdrop = backdrop,
@@ -865,6 +870,26 @@ private fun MainTabs(
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PhoneTabBarHost(
+    pagerState: PagerState,
+    compactScroll: CompactTabBarScroll?,
+    pillPosition: Animatable<Float, AnimationVector1D>,
+    grantedCount: Int,
+    backdrop: NavigationBarBackdrop?,
+    onSelect: (Int) -> Unit
+) {
+    PhoneTabBar(
+        selectedTab = pagerState.currentPage,
+        compact = compactScroll?.compact == true,
+        pillPosition = pillPosition,
+        grantedCount = grantedCount,
+        backdrop = backdrop,
+        onSelect = onSelect
+    )
 }
 
 private class CompactTabBarScroll(private val threshold: Float) : NestedScrollConnection {
@@ -913,6 +938,79 @@ private fun touchExplorationEnabled(): Boolean {
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val TAB_BUTTON_SHAPES = ToggleButtonShapes(
+    shape = CircleShape,
+    pressedShape = CircleShape,
+    checkedShape = CircleShape
+)
+private val TAB_ZERO_PADDING = PaddingValues(0.dp)
+private val TAB_ITEM_SIZE = 48.dp
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PhoneTabItem(
+    tab: Tab,
+    selected: Boolean,
+    iconSelected: Boolean,
+    badgeCount: Int,
+    selectedContentColor: Color,
+    unselectedContentColor: Color,
+    badgeContainerColor: Color,
+    onSelect: () -> Unit
+) {
+    val label = stringResource(tab.label)
+    // The pill is still travelling when the checked state flips. Following the pill's
+    // current nearest slot keeps its icon legible until the pill actually arrives.
+    val iconColor by animateColorAsState(
+        targetValue = if (iconSelected) selectedContentColor else unselectedContentColor,
+        animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
+        label = "tabIconColor"
+    )
+    ToggleButton(
+        checked = selected,
+        onCheckedChange = { onSelect() },
+        modifier = Modifier
+            .height(TAB_ITEM_SIZE)
+            // Keep the spoken name. A visible label on the selected tab would resize
+            // the bar and move the page beneath it.
+            .semantics { contentDescription = label },
+        contentPadding = TAB_ZERO_PADDING,
+        shapes = TAB_BUTTON_SHAPES,
+        // The bar draws one pill for the whole move. A checked fill here would draw
+        // a second highlight before that pill arrives.
+        colors = ToggleButtonDefaults.toggleButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = iconColor,
+            checkedContainerColor = Color.Transparent,
+            checkedContentColor = iconColor
+        )
+    ) {
+        // Overlay the count so its number of digits cannot change the bar's width.
+        // The accent container keeps this informational count out of the error palette.
+        BadgedBox(
+            badge = {
+                if (badgeCount > 0) {
+                    Badge(containerColor = badgeContainerColor) {
+                        Text(badgeCount.toString())
+                    }
+                }
+            }
+        ) {
+            Crossfade(
+                targetState = iconSelected,
+                animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>(),
+                label = "tabIcon"
+            ) { isSelected ->
+                Icon(
+                    if (isSelected) tab.selectedIcon else tab.unselectedIcon,
+                    contentDescription = null
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun PhoneTabBar(
     selectedTab: Int,
@@ -929,7 +1027,7 @@ private fun PhoneTabBar(
     val compactPadding = 4.dp
     val expandedGap = 4.dp
     val compactGap = 0.dp
-    val tabSize = 48.dp
+    val tabSize = TAB_ITEM_SIZE
     // Animate a single scalar without delegating into composition so compact/expand runs
     // strictly inside layout measurement and drawWithContent with zero tree recompositions.
     val compactProgress = animateFloatAsState(
@@ -953,6 +1051,9 @@ private fun PhoneTabBar(
             // the rim stronger there instead of letting the bar dissolve into black.
             1f to colors.outlineVariant.copy(alpha = if (isAmoled) 0.9f else 0.66f)
         )
+    }
+    val backdropModifier = remember(backdrop, colors.background) {
+        backdrop?.sample(colors.background) ?: Modifier
     }
 
     LaunchedEffect(selectedTab) {
@@ -985,7 +1086,7 @@ private fun PhoneTabBar(
         modifier = Modifier
             .shadow(4.dp, CircleShape, clip = false)
             .clip(CircleShape)
-            .then(backdrop?.sample(colors.background) ?: Modifier)
+            .then(backdropModifier)
             .background(tint)
             .border(1.dp, rim, CircleShape)
             // Compute the inset pill bounds from the same animated progress so the pill
@@ -1011,63 +1112,21 @@ private fun PhoneTabBar(
                 drawContent()
             },
         content = {
+            val selectedContentColor = colors.onSecondaryContainer
+            val unselectedContentColor = colors.onSurfaceVariant
+            val badgeContainerColor = colors.primaryContainer
             tabs.forEachIndexed { index, tab ->
-                val selected = selectedTab == index
-                val iconSelected = visualSelected == index
-                val label = stringResource(tab.label)
-                // The pill is still travelling when the checked state flips. Following the pill's
-                // current nearest slot keeps its icon legible until the pill actually arrives.
-                val iconColor by animateColorAsState(
-                    targetValue = if (iconSelected) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                    animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>(),
-                    label = "tabIconColor"
+                val onSelectTab = remember(index, onSelect) { { onSelect(index) } }
+                PhoneTabItem(
+                    tab = tab,
+                    selected = selectedTab == index,
+                    iconSelected = visualSelected == index,
+                    badgeCount = if (index == 1) grantedCount else 0,
+                    selectedContentColor = selectedContentColor,
+                    unselectedContentColor = unselectedContentColor,
+                    badgeContainerColor = badgeContainerColor,
+                    onSelect = onSelectTab
                 )
-                ToggleButton(
-                    checked = selected,
-                    onCheckedChange = { onSelect(index) },
-                    modifier = Modifier
-                        .height(tabSize)
-                        // Keep the spoken name. A visible label on the selected tab would resize
-                        // the bar and move the page beneath it.
-                        .semantics { contentDescription = label },
-                    contentPadding = PaddingValues(0.dp),
-                    shapes = ToggleButtonShapes(
-                        shape = CircleShape,
-                        pressedShape = CircleShape,
-                        checkedShape = CircleShape
-                    ),
-                    // The bar draws one pill for the whole move. A checked fill here would draw
-                    // a second highlight before that pill arrives.
-                    colors = ToggleButtonDefaults.toggleButtonColors(
-                        containerColor = Color.Transparent,
-                        contentColor = iconColor,
-                        checkedContainerColor = Color.Transparent,
-                        checkedContentColor = iconColor
-                    )
-                ) {
-                    // Overlay the count so its number of digits cannot change the bar's width.
-                    // The accent container keeps this informational count out of the error palette.
-                    BadgedBox(
-                        badge = {
-                            if (index == 1 && grantedCount > 0) {
-                                Badge(containerColor = colors.primaryContainer) {
-                                    Text(grantedCount.toString())
-                                }
-                            }
-                        }
-                    ) {
-                        Crossfade(
-                            targetState = iconSelected,
-                            animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Float>(),
-                            label = "tabIcon"
-                        ) { isSelected ->
-                            Icon(
-                                if (isSelected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = null
-                            )
-                        }
-                    }
-                }
             }
         }
     ) { measurables, _ ->

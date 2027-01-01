@@ -144,7 +144,7 @@ internal class DiagStore(
                         return@forEachLine
                     }
 
-                    val at = line.substring(0, p1).toLongOrNull()
+                    val at = parseTimestampOrNull(line, p1)
                     if (at == null || at < cutoff) {
                         pruned = true
                         return@forEachLine
@@ -171,6 +171,36 @@ internal class DiagStore(
             }
         }
         return window to pruned
+    }
+
+    private fun parseTimestampOrNull(line: String, end: Int): Long? {
+        if (end <= 0) return null
+        var i = 0
+        var negative = false
+        var limit = -Long.MAX_VALUE
+        val first = line[0]
+        if (first < '0') {
+            if (first == '-') {
+                negative = true
+                limit = Long.MIN_VALUE
+            } else if (first != '+') {
+                return null
+            }
+            if (end == 1) return null
+            i = 1
+        }
+        val multMin = limit / 10L
+        var result = 0L
+        while (i < end) {
+            val digit = line[i] - '0'
+            if (digit !in 0..9) return null
+            if (result < multMin) return null
+            result *= 10L
+            if (result < limit + digit) return null
+            result -= digit
+            i++
+        }
+        return if (negative) result else -result
     }
 
     private fun rewriteLocked(file: File, window: ArrayDeque<Diag.Entry>) {

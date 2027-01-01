@@ -319,10 +319,14 @@ private fun AppLogTab(bottomPadding: Dp) {
             }
             IconButton(
                 onClick = {
-                    Diag.clear()
-                    setPulledUpTo(0L)
-                    version++
-                    Toast.makeText(context, context.getString(R.string.log_cleared), Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            Diag.clear()
+                            setPulledUpTo(0L)
+                        }
+                        version++
+                        Toast.makeText(context, context.getString(R.string.log_cleared), Toast.LENGTH_SHORT).show()
+                    }
                 }
             ) {
                 Icon(Icons.Outlined.DeleteSweep, contentDescription = stringResource(R.string.log_clear))
@@ -382,9 +386,12 @@ private fun CaptureTab(bottomPadding: Dp) {
     val lastCrash = remember(shown) { shown.indexOfLast { it.crash } }
 
     // Follow the tail while somebody is watching, and stop following the moment they scroll up -
-    // a live list that keeps yanking itself back down is one nobody can read a line of.
-    LaunchedEffect(shown.size, listState.isScrollInProgress) {
-        if (listState.isScrollInProgress || shown.isEmpty()) return@LaunchedEffect
+    // a live list that keeps yanking itself back down is one nobody can read a line of. Keying on
+    // the newest line id keeps tail-following working once the ring hits MAX_LINES and avoids
+    // reading listState.isScrollInProgress during composition.
+    val tailId = shown.lastOrNull()?.id
+    LaunchedEffect(tailId) {
+        if (tailId == null || listState.isScrollInProgress || shown.isEmpty()) return@LaunchedEffect
         val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
         if (last >= shown.size - 3) listState.animateScrollToItem(shown.lastIndex)
     }
@@ -1065,8 +1072,7 @@ private fun setPulledUpTo(at: Long) {
 }
 
 private fun pullLogcat(): Int {
-    val filter = SHIZUKU_TAGS.joinToString(" ") { "$it:V" }
-    val out = runShellCommand("logcat -d -v epoch -t 600 $filter '*:S' 2>/dev/null") ?: return 0
+    val out = runShellCommand(SHIZUKU_LOGCAT_COMMAND) ?: return 0
 
     val since = pulledUpTo()
     var newest = since
@@ -1103,6 +1109,8 @@ private val SHIZUKU_TAGS = listOf(
     "Shizuku", "ShizukuServer", "ShizukuStarter", "ShizukuApi", "ShizukuManager",
     "ShizukuWatchdog", "ShizukuStateMachine", "ShizukuApplication"
 )
+private val SHIZUKU_LOGCAT_COMMAND =
+    "logcat -d -v epoch -t 600 ${SHIZUKU_TAGS.joinToString(" ") { "$it:V" }} '*:S' 2>/dev/null"
 
 /**
  * `-v epoch`: `"         1790809925.077 11885 11885 I ShizukuApi: message"`.

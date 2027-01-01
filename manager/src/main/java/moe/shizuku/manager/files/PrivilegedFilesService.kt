@@ -51,7 +51,7 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
         try {
             runCatching { process.outputStream.close() }
             val output = process.inputStream.use { input ->
-                val out = ByteArrayOutputStream()
+                val out = DirectByteArrayOutputStream(4096)
                 val buffer = ByteArray(8 * 1024)
                 var kept = 0
                 while (true) {
@@ -64,7 +64,7 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
                         kept += toWrite
                     }
                 }
-                out.toString("UTF-8")
+                out.toUtf8String()
             }
             val code = process.waitFor()
             if (code != 0) {
@@ -88,7 +88,16 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
      * the filesystem actually holds, and the escaping in [escape] keeps a name from forging a
      * record of its own.
      */
-    private class ListedEntry(val file: File, val isDir: Boolean)
+    private class DirectByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun toUtf8String(): String = String(buf, 0, count, Charsets.UTF_8)
+    }
+
+    private class ListedEntry(
+        val name: String,
+        val isDir: Boolean,
+        val size: Long,
+        val modified: Long
+    )
 
     override fun list(path: String): String {
         val entries = File(path).listFiles() ?: return ""
@@ -96,30 +105,46 @@ class PrivilegedFilesService() : IPrivilegedFiles.Stub() {
 
         // Directories first, then by name, so the screen and the service agree on the order and
         // the app is not sorting several hundred records it just paid a binder call for.
+        // Read mode, size, and mtime in a single Os.stat() syscall per entry instead of three
+        // separate File.isDirectory()/length()/lastModified() syscalls.
         val sorted = Array(entries.size) { i ->
             val file = entries[i]
-            ListedEntry(file, file.isDirectory)
+            val stat = runCatching { Os.stat(file.path) }.getOrNull()
+            if (stat != null) {
+                val isDir = OsConstants.S_ISDIR(stat.st_mode)
+                ListedEntry(
+                    name = file.name,
+                    isDir = isDir,
+                    size = if (isDir) 0L else stat.st_size,
+                    modified = stat.st_mtime * 1000L
+                )
+            } else {
+                val isDir = file.isDirectory
+                ListedEntry(
+                    name = file.name,
+                    isDir = isDir,
+                    size = if (isDir) 0L else runCatching { file.length() }.getOrDefault(0L),
+                    modified = file.lastModified()
+                )
+            }
         }
         Arrays.sort(sorted) { a, b ->
             val dirCmp = b.isDir.compareTo(a.isDir)
             if (dirCmp != 0) dirCmp
-            else String.CASE_INSENSITIVE_ORDER.compare(a.file.name, b.file.name)
+            else String.CASE_INSENSITIVE_ORDER.compare(a.name, b.name)
         }
 
         val sb = StringBuilder(sorted.size * 48)
         for (i in sorted.indices) {
             if (i > 0) sb.append('\n')
             val item = sorted[i]
-            val entry = item.file
-            val isDir = item.isDir
-            val size = if (isDir) 0L else runCatching { entry.length() }.getOrDefault(0L)
-            sb.append(escape(entry.name))
+            sb.append(escape(item.name))
                 .append('\t')
-                .append(if (isDir) 'd' else 'f')
+                .append(if (item.isDir) 'd' else 'f')
                 .append('\t')
-                .append(size)
+                .append(item.size)
                 .append('\t')
-                .append(entry.lastModified())
+                .append(item.modified)
         }
         return sb.toString()
     }

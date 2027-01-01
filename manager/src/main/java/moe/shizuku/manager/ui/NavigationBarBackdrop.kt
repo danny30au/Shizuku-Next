@@ -85,6 +85,10 @@ internal class NavigationBarBackdrop(
             }
         }
 
+    init {
+        sample.clip = true
+    }
+
     private var lastAppliedEffect: RenderEffect? = null
 
     fun sample(background: Color): Modifier = Modifier
@@ -95,9 +99,9 @@ internal class NavigationBarBackdrop(
             val radius = 8.dp.toPx()
             val margin = 16.dp.roundToPx()
             val marginPx = margin.toFloat()
-            if (origin != null && target != null) {
-                val offset = (origin - target).round()
-                sample.clip = true
+            val ready = origin != null && target != null && size.width > 0f && size.height > 0f
+            if (ready) {
+                val offset = (origin!! - target!!).round()
                 val bufferSize = IntSize(size.width.toInt() + 2 * margin, size.height.toInt() + 2 * margin)
                 val nextEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     refraction?.effect(bufferSize, size.height / 2f, radius)
@@ -121,9 +125,7 @@ internal class NavigationBarBackdrop(
                 }
             }
             onDrawBehind {
-                if (origin != null && target != null &&
-                    drawContext.canvas.nativeCanvas.isHardwareAccelerated
-                ) {
+                if (ready && drawContext.canvas.nativeCanvas.isHardwareAccelerated) {
                     translate(-marginPx, -marginPx) { drawLayer(sample) }
                 }
             }

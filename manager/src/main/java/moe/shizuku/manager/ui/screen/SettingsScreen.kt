@@ -253,21 +253,36 @@ fun SettingsScreen(
     var forceWireless by remember { mutableStateOf(ShizukuSettings.getForceWirelessDebugging()) }
     val forceWirelessActive = wirelessSupported && forceWireless
     var tcpMode by remember { mutableStateOf(ShizukuSettings.getTcpMode()) }
-    // Whether this device's start without Wi-Fi rests on the classic port (a radio that drops Wi-Fi
-    // for a hotspot, or SELinux not enforced); off the main thread, it reads selinuxfs.
-    val classicPortFallback by classicPortFallbackState(context)
-    // Read off the main thread: the policy and the server uid decide who can write the property.
-    val selinuxNotEnforced by produceState(initialValue = false) {
-        value = withContext(Dispatchers.IO) {
-            runCatching { AdbPortPersistence.selinuxNotEnforced() }.getOrDefault(false)
-        }
-    }
-    val shizukuUid by produceState<Int?>(initialValue = null) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
+    // Defer wireless-only IO probes (selinuxfs + Shizuku binder) until the Wireless section opens,
+    // avoiding unnecessary filesystem reads and IPCs when browsing the index or other sections.
+    var classicPortFallback by remember { mutableStateOf<Boolean?>(null) }
+    var selinuxNotEnforced by remember { mutableStateOf(false) }
+    var shizukuUid by remember { mutableStateOf<Int?>(null) }
+    var wirelessStaticProbed by remember { mutableStateOf(false) }
+    val needWirelessProbes = section == SettingsSection.WIRELESS
+    LaunchedEffect(needWirelessProbes, context) {
+        if (!needWirelessProbes) return@LaunchedEffect
+        val (fallback, notEnforced, uid) = withContext(Dispatchers.IO) {
+            val resolvedNotEnforced = if (wirelessStaticProbed) {
+                selinuxNotEnforced
+            } else {
+                runCatching { AdbPortPersistence.selinuxNotEnforced() }.getOrDefault(false)
+            }
+            val resolvedFallback = if (wirelessStaticProbed) {
+                classicPortFallback
+            } else {
+                EnvironmentUtils.isAdbWifiOverhauled() ||
+                    runCatching { AdbPortPersistence.needsClassicPortFallback(context) }.getOrDefault(false)
+            }
+            val resolvedUid = runCatching {
                 if (Shizuku.pingBinder()) Shizuku.getUid() else null
             }.getOrNull()
+            Triple(resolvedFallback, resolvedNotEnforced, resolvedUid)
         }
+        classicPortFallback = fallback
+        selinuxNotEnforced = notEnforced
+        shizukuUid = uid
+        wirelessStaticProbed = true
     }
     // Start without Wi-Fi switches TCP mode on where it needs the classic port, but the switch
     // stays the user's after that. The warning in the row says what turning it off costs.
@@ -456,6 +471,7 @@ fun SettingsScreen(
     // server, which is shell and may write them itself. A phone whose shell cannot grant
     // permissions has no other route, and the rows below used to stay disabled there forever.
     var writeSecureSettings by remember { mutableStateOf(context.canWriteSecureSettings()) }
+    var firstResume by remember { mutableStateOf(true) }
 
     // The language can be changed without this screen: from Android 13 the system's own per-app
     // language screen sets it too, and the framework rebuilds the activities rather than the
@@ -463,7 +479,11 @@ fun SettingsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         AppLocale.reconcile(context)
         language = ShizukuSettings.getLanguageTag()
-        writeSecureSettings = context.canWriteSecureSettings()
+        if (firstResume) {
+            firstResume = false
+        } else {
+            writeSecureSettings = context.canWriteSecureSettings()
+        }
     }
 
     DisposableEffect(context) {
@@ -485,11 +505,14 @@ fun SettingsScreen(
     }
 
     // Root can be gone since the method was chosen. The probe spawns a shell, hence off the main
-    // thread. The same answer controls the persistent-port row and the explanation on the method
-    // row, so the two screens do not disagree while ADB fallback is being toggled.
-    val rootAvailable by produceState<Boolean?>(null, adbFallback) {
-        value = null
-        value = withContext(Dispatchers.IO) {
+    // thread and deferred until Startup or Wireless is actually opened. The same answer controls
+    // the persistent-port row and the explanation on the method row, so the two screens do not
+    // disagree while ADB fallback is being toggled.
+    val needRootProbe = section == SettingsSection.STARTUP || section == SettingsSection.WIRELESS
+    var rootAvailable by remember(adbFallback) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(needRootProbe, adbFallback) {
+        if (!needRootProbe || rootAvailable != null) return@LaunchedEffect
+        rootAvailable = withContext(Dispatchers.IO) {
             StartMethodGuard.isAvailable(ShizukuSettings.StartMethod.ROOT)
         }
     }
@@ -2094,9 +2117,15 @@ private fun SettingsIcon(icon: ImageVector) {
 private fun rememberContributors(): List<Contributor> {
     val context = LocalContext.current
     var contributors by remember(context) {
-        mutableStateOf(ContributorCredits.initial(context))
+        mutableStateOf(ContributorCredits.peek().orEmpty())
     }
     LaunchedEffect(context) {
+        if (contributors.isEmpty()) {
+            val loaded = withContext(Dispatchers.IO) { ContributorCredits.initial(context) }
+            if (loaded.isNotEmpty()) {
+                contributors = loaded
+            }
+        }
         ContributorCredits.refresh(context)?.let { contributors = it }
     }
     return contributors

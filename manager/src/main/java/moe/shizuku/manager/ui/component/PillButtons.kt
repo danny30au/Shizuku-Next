@@ -9,6 +9,7 @@ import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import moe.shizuku.manager.ui.theme.LocalAmoledTheme
@@ -70,17 +71,16 @@ fun PillButtonQuiet(
     ),
     content: @Composable RowScope.() -> Unit
 ) {
+    val amoled = LocalAmoledTheme.current
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = if (amoled) remember(outlineColor) { BorderStroke(1.dp, outlineColor) } else null
     Button(
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
         shape = CircleShape,
         colors = colors,
-        border = if (LocalAmoledTheme.current) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        } else {
-            null
-        },
+        border = border,
         contentPadding = PillPadding,
         content = content
     )

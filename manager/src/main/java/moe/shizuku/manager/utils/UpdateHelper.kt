@@ -449,8 +449,12 @@ object UpdateHelper {
         }
     }
 
+    private class DirectByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
+        fun toUtf8String(): String = String(buf, 0, count, Charsets.UTF_8)
+    }
+
     private fun readBoundedUtf8(input: InputStream, maxBytes: Int): String {
-        val out = ByteArrayOutputStream()
+        val out = DirectByteArrayOutputStream(minOf(16 * 1024, maxBytes).coerceAtLeast(256))
         val buf = ByteArray(8192)
         var total = 0
         while (true) {
@@ -462,7 +466,7 @@ object UpdateHelper {
             }
             out.write(buf, 0, read)
         }
-        return String(out.toByteArray(), Charsets.UTF_8)
+        return out.toUtf8String()
     }
 
     private fun rateLimitMessage(response: Response): String {
@@ -493,10 +497,19 @@ object UpdateHelper {
             apk
         }
 
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
     fun File.sha256(): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        forEachBlock { bytes, count -> digest.update(bytes, 0, count) }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        forEachBlock(blockSize = 64 * 1024) { bytes, count -> digest.update(bytes, 0, count) }
+        val hash = digest.digest()
+        val chars = CharArray(hash.size * 2)
+        for (i in hash.indices) {
+            val v = hash[i].toInt() and 0xFF
+            chars[i * 2] = HEX_CHARS[v ushr 4]
+            chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(chars)
     }
 
 }

@@ -152,7 +152,14 @@ fun SetupScreen(onFinish: () -> Unit) {
     }
 
     // Coming back from the battery dialog or from app settings changes these.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
+    var firstResume by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (firstResume) {
+            firstResume = false
+        } else {
+            refresh()
+        }
+    }
 
     // Back walks the pages before it leaves: a wizard that the back gesture dismisses from page
     // three would throw away the choice the pages were for.
@@ -382,8 +389,13 @@ private fun PermissionsPage(
     // Whether the accessibility switch is on, read again when this screen comes back: the two
     // system screens this row sends people to are exactly where it changes.
     var accessibilityOn by remember { mutableStateOf(context.isAccessibilityEnabled()) }
+    var firstResume by remember { mutableStateOf(true) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        accessibilityOn = context.isAccessibilityEnabled()
+        if (firstResume) {
+            firstResume = false
+        } else {
+            accessibilityOn = context.isAccessibilityEnabled()
+        }
     }
 
     // Android's restricted settings are opened in two steps, and in this order only. The "Allow

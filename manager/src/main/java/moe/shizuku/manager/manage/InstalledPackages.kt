@@ -47,6 +47,7 @@ object InstalledPackages {
 
     private val cacheLock = Any()
     private val shellFetchLock = Any()
+    private val launchableFetchLock = Any()
     private val packagesCache = HashMap<Int, CachedPackages>(4)
     private var launchableCache: CachedLaunchables? = null
     private var launchableKeysCache: CachedLaunchables? = null
@@ -249,12 +250,22 @@ object InstalledPackages {
             }
         }
 
-        val pkgs = readLaunchablesForUser(UserHandleCompat.myUserId()) ?: return null
-        val snapshot = pkgs.toSet()
-        synchronized(cacheLock) {
-            launchableCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
+        synchronized(launchableFetchLock) {
+            val checkNow = SystemClock.elapsedRealtime()
+            synchronized(cacheLock) {
+                val cached = launchableCache
+                if (cached != null && checkNow - cached.cachedAt <= CACHE_TTL_MS) {
+                    return cached.keys
+                }
+            }
+
+            val pkgs = readLaunchablesForUser(UserHandleCompat.myUserId()) ?: return null
+            val snapshot = Collections.unmodifiableSet(pkgs.toHashSet())
+            synchronized(cacheLock) {
+                launchableCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
+            }
+            return snapshot
         }
-        return snapshot
     }
 
     /**
@@ -271,22 +282,68 @@ object InstalledPackages {
             }
         }
 
-        val found = HashSet<String>()
-        var readAny = false
-        ShizukuSystemApis.getUsers().forEach { user ->
-            val pkgs = readLaunchablesForUser(user.id) ?: return@forEach
-            readAny = true
-            for (pkg in pkgs) {
-                found += FirewallKey.of(user.id, pkg)
+        synchronized(launchableFetchLock) {
+            val checkNow = SystemClock.elapsedRealtime()
+            var myUserCached: Set<String>? = null
+            synchronized(cacheLock) {
+                val cached = launchableKeysCache
+                if (cached != null && checkNow - cached.cachedAt <= CACHE_TTL_MS) {
+                    return cached.keys
+                }
+                val own = launchableCache
+                if (own != null && checkNow - own.cachedAt <= CACHE_TTL_MS) {
+                    myUserCached = own.keys
+                }
             }
-        }
 
-        if (!readAny) return null
-        val snapshot = Collections.unmodifiableSet(found)
-        synchronized(cacheLock) {
-            launchableKeysCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
+            val myUserId = UserHandleCompat.myUserId()
+            val users = ShizukuSystemApis.getUsers()
+            // Fast path: single-user device whose primary-user launchables are already warm.
+            if (users.size == 1 && users[0].id == myUserId && myUserCached != null) {
+                val snapshot = myUserCached!!
+                synchronized(cacheLock) {
+                    launchableKeysCache = CachedLaunchables(SystemClock.elapsedRealtime(), snapshot)
+                }
+                return snapshot
+            }
+
+            val found = HashSet<String>(128)
+            var myUserSet: HashSet<String>? = null
+            var readAny = false
+            for (user in users) {
+                if (user.id == myUserId && myUserCached != null) {
+                    readAny = true
+                    found.addAll(myUserCached!!)
+                    continue
+                }
+                val pkgs = readLaunchablesForUser(user.id) ?: continue
+                readAny = true
+                if (user.id == myUserId) {
+                    val ownSet = HashSet<String>(pkgs.size)
+                    for (pkg in pkgs) {
+                        ownSet.add(pkg)
+                        found.add(pkg)
+                    }
+                    myUserSet = ownSet
+                } else {
+                    for (pkg in pkgs) {
+                        found.add(FirewallKey.of(user.id, pkg))
+                    }
+                }
+            }
+
+            if (!readAny) return null
+            val snapshot = Collections.unmodifiableSet(found)
+            val ownSnapshot = myUserSet?.let { Collections.unmodifiableSet(it) }
+            val cachedAt = SystemClock.elapsedRealtime()
+            synchronized(cacheLock) {
+                launchableKeysCache = CachedLaunchables(cachedAt, snapshot)
+                if (ownSnapshot != null) {
+                    launchableCache = CachedLaunchables(cachedAt, ownSnapshot)
+                }
+            }
+            return snapshot
         }
-        return snapshot
     }
 
     /**

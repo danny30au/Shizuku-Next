@@ -184,9 +184,18 @@ object Diag {
     fun write(file: File): Boolean = runCatching {
         val snapshot = entries()
         file.bufferedWriter().use { writer ->
-            for (entry in snapshot) {
-                writer.write(line(entry))
-                writer.newLine()
+            synchronized(stampFormat) {
+                for (entry in snapshot) {
+                    stampDate.time = entry.at
+                    writer.write(stampFormat.format(stampDate))
+                    writer.write(' '.code)
+                    writer.write(entry.level.code)
+                    writer.write(' '.code)
+                    writer.write(entry.tag)
+                    writer.write(": ")
+                    writer.write(entry.message)
+                    writer.newLine()
+                }
             }
         }
         true

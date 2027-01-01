@@ -9,6 +9,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.utils.EnvironmentUtils
@@ -262,10 +266,7 @@ object DeviceInfo {
             val batteryDump = runShellCommand("dumpsys battery")
             battery(batteryDump) to samsung(batteryDump)
         }
-        val (capacity, history, usage) = run {
-            val statsDump = runShellCommand("dumpsys batterystats")
-            Triple(capacity(statsDump), history(statsDump), usage(statsDump))
-        }
+        val (capacity, history, usage) = parseBatteryStats(runShellCommand("dumpsys batterystats"))
         val drain = drain(runShellCommand("dumpsys batterystats --charged"))
         val cpu = cpu(runShellCommand("dumpsys cpuinfo"))
         val thermal = thermal(runShellCommand(THERMAL_COMMAND))
@@ -281,6 +282,208 @@ object DeviceInfo {
             thermal = thermal,
             cpu = cpu,
             shizuku = shizuku()
+        )
+    }
+
+    /**
+     * Concurrent version of [snapshot] for coroutine callers. Runs the lightweight probes in
+     * parallel while keeping the two multi-MB `dumpsys batterystats` dumps sequential so peak
+     * heap usage stays bounded while cutting wall-clock latency nearly in half.
+     */
+    suspend fun snapshotAsync(): Snapshot = coroutineScope {
+        val batteryPair = async(Dispatchers.IO) {
+            val batteryDump = runShellCommand("dumpsys battery")
+            battery(batteryDump) to samsung(batteryDump)
+        }
+        val cpuDeferred = async(Dispatchers.IO) {
+            cpu(runShellCommand("dumpsys cpuinfo"))
+        }
+        val thermalDeferred = async(Dispatchers.IO) {
+            thermal(runShellCommand(THERMAL_COMMAND))
+        }
+        val systemDeferred = async(Dispatchers.IO) { system() }
+        val shizukuDeferred = async(Dispatchers.IO) { shizuku() }
+
+        val (capacity, history, usage) = withContext(Dispatchers.IO) {
+            parseBatteryStats(runShellCommand("dumpsys batterystats"))
+        }
+        val drain = withContext(Dispatchers.IO) {
+            drain(runShellCommand("dumpsys batterystats --charged"))
+        }
+
+        val (battery, samsung) = batteryPair.await()
+        Snapshot(
+            battery = battery,
+            samsung = samsung,
+            capacity = capacity,
+            history = history,
+            drain = drain,
+            usage = usage,
+            system = systemDeferred.await(),
+            thermal = thermalDeferred.await(),
+            cpu = cpuDeferred.await(),
+            shizuku = shizukuDeferred.await()
+        )
+    }
+
+    /**
+     * Single-pass parser for `dumpsys batterystats` extracting [Capacity], [Sample] history, and
+     * [Usage] counters in one linear scan instead of three full passes over a multi-MB string.
+     */
+    internal fun parseBatteryStats(dump: String?): Triple<Capacity, List<Sample>, Usage> {
+        if (dump == null) {
+            return Triple(
+                Capacity(null, null, null, null),
+                emptyList(),
+                Usage(null, null, null, null)
+            )
+        }
+
+        var estimated: Int? = null
+        var last: Int? = null
+        var min: Int? = null
+        var max: Int? = null
+        var rated: Int? = null
+        var typical: Int? = null
+        var capacityDone = false
+
+        var screenOn: String? = null
+        var onBattery: String? = null
+        var screenOff: String? = null
+        var doze: String? = null
+        var usageDone = false
+
+        val cal = Calendar.getInstance()
+        val year = cal.get(Calendar.YEAR)
+        val samples = ArrayDeque<Sample>(MAX_HISTORY_SAMPLES + 1)
+        var lastLevel: Int? = null
+        var lastTemp: Double? = null
+        var lastVolt: Int? = null
+        var lastCurrent: Int? = null
+
+        fun extractSpan(line: String): String? = line.substringAfter(':').trim()
+            .substringBefore('(').trim()
+            .takeIf { it.isNotEmpty() }
+
+        for (line in dump.lineSequence()) {
+            val len = line.length
+            var pos = 0
+            while (pos < len && line[pos].isWhitespace()) pos++
+
+            // Fast-path history timestamp match: "MM-dd HH:mm:ss.SSS" + whitespace + level.
+            if (pos + 20 <= len &&
+                line[pos + 2] == '-' && line[pos + 5] == ' ' &&
+                line[pos + 8] == ':' && line[pos + 11] == ':' && line[pos + 14] == '.'
+            ) {
+                val month = twoDigits(line, pos)
+                val day = if (month != null) twoDigits(line, pos + 3) else null
+                val hour = if (day != null) twoDigits(line, pos + 6) else null
+                val minute = if (hour != null) twoDigits(line, pos + 9) else null
+                val second = if (minute != null) twoDigits(line, pos + 12) else null
+                val millis = if (second != null) threeDigits(line, pos + 15) else null
+                if (month != null && day != null && hour != null &&
+                    minute != null && second != null && millis != null
+                ) {
+                    var afterStamp = pos + 18
+                    if (afterStamp < len && line[afterStamp].isWhitespace()) {
+                        while (afterStamp < len && line[afterStamp].isWhitespace()) afterStamp++
+                        var levelDigitsEnd = afterStamp
+                        var levelAcc = 0
+                        while (levelDigitsEnd < len) {
+                            val d = line[levelDigitsEnd] - '0'
+                            if (d !in 0..9) break
+                            levelAcc = levelAcc * 10 + d
+                            levelDigitsEnd++
+                        }
+                        if (levelDigitsEnd > afterStamp) {
+                            val level = levelAcc
+                            val temperature = findIntField(line, "temp=", allowNegative = false)?.let { it / 10.0 }
+                            val voltage = findIntField(line, "volt=", allowNegative = false)
+                            val current = findIntField(line, "current=", allowNegative = true)
+
+                            val changed = temperature != null || voltage != null || current != null
+                            val levelMoved = level != lastLevel
+                            if ((changed || levelMoved) &&
+                                !(changed && temperature == lastTemp && voltage == lastVolt && current == lastCurrent)
+                            ) {
+                                cal.clear()
+                                cal.set(year, month - 1, day, hour, minute, second)
+                                cal.set(Calendar.MILLISECOND, millis)
+                                val at = cal.timeInMillis
+
+                                if (samples.size >= MAX_HISTORY_SAMPLES) {
+                                    samples.removeFirst()
+                                }
+                                samples.addLast(
+                                    Sample(
+                                        at = at,
+                                        level = level,
+                                        temperatureC = temperature ?: lastTemp,
+                                        voltageMv = voltage ?: lastVolt,
+                                        currentUa = current ?: lastCurrent
+                                    )
+                                )
+                                lastLevel = level
+                                lastTemp = temperature ?: lastTemp
+                                lastVolt = voltage ?: lastVolt
+                                lastCurrent = current ?: lastCurrent
+                            }
+                            continue
+                        }
+                    }
+                }
+            }
+
+            if (!usageDone && len >= 12 && line[0] == ' ' && line[1] == ' ') {
+                if (screenOn == null && line.startsWith("  Screen on:")) {
+                    screenOn = extractSpan(line)
+                    usageDone = screenOn != null && onBattery != null && screenOff != null && doze != null
+                    continue
+                } else if (onBattery == null && line.startsWith("  Time on battery:")) {
+                    onBattery = extractSpan(line)
+                    usageDone = screenOn != null && onBattery != null && screenOff != null && doze != null
+                    continue
+                } else if (screenOff == null && line.startsWith("  Time on battery screen off:")) {
+                    screenOff = extractSpan(line)
+                    usageDone = screenOn != null && onBattery != null && screenOff != null && doze != null
+                    continue
+                } else if (doze == null && line.startsWith("  Time on battery screen doze:")) {
+                    doze = extractSpan(line)
+                    usageDone = screenOn != null && onBattery != null && screenOff != null && doze != null
+                    continue
+                }
+            }
+
+            if (!capacityDone) {
+                if (estimated == null && line.contains("Estimated battery capacity", ignoreCase = true)) {
+                    estimated = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                } else if (last == null && line.contains("Last learned battery capacity", ignoreCase = true)) {
+                    last = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                } else if (min == null && line.contains("Min learned battery capacity", ignoreCase = true)) {
+                    min = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                } else if (max == null && line.contains("Max learned battery capacity", ignoreCase = true)) {
+                    max = CAPACITY_MAH.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                }
+                if (rated == null && line.contains("Rated:")) {
+                    rated = CAPACITY_RATED.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                    typical = CAPACITY_TYPICAL.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                }
+                capacityDone = estimated != null && last != null && min != null && max != null &&
+                    rated != null && typical != null
+            }
+        }
+
+        return Triple(
+            Capacity(
+                estimated = estimated,
+                last = last,
+                min = min,
+                max = max,
+                rated = rated,
+                typical = typical
+            ),
+            samples.toList(),
+            Usage(screenOn, onBattery, screenOff, doze)
         )
     }
 

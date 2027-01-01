@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -52,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -310,6 +312,13 @@ internal fun ContributorWall(
                 },
             contentAlignment = Alignment.Center
         ) {
+            val colorScheme = MaterialTheme.colorScheme
+            val surfaceColor = colorScheme.surface
+            val onSurfaceVariant = colorScheme.onSurfaceVariant
+            val outlineVariant = colorScheme.outlineVariant
+            val borderStroke = remember(outlineVariant) { BorderStroke(1.dp, outlineVariant) }
+            val initialTextStyle = MaterialTheme.typography.headlineMedium
+
             contributors.forEachIndexed { index, contributor ->
                 // Every face stays composed, including the ones the wall's own clip is hiding. Not
                 // composing them was measured and is worse: a drag that moves the wall then composes
@@ -332,14 +341,12 @@ internal fun ContributorWall(
                             )
                             .semantics { contentDescription = contributor.name }
                     }
-                    ContributorAvatar(
-                        contributor = contributor,
-                        onScreen = index in visible,
-                        targetPx = avatarPx,
-                        modifier = Modifier
+                    val layerModifier = remember(index, geometry, viewport, fitScale, openingZoom) {
+                        Modifier
                             .size(AvatarSize)
                             .graphicsLayer {
-                                val scale = fitScale * zoom()
+                                val currentZoom = if (userZoom == UnsetZoom) openingZoom else userZoom
+                                val scale = fitScale * currentZoom
                                 val pos = geometry.centers[index]
                                 withWallBubbleTransform(
                                     pos.x * scale + offset.x,
@@ -361,7 +368,19 @@ internal fun ContributorWall(
                                     }
                                 }
                             }
-                            .then(interactionModifier)
+                    }
+                    val itemModifier = remember(layerModifier, interactionModifier) {
+                        layerModifier.then(interactionModifier)
+                    }
+                    ContributorAvatar(
+                        contributor = contributor,
+                        onScreen = index in visible,
+                        targetPx = avatarPx,
+                        modifier = itemModifier,
+                        surfaceColor = surfaceColor,
+                        onSurfaceVariant = onSurfaceVariant,
+                        borderStroke = borderStroke,
+                        initialTextStyle = initialTextStyle
                     )
                 }
             }
@@ -417,7 +436,11 @@ internal fun ContributorAvatar(
     contributor: Contributor,
     onScreen: Boolean,
     targetPx: Int,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    surfaceColor: Color = MaterialTheme.colorScheme.surface,
+    onSurfaceVariant: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    borderStroke: BorderStroke? = null,
+    initialTextStyle: TextStyle = MaterialTheme.typography.headlineMedium
 ) {
     // Off-screen faces and RAM-cached faces skip produceState entirely, eliminating ~120 idle
     // coroutine launches on initial render and avoiding Main-thread effect churn during pan/zoom.
@@ -442,13 +465,15 @@ internal fun ContributorAvatar(
         }
     }
 
-    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
-    val borderStroke = remember(outlineVariant) { BorderStroke(1.dp, outlineVariant) }
+    val resolvedBorder = borderStroke ?: run {
+        val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+        remember(outlineVariant) { BorderStroke(1.dp, outlineVariant) }
+    }
 
     Box(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surface, CircleShape)
-            .border(borderStroke, CircleShape),
+            .background(surfaceColor, CircleShape)
+            .border(resolvedBorder, CircleShape),
         contentAlignment = Alignment.Center
     ) {
         if (picture != null) {
@@ -464,9 +489,9 @@ internal fun ContributorAvatar(
             }
             Text(
                 text = initial,
-                style = MaterialTheme.typography.headlineMedium,
+                style = initialTextStyle,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = onSurfaceVariant
             )
         }
     }

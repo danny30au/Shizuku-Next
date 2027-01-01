@@ -173,17 +173,18 @@ internal object ContributorAvatars {
 
     private fun decodeFile(file: File, targetPx: Int): ImageBitmap? {
         val path = file.path
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        runCatching { BitmapFactory.decodeFile(path, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeFile(path, options) }
+        if (options.outWidth <= 0 || options.outHeight <= 0) return null
 
         // Halve until the next halving would go under what is being drawn.
         val safeTarget = targetPx.coerceAtLeast(1)
-        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        val maxDim = maxOf(options.outWidth, options.outHeight)
         var sample = 1
         while (maxDim / (sample * 2) >= safeTarget) sample *= 2
 
-        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        options.inJustDecodeBounds = false
+        options.inSampleSize = sample
         val bitmap: Bitmap = runCatching {
             BitmapFactory.decodeFile(path, options)
         }.getOrNull() ?: return null

@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,45 +82,32 @@ import rikka.core.util.ClipboardUtils
  * for them at the moment they were needed, from whatever screen happened to trigger it. The
  * battery row moved here from settings for the same reason: it is the same question.
  */
+private data class PermissionsSnapshot(
+    val notifications: Boolean,
+    val writeSecureSettings: Boolean,
+    val batteryIgnored: Boolean,
+    val accessibility: Boolean,
+    val localNetwork: Boolean,
+    val hotspot: Boolean,
+    val usageAccess: Boolean,
+    val dump: Boolean,
+    val processesSurvive: Boolean
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PermissionsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
 
-    var notifications by remember { mutableStateOf(context.hasPermission(POST_NOTIFICATIONS)) }
-    var writeSecureSettings by remember { mutableStateOf(context.hasPermission(WRITE_SECURE_SETTINGS)) }
-    var batteryIgnored by remember { mutableStateOf(SettingsHelper.isIgnoringBatteryOptimizations(context)) }
-    var accessibility by remember { mutableStateOf(context.isAccessibilityEnabled()) }
-    var localNetwork by remember {
-        mutableStateOf(localNetworkPermission()?.let { context.hasPermission(it) } ?: true)
-    }
     // Android 16 reports the hotspot through the nearby-devices row; Android 13 to 15 have no
     // local-network permission and Android 17 separates the two. The hotspot exists for the
     // no-network start, which stays available on every version.
-    val hotspotPermission = localHotspotPermission()
-        ?.takeIf { it != localNetworkPermission() }
-    var hotspot by remember {
-        mutableStateOf(hotspotPermission?.let { context.hasPermission(it) } ?: true)
-    }
-    var usageAccess by remember { mutableStateOf(HidingGrants.usageAccess()) }
-    var dump by remember { mutableStateOf(HidingGrants.dump()) }
-    // The one row on this page that is this app's own change to the device rather than a
-    // permission the platform holds: the process monitor is on until somebody turns it off.
-    var processesSurvive by remember {
-        mutableStateOf(PhantomProcessKiller.isMonitorDisabled(context))
+    val discoveryPermission = remember { localNetworkPermission() }
+    val hotspotPermission = remember(discoveryPermission) {
+        localHotspotPermission()?.takeIf { it != discoveryPermission }
     }
 
-    fun refresh() {
-        notifications = context.hasPermission(POST_NOTIFICATIONS)
-        writeSecureSettings = context.hasPermission(WRITE_SECURE_SETTINGS)
-        batteryIgnored = SettingsHelper.isIgnoringBatteryOptimizations(context)
-        accessibility = context.isAccessibilityEnabled()
-        localNetwork = localNetworkPermission()?.let { context.hasPermission(it) } ?: true
-        hotspot = hotspotPermission?.let { context.hasPermission(it) } ?: true
-        usageAccess = HidingGrants.usageAccess()
-        dump = HidingGrants.dump()
-        processesSurvive = PhantomProcessKiller.isMonitorDisabled(context)
-    }
+    var snapshot by remember { mutableStateOf<PermissionsSnapshot?>(null) }
 
     // Which permission the request on screen is for, so the answer can be attributed to it,
     // and which ones this session has learned the system will no longer ask about.
@@ -130,6 +116,24 @@ fun PermissionsScreen(onBack: () -> Unit) {
     // The two grants below are shell commands rather than dialogs, so they are run from a
     // coroutine rather than through the permission launcher.
     val scope = rememberCoroutineScope()
+
+    suspend fun loadSnapshot(): PermissionsSnapshot = withContext(Dispatchers.IO) {
+        PermissionsSnapshot(
+            notifications = context.hasPermission(POST_NOTIFICATIONS),
+            writeSecureSettings = context.hasPermission(WRITE_SECURE_SETTINGS),
+            batteryIgnored = SettingsHelper.isIgnoringBatteryOptimizations(context),
+            accessibility = context.isAccessibilityEnabled(),
+            localNetwork = discoveryPermission?.let { context.hasPermission(it) } ?: true,
+            hotspot = hotspotPermission?.let { context.hasPermission(it) } ?: true,
+            usageAccess = HidingGrants.usageAccess(),
+            dump = HidingGrants.dump(),
+            processesSurvive = PhantomProcessKiller.isMonitorDisabled(context)
+        )
+    }
+
+    fun refresh() {
+        scope.launch { snapshot = loadSnapshot() }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -161,12 +165,12 @@ fun PermissionsScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
-    // Coming back from the system's own screens (accessibility, battery) changes these.
+    // Loads once on initial enter and again when returning from system screens (accessibility, battery).
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
 
-    val writeSecureSettingsCommand =
+    val writeSecureSettingsCommand = remember(context.packageName) {
         "adb shell pm grant ${context.packageName} android.permission.WRITE_SECURE_SETTINGS"
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
@@ -178,6 +182,12 @@ fun PermissionsScreen(onBack: () -> Unit) {
                 }
             }
         )
+
+        val state = snapshot
+        if (state == null) {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f))
+            return@Column
+        }
 
         Box(
             modifier = Modifier
@@ -195,7 +205,7 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.Notifications,
                     headline = stringResource(R.string.permissions_notifications),
                     reason = stringResource(R.string.permissions_notifications_summary),
-                    granted = notifications,
+                    granted = state.notifications,
                     actionLabel = stringResource(
                         if (POST_NOTIFICATIONS in stuckPermissions) R.string.permissions_action_settings
                         else R.string.permissions_action_allow
@@ -208,14 +218,13 @@ fun PermissionsScreen(onBack: () -> Unit) {
 
             // Android 13 to 15 have no local-network permission; their nearby-devices grant
             // is the hotspot row below instead.
-            val discoveryPermission = localNetworkPermission()
             if (discoveryPermission != null) {
                 item {
                     PermissionRow(
                         icon = Icons.Rounded.Wifi,
                         headline = stringResource(R.string.permissions_nearby),
                         reason = stringResource(R.string.permissions_nearby_summary),
-                        granted = localNetwork,
+                        granted = state.localNetwork,
                         actionLabel = stringResource(
                             if (discoveryPermission in stuckPermissions) R.string.permissions_action_settings
                             else R.string.permissions_action_allow
@@ -234,7 +243,7 @@ fun PermissionsScreen(onBack: () -> Unit) {
                         icon = Icons.Rounded.Wifi,
                         headline = stringResource(R.string.permissions_hotspot),
                         reason = stringResource(R.string.permissions_hotspot_summary),
-                        granted = hotspot,
+                        granted = state.hotspot,
                         actionLabel = stringResource(
                             if (permission in stuckPermissions) R.string.permissions_action_settings
                             else R.string.permissions_action_allow
@@ -251,7 +260,7 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.AdminPanelSettings,
                     headline = stringResource(R.string.permissions_write_secure_settings),
                     reason = stringResource(R.string.permissions_write_secure_settings_summary),
-                    granted = writeSecureSettings,
+                    granted = state.writeSecureSettings,
                     // There is no dialog for this one: only adb can grant it, so the action
                     // copies the command to run.
                     actionLabel = stringResource(R.string.intents_copy),
@@ -277,13 +286,14 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.Lock,
                     headline = stringResource(R.string.permissions_usage_access),
                     reason = stringResource(R.string.permissions_usage_access_summary),
-                    granted = usageAccess,
+                    granted = state.usageAccess,
                     actionLabel = stringResource(R.string.permissions_action_allow),
                     onAction = {
                         scope.launch {
                             withContext(Dispatchers.IO) { HidingGrants.ensure() }
-                            refresh()
-                            if (!HidingGrants.usageAccess()) {
+                            val updated = loadSnapshot()
+                            snapshot = updated
+                            if (!updated.usageAccess) {
                                 SettingsPage.UsageAccess.launch(context)
                             }
                         }
@@ -296,13 +306,14 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.Info,
                     headline = stringResource(R.string.permissions_dump),
                     reason = stringResource(R.string.permissions_dump_summary),
-                    granted = dump,
+                    granted = state.dump,
                     actionLabel = stringResource(R.string.permissions_action_allow),
                     onAction = {
                         scope.launch {
                             withContext(Dispatchers.IO) { HidingGrants.ensure() }
-                            dump = HidingGrants.dump()
-                            if (!HidingGrants.dump()) {
+                            val updated = loadSnapshot()
+                            snapshot = updated
+                            if (!updated.dump) {
                                 val command = "adb shell pm grant ${context.packageName} " +
                                     "android.permission.DUMP"
                                 if (ClipboardUtils.put(context, command)) {
@@ -323,7 +334,7 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.Visibility,
                     headline = stringResource(R.string.permissions_accessibility),
                     reason = stringResource(R.string.permissions_accessibility_summary),
-                    granted = accessibility,
+                    granted = state.accessibility,
                     actionLabel = stringResource(R.string.enable),
                     onAction = { SettingsPage.Accessibility.launch(context) }
                 )
@@ -334,7 +345,7 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.BatterySaver,
                     headline = stringResource(R.string.tools_battery),
                     reason = stringResource(R.string.permissions_battery_summary),
-                    granted = batteryIgnored,
+                    granted = state.batteryIgnored,
                     actionLabel = stringResource(R.string.snackbar_action_fix),
                     onAction = {
                         SettingsHelper.requestIgnoreBatteryOptimizationsPrivileged(context) {
@@ -353,14 +364,14 @@ fun PermissionsScreen(onBack: () -> Unit) {
                     icon = Icons.Rounded.Memory,
                     headline = stringResource(R.string.permissions_phantom),
                     reason = stringResource(R.string.permissions_phantom_summary),
-                    granted = processesSurvive,
+                    granted = state.processesSurvive,
                     actionLabel = stringResource(R.string.permissions_action_allow),
                     onAction = {
                         scope.launch {
                             val changed = withContext(Dispatchers.IO) {
                                 PhantomProcessKiller.disable(context)
                             }
-                            refresh()
+                            snapshot = loadSnapshot()
                             if (!changed) {
                                 Toast.makeText(
                                     context,
@@ -376,7 +387,7 @@ fun PermissionsScreen(onBack: () -> Unit) {
                             val changed = withContext(Dispatchers.IO) {
                                 PhantomProcessKiller.restore(context)
                             }
-                            refresh()
+                            snapshot = loadSnapshot()
                             if (!changed) {
                                 Toast.makeText(
                                     context,

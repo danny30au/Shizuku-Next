@@ -133,17 +133,6 @@ class ShizukuApplication : Application() {
         // and the watchdog must not read that as a crash. The app is started at boot by
         // WorkManager even when the boot receiver is disabled, so this is where it is noticed.
         ShizukuSettings.noteBootIfNeeded(context)
-        // The starter writes its own log into this app's external directories when a device
-        // exploit runs it, and they are only created on first use: create both now, so the
-        // paths exist before anything tries to write to them. Without this a start that
-        // failed had nowhere to leave its account of itself. The media directory matters
-        // most, since that is the one another app's process is allowed to write.
-        runCatching { getExternalFilesDir(null)?.mkdirs() }
-        runCatching { getExternalMediaDirs()?.firstOrNull()?.mkdirs() }
-        // The preference is the source of truth, so re-apply it to the boot receiver here:
-        // installs from before this read the component back and can be stuck disabled with
-        // start on boot switched on.
-        ShizukuSettings.updateBootReceiver(context)
         // The chosen language, which lives in two places depending on the release: the framework
         // per-app locale from Android 13, and LocaleDelegate - what the activities wrap their
         // context with - below it. AppLocale knows which is which.
@@ -187,7 +176,6 @@ class ShizukuApplication : Application() {
         }
         Shizuku.addBinderDeadListener { refreshAutostartWidget() }
         Shizuku.addBinderReceivedListener { refreshAutostartWidget() }
-        refreshAutostartWidget()
 
         ShizukuStateMachine.addListener { state ->
             InstalledPackages.invalidateCache()
@@ -216,11 +204,23 @@ class ShizukuApplication : Application() {
             )
         }
 
-        // An activity launched through the assistant is swapped out and swapped back within a
-        // couple of seconds, and the only way that goes wrong for good is the process dying in
-        // between. The backup is on disk for exactly that, and this is the only thing that reads
-        // it: leaving somebody without an assistant is far worse than not launching the activity.
-        thread(name = "activities-assistant-restore") { Activities.restorePending() }
+        // Consolidate non-blocking cold-start housekeeping onto a single background worker:
+        // external storage FUSE mkdirs, PackageManager boot-receiver sync, initial widget refresh,
+        // and restoring any pending assistant swap left behind by an abrupt process kill.
+        thread(name = "shizuku-app-init") {
+            // The starter writes its own log into this app's external directories when a device
+            // exploit runs it, and they are only created on first use: create both now, so the
+            // paths exist before anything tries to write to them. The media directory matters
+            // most, since that is the one another app's process is allowed to write.
+            runCatching { getExternalFilesDir(null)?.mkdirs() }
+            runCatching { getExternalMediaDirs()?.firstOrNull()?.mkdirs() }
+            // The preference is the source of truth, so re-apply it to the boot receiver here:
+            // installs from before this read the component back and can be stuck disabled with
+            // start on boot switched on.
+            runCatching { ShizukuSettings.updateBootReceiver(context) }
+            refreshAutostartWidget()
+            Activities.restorePending()
+        }
     }
 
     /**

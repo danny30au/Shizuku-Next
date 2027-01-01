@@ -1,6 +1,7 @@
 package moe.shizuku.manager.manage
 
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -406,15 +407,42 @@ enum class LabSwitch(
          */
         internal fun tapTurnsOn(current: Boolean?): Boolean = current != true
 
-        /** Tells the widget for [switch] that the tile changed it. */
+        /** Tells the widget for [switch] that the tile changed it, if any instance is pinned. */
         fun notifyChanged(context: Context, switch: LabSwitch) {
             // No widget service means no widget can be listening, as on Wear OS.
-            if (AppWidgetManager.getInstance(context) == null) return
+            val manager = AppWidgetManager.getInstance(context) ?: return
+            val providerClassName = widgetProviderClassName(switch)
+            val component = ComponentName(context.packageName, providerClassName)
+            // Skip the broadcast entirely when the user has not pinned this widget, and target
+            // only its provider component when pinned instead of waking all 15 widget receivers.
+            val ids = runCatching { manager.getAppWidgetIds(component) }.getOrNull()
+            if (ids != null && ids.isEmpty()) return
             context.sendBroadcast(
                 android.content.Intent(ACTION_CHANGED)
-                    .setPackage(context.packageName)
+                    .setComponent(component)
                     .putExtra(EXTRA_SWITCH, switch.name)
             )
+        }
+
+        private fun widgetProviderClassName(switch: LabSwitch): String {
+            val simple = when (switch) {
+                SERVICE -> "ServiceWidgetProvider"
+                FIREWALL -> "FirewallWidgetProvider"
+                AUTOSTART -> "AutoStartWidgetProvider"
+                DEVELOPER_OPTIONS -> "DeveloperOptionsWidgetProvider"
+                USB_DEBUGGING -> "UsbDebuggingWidgetProvider"
+                WIRELESS_DEBUGGING -> "WirelessDebuggingWidgetProvider"
+                HIDING -> "HidingWidgetProvider"
+                HIDE_DEVELOPER_OPTIONS -> "HideDeveloperOptionsWidgetProvider"
+                HIDE_USB_DEBUGGING -> "HideUsbWidgetProvider"
+                HIDE_WIRELESS_DEBUGGING -> "HideWirelessWidgetProvider"
+                HIDE_ACCESSIBILITY -> "HideAccessibilityWidgetProvider"
+                HIDE_PRIVATE_DNS -> "HidePrivateDnsWidgetProvider"
+                HIDE_VPN -> "HideVpnWidgetProvider"
+                FORCE_DARK -> "ForceDarkWidgetProvider"
+                WATCHDOG -> "WatchdogWidgetProvider"
+            }
+            return "moe.shizuku.manager.widget.$simple"
         }
     }
 }

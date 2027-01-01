@@ -102,11 +102,23 @@ internal object ContributorCredits {
     private const val READ_TIMEOUT_MS = 10_000
     private const val MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 
+    @Volatile
+    private var memoryCache: List<Contributor>? = null
+
     private fun cacheFile(context: Context) = File(context.filesDir, SNAPSHOT_ASSET)
 
+    /** Return already-parsed contributors in RAM without touching disk. */
+    fun peek(): List<Contributor>? = memoryCache
+
     /** The snapshot to draw right now: what was fetched last, or what was shipped. */
-    fun initial(context: Context): List<Contributor> =
-        cached(context) ?: bundled(context)
+    fun initial(context: Context): List<Contributor> {
+        memoryCache?.let { return it }
+        val loaded = cached(context) ?: bundled(context)
+        if (loaded.isNotEmpty()) {
+            memoryCache = loaded
+        }
+        return loaded
+    }
 
     fun cached(context: Context): List<Contributor>? =
         cacheFile(context)
@@ -154,6 +166,7 @@ internal object ContributorCredits {
                     staging.delete()
                 }
             }
+            memoryCache = fetched
             fetched
         }
 
@@ -195,16 +208,21 @@ internal object ContributorCredits {
  * Unknown area names are dropped rather than treated as an error, so a newer snapshot that adds one
  * still renders on an older app instead of taking the wall down with it.
  */
+private val AREA_BY_NAME: Map<String, ContributionArea> =
+    ContributionArea.entries.associateBy { it.name }
+
 internal fun parseContributors(payload: String): List<Contributor> {
     val array = JSONObject(payload).optJSONArray("contributors") ?: return emptyList()
+    val count = array.length()
+    if (count == 0) return emptyList()
 
-    return buildList {
-        for (index in 0 until array.length()) {
+    return buildList(count) {
+        for (index in 0 until count) {
             val item = array.optJSONObject(index) ?: continue
             val name = item.optionalText("name") ?: continue
 
             val areas = item.optJSONArray("areas").toStringList().mapNotNull { key ->
-                ContributionArea.entries.firstOrNull { it.name == key }
+                AREA_BY_NAME[key]
             }
             val languages = item.optJSONArray("languages").toStringList()
 

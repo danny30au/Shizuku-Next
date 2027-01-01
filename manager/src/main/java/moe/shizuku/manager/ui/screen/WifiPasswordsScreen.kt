@@ -62,6 +62,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -145,12 +147,15 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
     var pendingImport by remember { mutableStateOf<ByteArray?>(null) }
     var importPassword by remember { mutableStateOf("") }
 
-    // All three are asked for together: which row is drawn first depends on the radio, and a list
-    // that arrives before the name it should be sorted by reorders itself under the reader's eyes.
+    // All three are asked for together and concurrently: which row is drawn first depends on the
+    // radio, and running the independent shell reads in parallel cuts screen-open latency.
     LaunchedEffect(version) {
         outcome = null
-        val read = withContext(Dispatchers.IO) {
-            Triple(WifiPasswords.read(), WifiControl.state(), WifiControl.saved())
+        val read = coroutineScope {
+            val passwordsDeferred = async(Dispatchers.IO) { WifiPasswords.read() }
+            val stateDeferred = async(Dispatchers.IO) { WifiControl.state() }
+            val savedDeferred = async(Dispatchers.IO) { WifiControl.saved() }
+            Triple(passwordsDeferred.await(), stateDeferred.await(), savedDeferred.await())
         }
         val networks = (read.first as? WifiPasswords.Outcome.Networks)?.items.orEmpty()
         outcome = read.first
@@ -202,14 +207,16 @@ fun WifiPasswordsScreen(bottomPadding: Dp, onBack: () -> Unit) {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             busy = true
-            val bytes = withContext(Dispatchers.IO) { readFile(context, uri) }
+            val loaded = withContext(Dispatchers.IO) {
+                val bytes = readFile(context, uri) ?: return@withContext null
+                bytes to WifiBackup.decode(bytes, password = null)
+            }
             busy = false
-            if (bytes == null) {
+            if (loaded == null) {
                 toast(context, context.getString(R.string.wifi_backup_unreadable))
                 return@launch
             }
-
-            val decoded = withContext(Dispatchers.IO) { WifiBackup.decode(bytes, password = null) }
+            val (bytes, decoded) = loaded
             when (decoded) {
                 is WifiBackup.Decoded.Networks -> importNetworks(decoded.networks)
                 WifiBackup.Decoded.NeedsPassword -> {

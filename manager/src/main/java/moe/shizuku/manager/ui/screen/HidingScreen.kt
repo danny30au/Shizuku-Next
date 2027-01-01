@@ -101,22 +101,27 @@ fun HidingScreen(
     var delaySeconds by remember { mutableIntStateOf(Hiding.restoreDelaySeconds()) }
     var editDelay by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
+    var firstResume by remember { mutableStateOf(true) }
 
     // Read whenever this screen is come back to. The switches here are not the only place a mode
     // is turned off - its own list has one in its header - so coming back is exactly when the two
-    // are about to be compared.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
+    // are about to be compared. Skip the first resume because LaunchedEffect(0) already loads.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (firstResume) {
+            firstResume = false
+        } else {
+            refresh++
+        }
+    }
 
     LaunchedEffect(refresh) {
-        restartOnOpen = Hiding.isRestartOnOpenEnabled()
-        delaySeconds = Hiding.restoreDelaySeconds()
-        rows = withContext(Dispatchers.IO) {
+        val (loadedRestart, loadedDelay, loadedRows) = withContext(Dispatchers.IO) {
             // The first screen most people reach hiding from, so the two grants it needs are asked
             // for here and not left to a settings page somebody has to go and find. Nothing is
             // shown for it: there is no decision in it.
             HidingGrants.ensureQuietly()
 
-            Signal.entries.map { signal ->
+            val modeRows = Signal.entries.map { signal ->
                 ModeRow(
                     signal = signal,
                     enabled = Hiding.isSignalEnabled(signal),
@@ -124,7 +129,15 @@ fun HidingScreen(
                     carriesSession = Hiding.carriesSession(signal)
                 )
             }
+            Triple(
+                Hiding.isRestartOnOpenEnabled(),
+                Hiding.restoreDelaySeconds(),
+                modeRows
+            )
         }
+        restartOnOpen = loadedRestart
+        delaySeconds = loadedDelay
+        rows = loadedRows
     }
 
     /**

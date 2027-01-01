@@ -139,6 +139,12 @@ fun AppFilterChip(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = if (selected) {
+        TransparentChipBorder
+    } else {
+        remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+    }
     Surface(
         selected = selected,
         onClick = onClick,
@@ -152,17 +158,10 @@ fun AppFilterChip(
         } else {
             Color.Transparent
         },
-        border = BorderStroke(
-            1.dp,
-            if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant
-        )
+        border = border
     ) {
         Row(
-            modifier = if (fill) {
-                Modifier.fillMaxWidth().padding(horizontal = 6.dp)
-            } else {
-                Modifier.padding(horizontal = 12.dp)
-            },
+            modifier = if (fill) FilterChipFillRowModifier else FilterChipWrapRowModifier,
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -271,6 +270,10 @@ enum class ChipEmphasis {
  */
 /** The room a chip leaves around its label, on each side. */
 private val ChipPadding = 8.dp
+private val TransparentChipBorder = BorderStroke(1.dp, Color.Transparent)
+private val FilterChipFillRowModifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp)
+private val FilterChipWrapRowModifier = Modifier.padding(horizontal = 12.dp)
+private val RemovedChipList = listOf(R.string.manage_status_removed to ChipEmphasis.WARN)
 
 /**
  * The labels an app row's chip can carry - everything [appStatusChips] and the app detail screen
@@ -479,24 +482,25 @@ fun appStatusChips(
 ): List<Pair<Int, ChipEmphasis>> {
     val ai = pi.applicationInfo
     if (removed || ai == null) {
-        return listOf(R.string.manage_status_removed to ChipEmphasis.WARN)
+        return RemovedChipList
     }
 
     val system = ai.flags and ApplicationInfo.FLAG_SYSTEM != 0
-    val chips = mutableListOf(
+    val chips = ArrayList<Pair<Int, ChipEmphasis>>(3)
+    chips.add(
         (if (system) R.string.manage_status_system else R.string.manage_status_user) to
             if (system) ChipEmphasis.SYSTEM else ChipEmphasis.USER
     )
     val flags = ai.flags
     when {
         flags and ApplicationInfo.FLAG_SUSPENDED != 0 ->
-            chips += R.string.manage_status_suspended to ChipEmphasis.SOFT
+            chips.add(R.string.manage_status_suspended to ChipEmphasis.SOFT)
 
-        !ai.enabled -> chips += R.string.manage_status_disabled to ChipEmphasis.SOFT
+        !ai.enabled -> chips.add(R.string.manage_status_disabled to ChipEmphasis.SOFT)
 
-        hidden -> chips += R.string.manage_status_hidden to ChipEmphasis.HIDDEN
+        hidden -> chips.add(R.string.manage_status_hidden to ChipEmphasis.HIDDEN)
     }
-    if (oneTime) chips += R.string.apps_status_one_time to ChipEmphasis.SOFT
+    if (oneTime) chips.add(R.string.apps_status_one_time to ChipEmphasis.SOFT)
     return chips
 }
 

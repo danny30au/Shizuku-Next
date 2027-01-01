@@ -46,6 +46,8 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
@@ -71,7 +73,14 @@ private val PHYSICAL_SIZE_REGEX = Regex("Physical size: (\\d+x\\d+)")
 private val OVERRIDE_DENSITY_REGEX = Regex("Override density: (\\d+)")
 private val PHYSICAL_DENSITY_REGEX = Regex("Physical density: (\\d+)")
 private val SIZE_INPUT_REGEX = Regex("(\\d{3,4})x(\\d{3,4})")
-private val FPS_REGEX = Regex("fps=([0-9.]+)")
+
+private const val SEP_DENSITY = "---SHIZUKU_DENSITY---"
+private const val SEP_MIN_HZ = "---SHIZUKU_MIN_HZ---"
+private const val SEP_MAX_HZ = "---SHIZUKU_MAX_HZ---"
+private const val DISPLAY_SETTINGS_COMMAND =
+    "wm size; echo $SEP_DENSITY; wm density; echo $SEP_MIN_HZ; " +
+        "settings get system min_refresh_rate; echo $SEP_MAX_HZ; " +
+        "settings get system peak_refresh_rate"
 
 private fun parseWm(output: String?, overridePattern: Regex, physicalPattern: Regex): DisplayValue {
     val text = output ?: return DisplayValue(null, false)
@@ -122,21 +131,38 @@ fun DisplayScreen(bottomPadding: Dp, onBack: () -> Unit) {
                 if (ShizukuStateMachine.update() != ShizukuStateMachine.State.RUNNING) {
                     return@withContext null
                 }
-                Readings(
-                    parseWm(
-                        runShellCommand("wm size"),
-                        OVERRIDE_SIZE_REGEX,
-                        PHYSICAL_SIZE_REGEX
-                    ),
-                    parseWm(
-                        runShellCommand("wm density"),
-                        OVERRIDE_DENSITY_REGEX,
-                        PHYSICAL_DENSITY_REGEX
-                    ),
-                    parseSetting(runShellCommand("settings get system min_refresh_rate")),
-                    parseSetting(runShellCommand("settings get system peak_refresh_rate")),
-                    parseRefreshRates(runShellCommand("dumpsys display"))
-                )
+                // Run the four lightweight queries in one compound shell invocation while
+                // fetching `dumpsys display` concurrently, cutting 5 sequential forks down to 2.
+                coroutineScope {
+                    val fastDeferred = async(Dispatchers.IO) { runShellCommand(DISPLAY_SETTINGS_COMMAND) }
+                    val dumpDeferred = async(Dispatchers.IO) { runShellCommand("dumpsys display") }
+                    val fastOut = fastDeferred.await()
+                    val dumpOut = dumpDeferred.await()
+
+                    var sizeOut: String? = null
+                    var densityOut: String? = null
+                    var minOut: String? = null
+                    var maxOut: String? = null
+                    if (fastOut != null) {
+                        val i1 = fastOut.indexOf(SEP_DENSITY)
+                        val i2 = if (i1 >= 0) fastOut.indexOf(SEP_MIN_HZ, i1 + SEP_DENSITY.length) else -1
+                        val i3 = if (i2 >= 0) fastOut.indexOf(SEP_MAX_HZ, i2 + SEP_MIN_HZ.length) else -1
+                        if (i1 >= 0 && i2 >= 0 && i3 >= 0) {
+                            sizeOut = fastOut.substring(0, i1)
+                            densityOut = fastOut.substring(i1 + SEP_DENSITY.length, i2)
+                            minOut = fastOut.substring(i2 + SEP_MIN_HZ.length, i3)
+                            maxOut = fastOut.substring(i3 + SEP_MAX_HZ.length)
+                        }
+                    }
+
+                    Readings(
+                        parseWm(sizeOut, OVERRIDE_SIZE_REGEX, PHYSICAL_SIZE_REGEX),
+                        parseWm(densityOut, OVERRIDE_DENSITY_REGEX, PHYSICAL_DENSITY_REGEX),
+                        parseSetting(minOut),
+                        parseSetting(maxOut),
+                        parseRefreshRates(dumpOut)
+                    )
+                }
             }
             running = read != null
             if (read != null) {
@@ -378,15 +404,32 @@ private data class Readings(
  * An empty list is a real answer - a ROM that prints modes in another shape, or refuses the
  * dump - and the screen falls back to a typed value rather than inventing a list.
  */
-private fun parseRefreshRates(output: String?): List<Int> =
-    output
-        ?.let { text -> FPS_REGEX.findAll(text) }
-        ?.mapNotNull { it.groupValues[1].toFloatOrNull()?.roundToInt() }
-        ?.filter { it in 1..240 }
-        ?.distinct()
-        ?.sorted()
-        ?.toList()
-        ?: emptyList()
+private fun parseRefreshRates(output: String?): List<Int> {
+    if (output.isNullOrEmpty()) return emptyList()
+    val rates = HashSet<Int>(8)
+    val len = output.length
+    var pos = 0
+    while (pos < len) {
+        val idx = output.indexOf("fps=", pos)
+        if (idx < 0) break
+        var end = idx + 4
+        while (end < len) {
+            val c = output[end]
+            if ((c in '0'..'9') || c == '.') end++ else break
+        }
+        if (end > idx + 4) {
+            val rounded = output.substring(idx + 4, end).toFloatOrNull()?.roundToInt()
+            if (rounded != null && rounded in 1..240) {
+                rates.add(rounded)
+            }
+        }
+        pos = end
+    }
+    if (rates.isEmpty()) return emptyList()
+    val sorted = ArrayList<Int>(rates)
+    sorted.sort()
+    return sorted
+}
 
 /**
  * One of the two refresh-rate keys, as the rates the panel reported.

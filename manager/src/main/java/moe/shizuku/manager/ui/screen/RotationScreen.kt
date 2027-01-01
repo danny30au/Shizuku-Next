@@ -2,6 +2,7 @@
 
 package moe.shizuku.manager.ui.screen
 
+import android.content.Intent
 import android.content.pm.PackageInfo
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
@@ -125,23 +126,35 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
 
     LaunchedEffect(version) {
         loading = true
-        apps = withContext(Dispatchers.IO) {
+        val (loadedApps, loadedGate, loadedModes) = withContext(Dispatchers.IO) {
             val all = InstalledPackages.all(context, 0)
             // Every user's launcher entries, not just this user's: a work copy has its own
             // entry behind its own user, and the package name alone would let the personal
             // copy stand in for it.
             val launchable = InstalledPackages.launchableKeys()
-            if (launchable != null) {
+            val filtered = if (launchable != null) {
                 all.filter { it.firewallKey() in launchable }
             } else {
-                all.filter {
-                    runCatching { pm.getLaunchIntentForPackage(it.packageName) != null }
-                        .getOrDefault(false)
+                val launcherPkgs = runCatching {
+                    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    pm.queryIntentActivities(intent, 0).mapTo(HashSet()) { it.activityInfo.packageName }
+                }.getOrNull()
+                if (launcherPkgs != null) {
+                    all.filter { it.packageName in launcherPkgs }
+                } else {
+                    all.filter {
+                        runCatching { pm.getLaunchIntentForPackage(it.packageName) != null }
+                            .getOrDefault(false)
+                    }
                 }
             }
+            // Pre-warm label cache off the main thread so sorting and row rendering hit RAM.
+            filtered.forEach { appLabel(pm, it) }
+            Triple(filtered, RotationOverride.isEnabled(), RotationOverride.modes())
         }
-        gateOn = withContext(Dispatchers.IO) { RotationOverride.isEnabled() }
-        modes = withContext(Dispatchers.IO) { RotationOverride.modes() }
+        apps = loadedApps
+        gateOn = loadedGate
+        modes = loadedModes
         running = ShizukuStateMachine.isRunning()
         loading = false
     }
@@ -151,18 +164,19 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
         if (!running || !gateOn) return
         val userId = UserHandleCompat.getUserId(app.applicationInfo?.uid ?: 0)
         scope.launch {
-            val changed = withContext(Dispatchers.IO) {
-                runCatching { RotationOverride.setMode(userId, app.packageName, mode) }
+            val (changed, updatedModes) = withContext(Dispatchers.IO) {
+                val ok = runCatching { RotationOverride.setMode(userId, app.packageName, mode) }
                     .getOrDefault(false)
+                // Starting or stopping the watch is what makes a forced mode live. A mode saved
+                // without this would look applied and do nothing until the next service pass.
+                HidingWatchService.refresh(context)
+                ok to RotationOverride.modes()
             }
+            modes = updatedModes
             if (!changed) {
                 Diag.warn(AppConstants.TAG, "rotation: ${app.packageName} would not change")
                 Toast.makeText(context, R.string.app_action_failed, Toast.LENGTH_SHORT).show()
             }
-            // Starting or stopping the watch is what makes a forced mode live. A mode saved
-            // without this would look applied and do nothing until the next service pass.
-            withContext(Dispatchers.IO) { HidingWatchService.refresh(context) }
-            modes = withContext(Dispatchers.IO) { RotationOverride.modes() }
         }
     }
 
@@ -174,12 +188,13 @@ fun RotationScreen(bottomPadding: Dp, onBack: () -> Unit) {
         if (!running) return
         gateOn = checked
         scope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { RotationOverride.setEnabled(checked) }.getOrDefault(false)
+            val (ok, updatedModes, updatedGate) = withContext(Dispatchers.IO) {
+                val applied = runCatching { RotationOverride.setEnabled(checked) }.getOrDefault(false)
+                HidingWatchService.refresh(context)
+                Triple(applied, RotationOverride.modes(), RotationOverride.isEnabled())
             }
-            withContext(Dispatchers.IO) { HidingWatchService.refresh(context) }
-            modes = withContext(Dispatchers.IO) { RotationOverride.modes() }
-            gateOn = withContext(Dispatchers.IO) { RotationOverride.isEnabled() }
+            modes = updatedModes
+            gateOn = updatedGate
             if (!ok) {
                 Diag.warn(AppConstants.TAG, "rotation: could not switch the feature $checked")
                 Toast.makeText(context, R.string.app_action_failed, Toast.LENGTH_SHORT).show()

@@ -69,6 +69,16 @@ import moe.shizuku.manager.ui.theme.LocalWatch
 /** Which services the list is showing, the same two-chip filter its sibling lists use. */
 private enum class ServiceFilter { ALL, OFF, ON }
 
+private val SERVICE_LABEL_COMPARATOR =
+    compareBy<AccessibilityServiceEntry, String>(String.CASE_INSENSITIVE_ORDER) { it.label }
+
+private data class AccessibilityLoad(
+    val keepAlive: Boolean,
+    val autoBoot: Boolean,
+    val services: List<AccessibilityServiceEntry>,
+    val enabled: Set<String>
+)
+
 /**
  * Every accessibility service on the device, in the shape this app's other app lists have.
  *
@@ -84,6 +94,7 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var refresh by remember { mutableIntStateOf(0) }
+    var firstResume by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(true) }
     var services by remember { mutableStateOf<List<AccessibilityServiceEntry>>(emptyList()) }
     var enabled by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -94,26 +105,49 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
     var searchOpen by remember { mutableStateOf(false) }
 
     // The system accessibility screen can switch a service too, so this is read again whenever
-    // the page is come back to.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
+    // the page is come back to. Skip the first resume because LaunchedEffect(0) already loads.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (firstResume) {
+            firstResume = false
+        } else {
+            refresh++
+        }
+    }
 
     LaunchedEffect(refresh) {
-        keepAlive = AccessibilityKeepAlive.isEnabled(context)
-        autoBoot = AccessibilityKeepAlive.isAutoBoot(context)
         val loaded = withContext(Dispatchers.IO) {
-            AccessibilitySettings.installed(context) to AccessibilitySettings.enabled(context)
+            AccessibilityLoad(
+                keepAlive = AccessibilityKeepAlive.isEnabled(context),
+                autoBoot = AccessibilityKeepAlive.isAutoBoot(context),
+                services = AccessibilitySettings.installed(context),
+                enabled = AccessibilitySettings.enabled(context)
+            )
         }
-        services = loaded.first
-        enabled = loaded.second
+        keepAlive = loaded.keepAlive
+        autoBoot = loaded.autoBoot
+        services = loaded.services
+        enabled = loaded.enabled
         loading = false
     }
 
     fun setService(id: String, on: Boolean) {
         val before = enabled
+        val lockOn = keepAlive
         enabled = if (on) before + id else before - id
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
-                AccessibilitySettings.setEnabled(context, id, on)
+                val applied = AccessibilitySettings.setEnabled(context, id, on)
+                if (applied) {
+                    if (on) {
+                        // With the lock on, a service switched on here is one of the services it keeps.
+                        if (lockOn) AccessibilityKeepAlive.pin(context, id)
+                    } else {
+                        // Off here must stay off: a lock left behind would have the watch turn it back on.
+                        AccessibilityKeepAlive.unpin(context, id)
+                        AccessibilityKeepAliveService.refresh(context)
+                    }
+                }
+                applied
             }
             if (!ok) {
                 enabled = before
@@ -122,13 +156,6 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     R.string.accessibility_write_failed,
                     Toast.LENGTH_LONG
                 ).show()
-            } else if (on) {
-                // With the lock on, a service switched on here is one of the services it keeps.
-                if (keepAlive) AccessibilityKeepAlive.pin(context, id)
-            } else {
-                // Off here must stay off: a lock left behind would have the watch turn it back on.
-                AccessibilityKeepAlive.unpin(context, id)
-                AccessibilityKeepAliveService.refresh(context)
             }
         }
     }
@@ -154,13 +181,13 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
         // what is already switched on.
         val (active, inactive) = searched.partition { it.id in enabled }
         if (active.isEmpty()) {
-            inactive.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+            inactive.sortedWith(SERVICE_LABEL_COMPARATOR)
         } else if (inactive.isEmpty()) {
-            active.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
+            active.sortedWith(SERVICE_LABEL_COMPARATOR)
         } else {
             ArrayList<AccessibilityServiceEntry>(active.size + inactive.size).apply {
-                addAll(active.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }))
-                addAll(inactive.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label }))
+                addAll(active.sortedWith(SERVICE_LABEL_COMPARATOR))
+                addAll(inactive.sortedWith(SERVICE_LABEL_COMPARATOR))
             }
         }
     }
@@ -203,16 +230,19 @@ fun AccessibilityScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     checked = keepAlive,
                     onCheckedChange = { checked ->
                         keepAlive = checked
-                        AccessibilityKeepAlive.setEnabled(context, checked)
-                        if (checked) {
-                            // One switch for every service, so turning it on locks whatever is
-                            // on at that moment. Services switched on later are locked by
-                            // [setService].
-                            AccessibilityKeepAlive.pinAll(context, enabled)
-                            AccessibilityKeepAliveService.refresh(context)
-                        } else {
-                            AccessibilityKeepAlive.clearPinned(context)
-                            AccessibilityKeepAliveService.stop(context)
+                        val snapshotEnabled = enabled
+                        scope.launch(Dispatchers.IO) {
+                            AccessibilityKeepAlive.setEnabled(context, checked)
+                            if (checked) {
+                                // One switch for every service, so turning it on locks whatever is
+                                // on at that moment. Services switched on later are locked by
+                                // [setService].
+                                AccessibilityKeepAlive.pinAll(context, snapshotEnabled)
+                                AccessibilityKeepAliveService.refresh(context)
+                            } else {
+                                AccessibilityKeepAlive.clearPinned(context)
+                                AccessibilityKeepAliveService.stop(context)
+                            }
                         }
                     },
                     modifier = Modifier.padding(end = 16.dp)

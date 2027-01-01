@@ -8,8 +8,6 @@ import moe.shizuku.manager.adb.AdbProtocol.A_OPEN
 import moe.shizuku.manager.adb.AdbProtocol.A_STLS
 import moe.shizuku.manager.adb.AdbProtocol.A_SYNC
 import moe.shizuku.manager.adb.AdbProtocol.A_WRTE
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 class AdbMessage(
         val command: Int,

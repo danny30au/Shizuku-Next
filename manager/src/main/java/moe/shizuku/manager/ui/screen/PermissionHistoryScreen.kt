@@ -1,7 +1,6 @@
 package moe.shizuku.manager.ui.screen
 
 import android.text.format.DateUtils
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,10 +43,9 @@ import moe.shizuku.manager.authorization.PermissionEvent
 import moe.shizuku.manager.authorization.PermissionHistoryLog
 import moe.shizuku.manager.ui.component.AppAlertDialog
 import moe.shizuku.manager.ui.component.CenteredMessage
-import moe.shizuku.manager.ui.component.SegmentedCard
-import moe.shizuku.manager.ui.component.SegmentedColumn
 import moe.shizuku.manager.ui.component.SegmentedListItem
 import moe.shizuku.manager.ui.component.otherUserId
+import moe.shizuku.manager.ui.component.segmentedItems
 import moe.shizuku.manager.utils.UserHandleCompat
 
 /**
@@ -65,14 +63,21 @@ fun PermissionHistoryScreen(bottomPadding: Dp, onBack: () -> Unit) {
     var events by remember { mutableStateOf<List<PermissionEvent>?>(null) }
     var labels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var version by remember { mutableIntStateOf(0) }
+    var firstResume by remember { mutableStateOf(true) }
     var confirmClear by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val myUserId = remember { UserHandleCompat.myUserId() }
 
     // A decision can be made while this screen is out of sight, in the request dialog or after
-    // switching to another app, so the list is read again each time the screen comes back. The
-    // first resume is also what loads it the first time.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { version++ }
+    // switching to another app, so the list is read again each time the screen comes back.
+    // Skip the first resume because LaunchedEffect(0) already performs the initial load.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (firstResume) {
+            firstResume = false
+        } else {
+            version++
+        }
+    }
 
     LaunchedEffect(version) {
         // Labels are looked up on IO, but both values are published back on the effect's own
@@ -126,60 +131,53 @@ fun PermissionHistoryScreen(bottomPadding: Dp, onBack: () -> Unit) {
             }
 
             else -> Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                val now = remember(shown) { System.currentTimeMillis() }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 16.dp, top = 4.dp, end = 16.dp, bottom = bottomPadding
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(13.dp)
+                    )
                 ) {
-                    item {
+                    item(key = "note") {
                         Text(
                             stringResource(R.string.permission_history_note),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp)
+                            modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 13.dp)
                         )
                     }
-                    item {
-                        SegmentedCard {
-                            SegmentedColumn {
-                                shown.forEach { event ->
-                                    item {
-                                        SegmentedListItem(
-                                            headlineContent = {
-                                                Text(labels[event.packageName] ?: event.packageName)
-                                            },
-                                            supportingContent = {
-                                                // The same app can be granted separately in a
-                                                // work profile, so a row says which user it is
-                                                // about whenever that is not the person's own,
-                                                // as the app rows do.
-                                                val user = otherUserId(event.uid, myUserId)
-                                                val who = if (user == null) event.packageName else
-                                                    event.packageName + "  ·  " +
-                                                        stringResource(R.string.app_row_user, user)
-                                                Text(
-                                                    DateUtils.getRelativeTimeSpanString(
-                                                        event.timeMillis,
-                                                        System.currentTimeMillis(),
-                                                        DateUtils.MINUTE_IN_MILLIS
-                                                    ).toString() + " · " + who
-                                                )
-                                            },
-                                            trailingContent = {
-                                                Text(
-                                                    stringResource(event.action.labelRes()),
-                                                    style = MaterialTheme.typography.labelLarge,
-                                                    color = event.action.color()
-                                                )
-                                            },
-                                            centerSlots = true
-                                        )
-                                    }
+                    segmentedItems(shown) { event ->
+                        SegmentedListItem(
+                            headlineContent = {
+                                Text(labels[event.packageName] ?: event.packageName)
+                            },
+                            supportingContent = {
+                                // The same app can be granted separately in a
+                                // work profile, so a row says which user it is
+                                // about whenever that is not the person's own,
+                                // as the app rows do.
+                                val user = otherUserId(event.uid, myUserId)
+                                val who = if (user == null) event.packageName else
+                                    event.packageName + "  ·  " +
+                                        stringResource(R.string.app_row_user, user)
+                                val relative = remember(event.timeMillis, now) {
+                                    DateUtils.getRelativeTimeSpanString(
+                                        event.timeMillis,
+                                        now,
+                                        DateUtils.MINUTE_IN_MILLIS
+                                    ).toString()
                                 }
-                            }
-                        }
+                                Text("$relative · $who")
+                            },
+                            trailingContent = {
+                                Text(
+                                    stringResource(event.action.labelRes()),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = event.action.color()
+                                )
+                            },
+                            centerSlots = true
+                        )
                     }
                 }
             }

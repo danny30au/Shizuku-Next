@@ -120,6 +120,7 @@ fun LabsScreen(bottomPadding: Dp, onOpenDetail: (Detail) -> Unit) {
     // Re-read whenever the tab is come back to, which is when a change made in one of the lists
     // is about to be looked at.
     var refresh by remember { mutableIntStateOf(0) }
+    var firstResume by remember { mutableStateOf(true) }
     var active by remember { mutableStateOf<Set<Detail>>(emptySet()) }
     // Android 13 is known to have chain 3. Before that the row waits for a real answer from the
     // device: some Android 11 and 12 ROMs expose the command, and some do not.
@@ -129,12 +130,24 @@ fun LabsScreen(bottomPadding: Dp, onOpenDetail: (Detail) -> Unit) {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         )
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
-    LaunchedEffect(refresh) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-            firewallAvailable = withContext(Dispatchers.IO) { FirewallChain.isAvailable() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (firstResume) {
+            firstResume = false
+        } else {
+            refresh++
         }
-        active = withContext(Dispatchers.IO) { activeFeatures(context) }
+    }
+    LaunchedEffect(refresh) {
+        val (fwAvailable, activeSet) = withContext(Dispatchers.IO) {
+            val fw = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                FirewallChain.isAvailable()
+            } else {
+                firewallAvailable
+            }
+            fw to activeFeatures(context)
+        }
+        firewallAvailable = fwAvailable
+        active = activeSet
     }
     val configuration = LocalConfiguration.current
     val rows = remember(firewallAvailable, configuration) {

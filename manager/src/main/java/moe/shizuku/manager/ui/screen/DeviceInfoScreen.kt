@@ -45,8 +45,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import moe.shizuku.manager.R
 import moe.shizuku.manager.manage.DeviceInfo
 import moe.shizuku.manager.ui.component.AppFilterChip
@@ -70,40 +68,23 @@ import moe.shizuku.manager.utils.ShizukuStateMachine
  * a battery that is draining faster than it should is often a server restarting in a loop, and the
  * Shizuku section says so without leaving the page.
  */
+private data class HistoryChartSeries(
+    val levels: List<Float>,
+    val temps: List<Float>,
+    val minTemp: Float,
+    val maxTemp: Float
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DeviceInfoScreen(bottomPadding: Dp, onBack: () -> Unit) {
-    var battery by remember { mutableStateOf<DeviceInfo.Battery?>(null) }
-    var capacity by remember { mutableStateOf<DeviceInfo.Capacity?>(null) }
-    var history by remember { mutableStateOf<List<DeviceInfo.Sample>>(emptyList()) }
-    var samsung by remember { mutableStateOf<DeviceInfo.Samsung?>(null) }
-    var drain by remember { mutableStateOf<List<Pair<String, Double>>>(emptyList()) }
-    var usage by remember { mutableStateOf<DeviceInfo.Usage?>(null) }
-    var system by remember { mutableStateOf<DeviceInfo.SystemFacts?>(null) }
-    var thermal by remember { mutableStateOf<DeviceInfo.Thermal?>(null) }
-    var cpu by remember { mutableStateOf<DeviceInfo.Cpu?>(null) }
-    var shizuku by remember { mutableStateOf<DeviceInfo.ShizukuState?>(null) }
+    var snapshot by remember { mutableStateOf<DeviceInfo.Snapshot?>(null) }
     var loading by remember { mutableStateOf(true) }
     var version by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(version) {
         loading = true
-        withContext(Dispatchers.IO) {
-            // One pass: the three dumps this screen reads are fetched once and parsed by
-            // everything that wants them. Reading them per section turned a second of shell into
-            // five.
-            val all = DeviceInfo.snapshot()
-            battery = all.battery
-            samsung = all.samsung
-            capacity = all.capacity
-            history = all.history
-            drain = all.drain
-            usage = all.usage
-            system = all.system
-            thermal = all.thermal
-            cpu = all.cpu
-            shizuku = all.shizuku
-        }
+        snapshot = DeviceInfo.snapshotAsync()
         loading = false
     }
 
@@ -126,6 +107,34 @@ fun DeviceInfoScreen(bottomPadding: Dp, onBack: () -> Unit) {
         if (loading) {
             CenteredMessage { LoadingIndicator() }
             return@Column
+        }
+
+        val current = snapshot
+        val battery = current?.battery
+        val capacity = current?.capacity
+        val history = current?.history.orEmpty()
+        val samsung = current?.samsung
+        val drain = current?.drain.orEmpty()
+        val usage = current?.usage
+        val system = current?.system
+        val thermal = current?.thermal
+        val cpu = current?.cpu
+        val shizuku = current?.shizuku
+        val chartSeries = remember(history) {
+            val levels = ArrayList<Float>(history.size)
+            val temps = ArrayList<Float>(history.size)
+            var minTemp = Float.POSITIVE_INFINITY
+            var maxTemp = Float.NEGATIVE_INFINITY
+            for (sample in history) {
+                sample.level?.let { levels.add(it.toFloat()) }
+                sample.temperatureC?.let {
+                    val tempF = it.toFloat()
+                    temps.add(tempF)
+                    if (tempF < minTemp) minTemp = tempF
+                    if (tempF > maxTemp) maxTemp = tempF
+                }
+            }
+            HistoryChartSeries(levels, temps, minTemp, maxTemp)
         }
 
         Box(
@@ -380,8 +389,8 @@ fun DeviceInfoScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     }
                 }
 
-                val levels = history.mapNotNull { it.level?.toFloat() }
-                val temps = history.mapNotNull { it.temperatureC?.toFloat() }
+                val levels = chartSeries.levels
+                val temps = chartSeries.temps
                 if (levels.size > 1) {
                     item { SectionTitle(stringResource(R.string.device_history)) }
                     item {
@@ -402,8 +411,8 @@ fun DeviceInfoScreen(bottomPadding: Dp, onBack: () -> Unit) {
                             detail = String.format(
                                 java.util.Locale.US,
                                 "%.0f–%.0f °C",
-                                temps.min(),
-                                temps.max()
+                                chartSeries.minTemp,
+                                chartSeries.maxTemp
                             )
                         )
                     }

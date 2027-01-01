@@ -16,6 +16,7 @@ import moe.shizuku.manager.adb.AdbProtocol.A_VERSION
 import moe.shizuku.manager.adb.AdbProtocol.A_WRTE
 import rikka.core.util.BuildUtils
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -37,6 +38,7 @@ private const val MAX_DATA_LENGTH = 1024 * 1024
 
 private val EMPTY_BYTES = ByteArray(0)
 private const val INPUT_BUFFER_BYTES = 8 * 1024
+private const val OUTPUT_BUFFER_BYTES = 8 * 1024
 
 class AdbClient(private val host: String, private val port: Int, private val key: AdbKey) : Closeable {
 
@@ -85,7 +87,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
         plain.soTimeout = READ_TIMEOUT_MS
         plain.tcpNoDelay = true
         plainInputStream = DataInputStream(plain.getInputStream())
-        plainOutputStream = DataOutputStream(plain.getOutputStream())
+        plainOutputStream = DataOutputStream(BufferedOutputStream(plain.getOutputStream(), OUTPUT_BUFFER_BYTES))
 
         write(A_CNXN, A_VERSION, A_MAXDATA, "host::")
 
@@ -105,7 +107,7 @@ class AdbClient(private val host: String, private val port: Int, private val key
             Log.d(TAG, "Handshake succeeded.")
 
             tlsInputStream = DataInputStream(BufferedInputStream(tls.inputStream, INPUT_BUFFER_BYTES))
-            tlsOutputStream = DataOutputStream(tls.outputStream)
+            tlsOutputStream = DataOutputStream(BufferedOutputStream(tls.outputStream, OUTPUT_BUFFER_BYTES))
             useTls = true
 
             message = read()
@@ -190,7 +192,19 @@ class AdbClient(private val host: String, private val port: Int, private val key
     }
 
     private fun write(message: AdbMessage) {
-        outputStream.write(message.toByteArray())
+        val data = message.data
+        val dataSize = data?.size ?: 0
+        writeHeaderBuffer.clear()
+        writeHeaderBuffer.putInt(message.command)
+        writeHeaderBuffer.putInt(message.arg0)
+        writeHeaderBuffer.putInt(message.arg1)
+        writeHeaderBuffer.putInt(message.data_length)
+        writeHeaderBuffer.putInt(message.data_crc32)
+        writeHeaderBuffer.putInt(message.magic)
+        outputStream.write(writeHeaderBuffer.array(), 0, AdbMessage.HEADER_LENGTH)
+        if (data != null && dataSize > 0) {
+            outputStream.write(data, 0, dataSize)
+        }
         outputStream.flush()
         if (Log.isLoggable(TAG, Log.DEBUG)) {
             Log.d(TAG, "write ${message.toStringShort()}")

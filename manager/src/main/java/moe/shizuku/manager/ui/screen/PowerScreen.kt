@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -151,13 +150,14 @@ fun PowerScreen(bottomPadding: Dp, onBack: () -> Unit) {
     // Asked of the binder rather than of the last known state: the screen can be opened after
     // the server went away and nothing noticed.
     fun refresh() {
+        // Run binder update and root probe concurrently: the quick binder check decides most rows
+        // immediately while the root check proceeds in parallel without delaying it.
         scope.launch {
-            // The binder first, because it is the quick one and it decides most of the rows.
-            // The root probe can spend seconds waiting on `su` where there is no root, and it
-            // must not hold the rest of the screen behind it.
             running = withContext(Dispatchers.IO) {
                 ShizukuStateMachine.update() == ShizukuStateMachine.State.RUNNING
             }
+        }
+        scope.launch {
             // Asked without asking: neither check raises a prompt, so opening a power menu
             // cannot put a root dialog over the phone. `isAppGrantedRoot` answers only for a
             // grant this process has already used, so the su binary Magisk, KernelSU and
@@ -172,7 +172,6 @@ fun PowerScreen(bottomPadding: Dp, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
 
     fun send(action: PowerAction) {

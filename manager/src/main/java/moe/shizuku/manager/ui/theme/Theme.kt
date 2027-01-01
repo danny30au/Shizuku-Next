@@ -85,6 +85,18 @@ private val TelevisionRipple = RippleConfiguration(
     )
 )
 
+private val ExpressiveMotionScheme = MotionScheme.expressive()
+
+private data class ThemePrefs(
+    val nightMode: Int,
+    val useSystemColor: Boolean,
+    val blackNightTheme: Boolean,
+    val amoledBackgroundOnly: Boolean,
+    val highContrast: Boolean,
+    val accentColor: Color,
+    val paletteStyle: PaletteStyle
+)
+
 /** Bumped when a theme preference changes so the theme re-reads the prefs. */
 object ThemeState {
     var version by mutableIntStateOf(0)
@@ -98,7 +110,7 @@ object ThemeState {
 @Composable
 fun ShizukuTheme(content: @Composable () -> Unit) {
     // Read the counter so theme changes recompose the tree.
-    ThemeState.version
+    val themeVersion = ThemeState.version
 
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -120,39 +132,48 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
             Density(inheritedDensity.density * densityScale, inheritedDensity.fontScale)
         }
     }
-    val prefs = ShizukuSettings.getPreferences()
 
-    val darkTheme = when (ShizukuSettings.getNightMode()) {
+    val themePrefs = remember(themeVersion) {
+        val prefs = ShizukuSettings.getPreferences()
+        val accentHex = prefs.getString(
+            ShizukuSettings.Keys.KEY_ACCENT_COLOR,
+            DEFAULT_ACCENT_COLOR
+        ) ?: DEFAULT_ACCENT_COLOR
+        val paletteStyleName = prefs.getString(
+            ShizukuSettings.Keys.KEY_PALETTE_STYLE,
+            PaletteStyle.TonalSpot.name
+        ) ?: PaletteStyle.TonalSpot.name
+        ThemePrefs(
+            nightMode = ShizukuSettings.getNightMode(),
+            // On by default: the system palette is the one another app can replace, and replacing it is
+            // the whole point of ColorBlendr and the apps like it - they push an overlay that rewrites
+            // the system's own colour roles, and a screen that reads those roles follows.
+            useSystemColor = prefs.getBoolean(ShizukuSettings.Keys.KEY_USE_SYSTEM_COLOR, true) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+            blackNightTheme = prefs.getBoolean(ShizukuSettings.Keys.KEY_BLACK_NIGHT_THEME, false),
+            amoledBackgroundOnly = prefs.getBoolean(ShizukuSettings.Keys.KEY_AMOLED_BACKGROUND_ONLY, false),
+            highContrast = prefs.getBoolean(ShizukuSettings.Keys.KEY_HIGH_CONTRAST, false),
+            accentColor = parseAccentColor(accentHex),
+            paletteStyle = runCatching { PaletteStyle.valueOf(paletteStyleName) }
+                .getOrDefault(PaletteStyle.TonalSpot)
+        )
+    }
+
+    val darkTheme = when (themePrefs.nightMode) {
         AppCompatDelegate.MODE_NIGHT_NO -> false
         AppCompatDelegate.MODE_NIGHT_YES -> true
         else -> isSystemInDarkTheme()
     }
 
-    // On by default: the system palette is the one another app can replace, and replacing it is
-    // the whole point of ColorBlendr and the apps like it - they push an overlay that rewrites
-    // the system's own colour roles, and a screen that reads those roles follows.
-    val useSystemColor = prefs.getBoolean(ShizukuSettings.Keys.KEY_USE_SYSTEM_COLOR, true) &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val amoled = darkTheme && prefs.getBoolean(ShizukuSettings.Keys.KEY_BLACK_NIGHT_THEME, false)
+    val useSystemColor = themePrefs.useSystemColor
+    val amoled = darkTheme && themePrefs.blackNightTheme
     // The switch above can either black every surface or only the page behind the cards. The
     // second is what the appearance request asked for: a black page, with dialogs and menus
     // still reading as raised surfaces instead of disappearing into it.
-    val amoledBackgroundOnly = amoled &&
-        prefs.getBoolean(ShizukuSettings.Keys.KEY_AMOLED_BACKGROUND_ONLY, false)
-    val highContrast = prefs.getBoolean(ShizukuSettings.Keys.KEY_HIGH_CONTRAST, false)
-    val accentHex = prefs.getString(
-        ShizukuSettings.Keys.KEY_ACCENT_COLOR,
-        DEFAULT_ACCENT_COLOR
-    ) ?: DEFAULT_ACCENT_COLOR
-    val accentColor = remember(accentHex) { parseAccentColor(accentHex) }
-    val paletteStyleName = prefs.getString(
-        ShizukuSettings.Keys.KEY_PALETTE_STYLE,
-        PaletteStyle.TonalSpot.name
-    ) ?: PaletteStyle.TonalSpot.name
-    val paletteStyle = remember(paletteStyleName) {
-        runCatching { PaletteStyle.valueOf(paletteStyleName) }
-            .getOrDefault(PaletteStyle.TonalSpot)
-    }
+    val amoledBackgroundOnly = amoled && themePrefs.amoledBackgroundOnly
+    val highContrast = themePrefs.highContrast
+    val accentColor = themePrefs.accentColor
+    val paletteStyle = themePrefs.paletteStyle
 
     // The system's scheme taken whole, not re-derived from one of its colours.
     //
@@ -162,7 +183,7 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
     // override - exactly the parts a ColorBlendr theme sets. Reading the roles themselves is
     // what makes the app match the colours the user picked rather than merely resemble them.
     val baseScheme = if (useSystemColor) {
-        remember(darkTheme, configuration, ThemeState.version) {
+        remember(darkTheme, configuration, themeVersion) {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
     } else {
@@ -227,7 +248,7 @@ fun ShizukuTheme(content: @Composable () -> Unit) {
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            motionScheme = MotionScheme.expressive(),
+            motionScheme = ExpressiveMotionScheme,
             content = content
         )
     }

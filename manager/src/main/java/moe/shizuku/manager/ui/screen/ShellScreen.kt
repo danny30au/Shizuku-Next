@@ -882,7 +882,11 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                itemsIndexed(lines, key = { _, line -> line.id }) { index, line ->
+                itemsIndexed(
+                    lines,
+                    key = { _, line -> line.id },
+                    contentType = { _, _ -> "line" }
+                ) { index, line ->
                     // One container per line, because a selection that spans lazy items can
                     // name a line the list has already dropped. Compose then looks that id up
                     // in the current selectables and throws when it is gone. Within a line,
@@ -939,7 +943,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item {
+                    item(key = "history", contentType = "chip") {
                         AssistChip(
                             onClick = { historyOpen = true },
                             enabled = !running,
@@ -953,7 +957,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                             }
                         )
                     }
-                    item {
+                    item(key = "bookmarks", contentType = "chip") {
                         AssistChip(
                             onClick = { sheetOpen = true },
                             enabled = !running,
@@ -967,7 +971,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                             }
                         )
                     }
-                    item {
+                    item(key = "library", contentType = "chip") {
                         AssistChip(
                             onClick = { libraryOpen = true },
                             enabled = !running,
@@ -982,7 +986,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                         )
                     }
                     if (field.text.isBlank()) {
-                        items(QUICK) { quick ->
+                        items(QUICK, key = { it.command }, contentType = { "chip" }) { quick ->
                             AssistChip(
                                 onClick = {
                                     if (quick.insertOnly) {
@@ -996,7 +1000,7 @@ fun ShellScreen(bottomPadding: Dp = 0.dp, onBack: (() -> Unit)? = null) {
                             )
                         }
                     } else {
-                        items(offered) { suggestion ->
+                        items(offered, contentType = { "suggestion" }) { suggestion ->
                             SuggestionCard(
                                 suggestion = suggestion,
                                 onClick = {

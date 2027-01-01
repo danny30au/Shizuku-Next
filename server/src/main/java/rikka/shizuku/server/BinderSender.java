@@ -14,10 +14,8 @@ import android.text.TextUtils;
 
 import androidx.annotation.RequiresApi;
 
-import java.util.Iterator;
-import java.util.LinkedHashSet;
+import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import rikka.hidden.compat.ActivityManagerApis;
@@ -43,55 +41,151 @@ public class BinderSender {
     private static final int LAST_ISOLATED_APP_ID = 99999;
 
     /**
-     * Bounded integer set with lock-free read/duplicate-hit fast paths. ProcessObserver and
-     * UidObserver callbacks fire on every OS-wide process/UID transition; avoiding monitor
-     * acquisition on the common already-seen / known-non-client checks removes Binder-thread
-     * lock contention while preserving exact bounded FIFO eviction.
+     * Zero-allocation bounded primitive integer set with O(1) lookup, insertion, deletion, and
+     * exact FIFO eviction. ProcessObserver and UidObserver callbacks fire on every OS-wide
+     * process/UID transition; storing primitives in contiguous open-addressed + intrusive-list
+     * arrays eliminates per-event Integer boxing and GC churn in the long-lived server process.
      */
     private static final class BoundedIntSet {
+        private static final int EMPTY = -1;
+
         private final int maxEntries;
-        private final ConcurrentHashMap<Integer, Boolean> map;
-        private final LinkedHashSet<Integer> order;
+        private final int mask;
+        private final int[] table;
+        private final int[] values;
+        private final int[] prev;
+        private final int[] next;
+        private int head = EMPTY;
+        private int tail = EMPTY;
+        private int freeHead;
+        private int size = 0;
 
-        BoundedIntSet(int initialCapacity, int maxEntries) {
+        BoundedIntSet(int maxEntries) {
             this.maxEntries = maxEntries;
-            this.map = new ConcurrentHashMap<>(initialCapacity);
-            this.order = new LinkedHashSet<>(initialCapacity);
+            int tableSize = 1;
+            int minTableSize = Math.max(4, maxEntries * 2);
+            while (tableSize < minTableSize) {
+                tableSize <<= 1;
+            }
+            this.mask = tableSize - 1;
+            this.table = new int[tableSize];
+            Arrays.fill(this.table, EMPTY);
+            this.values = new int[maxEntries];
+            this.prev = new int[maxEntries];
+            this.next = new int[maxEntries];
+            for (int i = 0; i < maxEntries - 1; i++) {
+                this.next[i] = i + 1;
+            }
+            this.next[maxEntries - 1] = EMPTY;
+            this.freeHead = 0;
         }
 
-        boolean contains(int value) {
-            return map.containsKey(value);
+        private int hash(int value) {
+            int h = value * 0x9E3779B9;
+            return (h ^ (h >>> 16)) & mask;
         }
 
-        boolean add(int value) {
-            if (map.containsKey(value)) {
+        private int findSlot(int value) {
+            int slot = hash(value);
+            while (true) {
+                int node = table[slot];
+                if (node == EMPTY) {
+                    return EMPTY;
+                }
+                if (values[node] == value) {
+                    return slot;
+                }
+                slot = (slot + 1) & mask;
+            }
+        }
+
+        private void removeSlot(int slot) {
+            int hole = slot;
+            int probe = (hole + 1) & mask;
+            while (true) {
+                int node = table[probe];
+                if (node == EMPTY) {
+                    table[hole] = EMPTY;
+                    return;
+                }
+                int ideal = hash(values[node]);
+                if (((hole - ideal) & mask) < ((probe - ideal) & mask)) {
+                    table[hole] = node;
+                    hole = probe;
+                }
+                probe = (probe + 1) & mask;
+            }
+        }
+
+        private void unlinkNode(int node) {
+            int p = prev[node];
+            int n = next[node];
+            if (p != EMPTY) {
+                next[p] = n;
+            } else {
+                head = n;
+            }
+            if (n != EMPTY) {
+                prev[n] = p;
+            } else {
+                tail = p;
+            }
+            prev[node] = EMPTY;
+            next[node] = freeHead;
+            freeHead = node;
+            size--;
+        }
+
+        private void insertNode(int node, int value) {
+            values[node] = value;
+            prev[node] = tail;
+            next[node] = EMPTY;
+            if (tail != EMPTY) {
+                next[tail] = node;
+            } else {
+                head = node;
+            }
+            tail = node;
+            size++;
+
+            int slot = hash(value);
+            while (table[slot] != EMPTY) {
+                slot = (slot + 1) & mask;
+            }
+            table[slot] = node;
+        }
+
+        synchronized boolean contains(int value) {
+            return findSlot(value) != EMPTY;
+        }
+
+        synchronized boolean add(int value) {
+            if (findSlot(value) != EMPTY) {
                 return false;
             }
-            synchronized (order) {
-                if (map.putIfAbsent(value, Boolean.TRUE) != null) {
-                    return false;
+            if (size >= maxEntries) {
+                int oldest = head;
+                int oldestSlot = findSlot(values[oldest]);
+                if (oldestSlot != EMPTY) {
+                    removeSlot(oldestSlot);
                 }
-                if (order.size() >= maxEntries) {
-                    Iterator<Integer> it = order.iterator();
-                    if (it.hasNext()) {
-                        Integer oldest = it.next();
-                        it.remove();
-                        map.remove(oldest);
-                    }
-                }
-                order.add(value);
-                return true;
+                unlinkNode(oldest);
             }
+            int node = freeHead;
+            freeHead = next[node];
+            insertNode(node, value);
+            return true;
         }
 
-        boolean remove(int value) {
-            if (!map.containsKey(value)) {
+        synchronized boolean remove(int value) {
+            int slot = findSlot(value);
+            if (slot == EMPTY) {
                 return false;
             }
-            synchronized (order) {
-                order.remove(value);
-                return map.remove(value) != null;
-            }
+            int node = table[slot];
+            removeSlot(slot);
+            unlinkNode(node);
+            return true;
         }
     }
 
@@ -101,7 +195,7 @@ public class BinderSender {
      * PackageManager IPCs while freshly updated apps are always re-evaluated.
      */
     private static final int MAX_NON_CLIENT_UIDS = 1024;
-    private static final BoundedIntSet NON_CLIENT_UIDS = new BoundedIntSet(256, MAX_NON_CLIENT_UIDS);
+    private static final BoundedIntSet NON_CLIENT_UIDS = new BoundedIntSet(MAX_NON_CLIENT_UIDS);
 
     private static boolean isIsolatedUid(int uid) {
         int appId = uid % PER_USER_RANGE;
@@ -126,7 +220,7 @@ public class BinderSender {
     private static class ProcessObserver extends ProcessObserverAdapter {
 
         private static final int MAX_TRACKED_PIDS = 1024;
-        private static final BoundedIntSet PID_LIST = new BoundedIntSet(256, MAX_TRACKED_PIDS);
+        private static final BoundedIntSet PID_LIST = new BoundedIntSet(MAX_TRACKED_PIDS);
 
         @Override
         public void onForegroundActivitiesChanged(int pid, int uid, boolean foregroundActivities) throws RemoteException {
@@ -164,7 +258,7 @@ public class BinderSender {
     private static class UidObserver extends UidObserverAdapter {
 
         private static final int MAX_TRACKED_UIDS = 1024;
-        private static final BoundedIntSet UID_LIST = new BoundedIntSet(256, MAX_TRACKED_UIDS);
+        private static final BoundedIntSet UID_LIST = new BoundedIntSet(MAX_TRACKED_UIDS);
 
         @Override
         public void onUidActive(int uid) throws RemoteException {

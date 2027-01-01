@@ -111,72 +111,6 @@ static void run_server(const char *dex_path, const char *main_class, const char 
         exit(EXIT_FATAL_SET_CLASSPATH);
     }
 
-#define ARG(v) char **v = nullptr; \
-    char buf_##v[PATH_MAX]; \
-    size_t v_size = 0; \
-    uintptr_t v_current = 0;
-#define ARG_PUSH(v, arg) do { \
-    size_t next_size = v_size + sizeof(char *); \
-    char **next_v = (char **) realloc(v, next_size); \
-    if (next_v == nullptr) { \
-        perrorf("fatal: out of memory\n"); \
-        exit(EXIT_FATAL_APP_PROCESS); \
-    } \
-    v = next_v; \
-    v_size = next_size; \
-    v_current = (uintptr_t) v + v_size - sizeof(char *); \
-    if (arg) { \
-        char *dup = strdup(arg); \
-        if (dup == nullptr) { \
-            perrorf("fatal: out of memory\n"); \
-            exit(EXIT_FATAL_APP_PROCESS); \
-        } \
-        *((char **) v_current) = dup; \
-    } else { \
-        *((char **) v_current) = nullptr; \
-    } \
-} while (0);
-
-#define ARG_END(v) ARG_PUSH(v, nullptr)
-
-#define ARG_PUSH_FMT(v, fmt, ...) snprintf(buf_##v, PATH_MAX, fmt, __VA_ARGS__); \
-    ARG_PUSH(v, buf_##v)
-
-/*
- * The hidden APIs, in every build rather than only a debugging one.
- *
- * Android refuses the platform's hidden APIs to a process that is not marked debuggable, and
- * calling those APIs is the whole of what this server is for: without the marking, a release
- * build's server starts and then cannot grant a permission, read a package or reach the
- * activity manager, which looks like a broken release and works in a debug build because a
- * debug build happens to pass this already. It is a runtime argument, so it costs the APK
- * nothing.
- *
- * The compiler filter is set back to speed with it, because a debuggable process otherwise
- * runs its own code through the interpreter instead of the version compiled at install time.
- */
-#define ARG_PUSH_DEBUGGABLE_PARAMS(v) \
-    ARG_PUSH(v, "-Xcompiler-option"); \
-    ARG_PUSH(v, "--debuggable"); \
-    ARG_PUSH(v, "-Xcompiler-option"); \
-    ARG_PUSH(v, "--compiler-filter=speed")
-
-/*
- * No JDWP provider. A debugger port was a debug-build nicety, but on Android 17 the art
- * APEX's libadbconnection.so cannot find libadbconnection_client.so for this process, and
- * the runtime aborts before the server class loads. The process has to stay debuggable for
- * the hidden APIs, which makes ART pick the default provider, so the provider is turned off
- * by name: "none" loads no plugin and opens no socket.
- *
- * The option arrived with Android 9. An older runtime may not know it, so those devices get
- * the debuggable marking without it.
- */
-#ifdef JAVA_DEBUGGABLE
-#define ARG_PUSH_DEBUG_ONLY(v, arg) ARG_PUSH(v, arg)
-#else
-#define ARG_PUSH_DEBUG_ONLY(v, arg)
-#endif
-
     char lib_path[PATH_MAX]{0};
     const char *last_slash = strrchr(dex_path, '/');
     if (last_slash == nullptr) {
@@ -188,36 +122,60 @@ static void run_server(const char *dex_path, const char *main_class, const char 
     }
     clear_preload();
 
-    ARG(argv)
-    ARG_PUSH(argv, "/system/bin/app_process")
-    ARG_PUSH_FMT(argv, "-Djava.class.path=%s", dex_path)
-    ARG_PUSH_FMT(argv, "-Dshizuku.library.path=%s", lib_path)
-    ARG_PUSH_DEBUGGABLE_PARAMS(argv)
+    char classpath_arg[PATH_MAX + 32];
+    char libpath_arg[PATH_MAX + 32];
+    char nicename_arg[256];
+    snprintf(classpath_arg, sizeof(classpath_arg), "-Djava.class.path=%s", dex_path);
+    snprintf(libpath_arg, sizeof(libpath_arg), "-Dshizuku.library.path=%s", lib_path);
+    snprintf(nicename_arg, sizeof(nicename_arg), "--nice-name=%s", process_name);
+
+    /*
+     * The hidden APIs, in every build rather than only a debugging one.
+     *
+     * Android refuses the platform's hidden APIs to a process that is not marked debuggable, and
+     * calling those APIs is the whole of what this server is for: without the marking, a release
+     * build's server starts and then cannot grant a permission, read a package or reach the
+     * activity manager, which looks like a broken release and works in a debug build because a
+     * debug build happens to pass this already. It is a runtime argument, so it costs the APK
+     * nothing.
+     *
+     * The compiler filter is set back to speed with it, because a debuggable process otherwise
+     * runs its own code through the interpreter instead of the version compiled at install time.
+     *
+     * No JDWP provider on API 28+. A debugger port was a debug-build nicety, but on Android 17
+     * the art APEX's libadbconnection.so cannot find libadbconnection_client.so for this process,
+     * and the runtime aborts before the server class loads. "none" loads no plugin and opens no
+     * socket.
+     */
+    char *argv[16];
+    size_t argc = 0;
+    argv[argc++] = const_cast<char *>("/system/bin/app_process");
+    argv[argc++] = classpath_arg;
+    argv[argc++] = libpath_arg;
+    argv[argc++] = const_cast<char *>("-Xcompiler-option");
+    argv[argc++] = const_cast<char *>("--debuggable");
+    argv[argc++] = const_cast<char *>("-Xcompiler-option");
+    argv[argc++] = const_cast<char *>("--compiler-filter=speed");
     if (android_get_device_api_level() >= 28) {
-        ARG_PUSH(argv, "-XjdwpProvider:none")
+        argv[argc++] = const_cast<char *>("-XjdwpProvider:none");
     }
-    ARG_PUSH(argv, "/system/bin")
-    ARG_PUSH_FMT(argv, "--nice-name=%s", process_name)
-    ARG_PUSH(argv, main_class)
-    ARG_PUSH_DEBUG_ONLY(argv, "--debug")
-    ARG_END(argv)
+    argv[argc++] = const_cast<char *>("/system/bin");
+    argv[argc++] = nicename_arg;
+    argv[argc++] = const_cast<char *>(main_class);
+#ifdef JAVA_DEBUGGABLE
+    argv[argc++] = const_cast<char *>("--debug");
+#endif
+    argv[argc] = nullptr;
 
     LOGD("exec app_process");
 
-    if (execvp((const char *) argv[0], argv)) {
+    if (execvp(argv[0], argv)) {
         // Returns instead of exiting, so the caller can try again: the first exec in the
         // context a device exploit gives this process can fail where the next succeeds, and
         // both forks that are known to start reliably from an exploit (pascua28, wr3cckl3ss)
         // retry here while every other fork exits silently and leaves nothing to go on.
-        perrorf("warn: can't exec %s (%d: %s)\n", (const char *) argv[0], errno,
+        perrorf("warn: can't exec %s (%d: %s)\n", argv[0], errno,
                 strerror(errno));
-    }
-
-    if (argv != nullptr) {
-        for (size_t i = 0; argv[i] != nullptr; ++i) {
-            free(argv[i]);
-        }
-        free(argv);
     }
 }
 
@@ -526,13 +484,11 @@ int main(int argc, char *argv[]) {
 
     // Before anything can fail, so that the uid guard below and the apk path above are both
     // in the file: this is the only output the manager can read back.
-    {
-        char self[PATH_MAX];
-        ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
-        if (length > 0) {
-            self[length] = '\0';
-            open_manager_log(self);
-        }
+    char self_exe[PATH_MAX];
+    ssize_t self_exe_len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+    if (self_exe_len > 0) {
+        self_exe[self_exe_len] = '\0';
+        open_manager_log(self_exe);
     }
 
     uid_t uid = getuid();
@@ -584,11 +540,13 @@ int main(int argc, char *argv[]) {
     printf("info: checking for existing server processes...\n");
     fflush(stdout);
 
+    static pid_t s_self_pid = 0;
+    s_self_pid = getpid();
     s_killed_count = 0;
     foreach_proc([](pid_t pid) {
-        if (pid == getpid()) return;
+        if (pid == s_self_pid) return;
 
-        if (!is_shizuku_server(pid, SERVER_NAME))
+        if (!is_shizuku_server(pid, SERVER_NAME, s_self_pid))
             return;
 
         printf("info: found active server process %d\n", pid);
@@ -640,15 +598,16 @@ int main(int argc, char *argv[]) {
     }
 
     if (apk_path.empty()) {
-        // Use /proc/self/exe to get the executable path
-        char buf[PATH_MAX];
-        ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-        if (len == -1) {
-            perror("readlink");
-            return 1;
+        // Reuse /proc/self/exe resolved at startup instead of repeating the readlink syscall.
+        if (self_exe_len <= 0) {
+            self_exe_len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+            if (self_exe_len == -1) {
+                perror("readlink");
+                return 1;
+            }
+            self_exe[self_exe_len] = '\0';
         }
-        buf[len] = '\0';
-        std::string exe_path(buf);
+        std::string exe_path(self_exe, static_cast<size_t>(self_exe_len));
 
         // Find "/lib/" and replace from there with "/base.apk"
         size_t lib_pos = exe_path.find("/lib/");

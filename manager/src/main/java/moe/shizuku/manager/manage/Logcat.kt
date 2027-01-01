@@ -12,10 +12,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.newShellProcess
+import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.io.RandomAccessFile
 import java.io.Writer
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -172,7 +176,7 @@ object Logcat {
 
             val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, DIRECTORY)
             runCatching { dir.mkdirs() }
-            val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+            val stamp = FILE_STAMP_FORMAT.format(Date())
             val safeLabel = sanitizeFileName(scope.label)
             val file = File(dir, "$stamp-$safeLabel.log")
             val started = System.currentTimeMillis()
@@ -212,7 +216,10 @@ object Logcat {
                         OutputStreamWriter(FileOutputStream(file, true), Charsets.UTF_8),
                         32 * 1024
                     )
-                    proc.inputStream.bufferedReader().useLines { lines ->
+                    BufferedReader(
+                        InputStreamReader(proc.inputStream, Charsets.UTF_8),
+                        32 * 1024
+                    ).useLines { lines ->
                         for (raw in lines) {
                             val nowNanos = System.nanoTime()
                             val line = parseInternal(raw, System.currentTimeMillis(), nextId(), "")
@@ -426,56 +433,71 @@ object Logcat {
     }
 
     /**
-     * The time a saved line was written, from the stamp logcat gave it.
-     *
-     * That stamp is a month and a day rather than a year - `10-01 12:27:31.811` - so the year is
-     * taken from the capture it is in. Falls back to the capture's own start when the line has no
-     * stamp, which is the best that can be said about it.
+     * Caches the epoch milliseconds for the start of the most recent second parsed from a
+     * saved logcat file. Logcat bursts routinely emit dozens of lines within the same second,
+     * so reusing the second's base timestamp avoids ~90%+ of Gregorian Calendar recomputations.
      */
-    private fun stampOf(
-        raw: String,
-        fallback: Long,
-        calendar: Calendar,
-        fallbackYear: Int
-    ): Long {
-        if (raw.length < 18) return fallback
-        if (raw[2] != '-' || raw[5] != ' ' || raw[8] != ':' || raw[11] != ':' || raw[14] != '.') {
-            return fallback
-        }
-        val c0 = raw[0]
-        val c1 = raw[1]
-        val c3 = raw[3]
-        val c4 = raw[4]
-        val c6 = raw[6]
-        val c7 = raw[7]
-        val c9 = raw[9]
-        val c10 = raw[10]
-        val c12 = raw[12]
-        val c13 = raw[13]
-        val c15 = raw[15]
-        val c16 = raw[16]
-        val c17 = raw[17]
-        if (!c0.isDigit() || !c1.isDigit() || !c3.isDigit() || !c4.isDigit() ||
-            !c6.isDigit() || !c7.isDigit() || !c9.isDigit() || !c10.isDigit() ||
-            !c12.isDigit() || !c13.isDigit() || !c15.isDigit() || !c16.isDigit() || !c17.isDigit()
-        ) {
-            return fallback
-        }
-        val month = (c0.code - '0'.code) * 10 + (c1.code - '0'.code)
-        val day = (c3.code - '0'.code) * 10 + (c4.code - '0'.code)
-        val hour = (c6.code - '0'.code) * 10 + (c7.code - '0'.code)
-        val min = (c9.code - '0'.code) * 10 + (c10.code - '0'.code)
-        val sec = (c12.code - '0'.code) * 10 + (c13.code - '0'.code)
-        val ms = (c15.code - '0'.code) * 100 + (c16.code - '0'.code) * 10 + (c17.code - '0'.code)
+    private class StampCache(
+        private val calendar: Calendar,
+        private val fallbackYear: Int
+    ) {
+        private var lastMonth = -1
+        private var lastDay = -1
+        private var lastHour = -1
+        private var lastMin = -1
+        private var lastSec = -1
+        private var lastSecBaseMillis = 0L
 
-        calendar.set(Calendar.YEAR, fallbackYear)
-        calendar.set(Calendar.MONTH, month - 1)
-        calendar.set(Calendar.DAY_OF_MONTH, day)
-        calendar.set(Calendar.HOUR_OF_DAY, hour)
-        calendar.set(Calendar.MINUTE, min)
-        calendar.set(Calendar.SECOND, sec)
-        calendar.set(Calendar.MILLISECOND, ms)
-        return calendar.timeInMillis
+        fun stampOf(raw: String, fallback: Long): Long {
+            if (raw.length < 18) return fallback
+            if (raw[2] != '-' || raw[5] != ' ' || raw[8] != ':' || raw[11] != ':' || raw[14] != '.') {
+                return fallback
+            }
+            val c0 = raw[0]
+            val c1 = raw[1]
+            val c3 = raw[3]
+            val c4 = raw[4]
+            val c6 = raw[6]
+            val c7 = raw[7]
+            val c9 = raw[9]
+            val c10 = raw[10]
+            val c12 = raw[12]
+            val c13 = raw[13]
+            val c15 = raw[15]
+            val c16 = raw[16]
+            val c17 = raw[17]
+            if (!c0.isDigit() || !c1.isDigit() || !c3.isDigit() || !c4.isDigit() ||
+                !c6.isDigit() || !c7.isDigit() || !c9.isDigit() || !c10.isDigit() ||
+                !c12.isDigit() || !c13.isDigit() || !c15.isDigit() || !c16.isDigit() || !c17.isDigit()
+            ) {
+                return fallback
+            }
+            val month = (c0.code - '0'.code) * 10 + (c1.code - '0'.code)
+            val day = (c3.code - '0'.code) * 10 + (c4.code - '0'.code)
+            val hour = (c6.code - '0'.code) * 10 + (c7.code - '0'.code)
+            val min = (c9.code - '0'.code) * 10 + (c10.code - '0'.code)
+            val sec = (c12.code - '0'.code) * 10 + (c13.code - '0'.code)
+            val ms = (c15.code - '0'.code) * 100 + (c16.code - '0'.code) * 10 + (c17.code - '0'.code)
+
+            if (month != lastMonth || day != lastDay || hour != lastHour ||
+                min != lastMin || sec != lastSec
+            ) {
+                calendar.set(Calendar.YEAR, fallbackYear)
+                calendar.set(Calendar.MONTH, month - 1)
+                calendar.set(Calendar.DAY_OF_MONTH, day)
+                calendar.set(Calendar.HOUR_OF_DAY, hour)
+                calendar.set(Calendar.MINUTE, min)
+                calendar.set(Calendar.SECOND, sec)
+                calendar.set(Calendar.MILLISECOND, 0)
+                lastSecBaseMillis = calendar.timeInMillis
+                lastMonth = month
+                lastDay = day
+                lastHour = hour
+                lastMin = min
+                lastSec = sec
+            }
+            return lastSecBaseMillis + ms
+        }
     }
 
     /**
@@ -536,10 +558,12 @@ object Logcat {
     private fun sanitizeHeaderToken(raw: String): String =
         raw.replace(HEADER_WHITESPACE, "_").trim()
 
+    private val FILE_STAMP_FORMAT = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
     private val UNSAFE_FILENAME_CHARS = Regex("[^A-Za-z0-9._-]")
     private val HEADER_WHITESPACE = Regex("[\\s\\r\\n]+")
 
     private const val MARK = "#shizuku-logcat"
+    private const val TAIL_SCAN_CHUNK_BYTES = 64 * 1024
 
     private fun append(
         line: Line,
@@ -632,6 +656,43 @@ object Logcat {
     }
 
     /**
+     * Locates the byte offset where the last [maxLines] lines begin by scanning backwards in
+     * 64 KB chunks. In UTF-8, `0x0A` ('\n') never appears inside multi-byte sequences, so any
+     * byte immediately after `0x0A` is guaranteed to start on a valid UTF-8 character boundary.
+     */
+    private fun findTailStartOffset(file: File, maxLines: Int): Long {
+        RandomAccessFile(file, "r").use { raf ->
+            val fileLen = raf.length()
+            if (fileLen <= 0L) return 0L
+
+            var endPos = fileLen
+            raf.seek(endPos - 1)
+            if (raf.read() == '\n'.code) {
+                endPos--
+            }
+
+            var remainingNewlines = maxLines
+            var scanPos = endPos
+            val chunk = ByteArray(TAIL_SCAN_CHUNK_BYTES)
+            while (scanPos > 0L) {
+                val readLen = minOf(chunk.size.toLong(), scanPos).toInt()
+                scanPos -= readLen
+                raf.seek(scanPos)
+                raf.readFully(chunk, 0, readLen)
+                for (i in readLen - 1 downTo 0) {
+                    if (chunk[i] == '\n'.code.toByte()) {
+                        remainingNewlines--
+                        if (remainingNewlines == 0) {
+                            return scanPos + i + 1
+                        }
+                    }
+                }
+            }
+            return 0L
+        }
+    }
+
+    /**
      * A saved capture, read back as lines.
      *
      * The last [limit] of them, because the interesting end of a log is the end: a capture that
@@ -641,16 +702,24 @@ object Logcat {
         val cap = limit.coerceAtLeast(1)
         val rawLines = ArrayDeque<String>(cap + 1)
         runCatching {
-            session.file.bufferedReader().use { reader ->
-                var first = true
-                reader.forEachLine { raw ->
-                    if (first) {
-                        // The header, which is about the capture rather than in it.
-                        first = false
-                        if (raw.startsWith(MARK)) return@forEachLine
+            val file = session.file
+            if (!file.isFile || file.length() <= 0L) return@runCatching
+            val tailStart = findTailStartOffset(file, cap)
+            FileInputStream(file).use { fis ->
+                if (tailStart > 0L) {
+                    fis.channel.position(tailStart)
+                }
+                BufferedReader(InputStreamReader(fis, Charsets.UTF_8), 32 * 1024).use { reader ->
+                    var checkHeader = tailStart == 0L
+                    reader.forEachLine { raw ->
+                        if (checkHeader) {
+                            // The header, which is about the capture rather than in it.
+                            checkHeader = false
+                            if (raw.startsWith(MARK)) return@forEachLine
+                        }
+                        rawLines.addLast(raw)
+                        if (rawLines.size > cap) rawLines.removeFirst()
                     }
-                    rawLines.addLast(raw)
-                    if (rawLines.size > cap) rawLines.removeFirst()
                 }
             }
         }
@@ -659,12 +728,12 @@ object Logcat {
         val at = session.startedAt
         val calendar = Calendar.getInstance()
         calendar.timeInMillis = at
-        val fallbackYear = calendar.get(Calendar.YEAR)
+        val stampCache = StampCache(calendar, calendar.get(Calendar.YEAR))
         var id = 0L
         val lines = ArrayList<Line>(rawLines.size)
         for (raw in rawLines) {
             lines.add(
-                parseInternal(raw, stampOf(raw, at, calendar, fallbackYear), ++id, "")
+                parseInternal(raw, stampCache.stampOf(raw, at), ++id, "")
             )
         }
         return lines

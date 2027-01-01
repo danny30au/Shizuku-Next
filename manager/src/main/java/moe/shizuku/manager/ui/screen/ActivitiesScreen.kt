@@ -534,11 +534,11 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (shownSaved.isNotEmpty()) {
-                        item(key = "saved_heading") {
+                        item(key = "saved_heading", contentType = "heading") {
                             Note(stringResource(R.string.activities_saved))
                         }
 
-                        items(shownSaved, key = { "saved:" + it.key }) { entry ->
+                        items(shownSaved, key = { "saved:" + it.key }, contentType = { "saved" }) { entry ->
                             val pi = appByKey[FirewallKey.of(entry.userId, entry.packageName)]
                             SegmentedCard {
                                 ListItem(
@@ -578,12 +578,13 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
 
                         // Named, because a saved row and an app row are different things and the
                         // first one under the wrong heading would read as an app.
-                        item(key = "apps_heading") {
+                        item(key = "apps_heading", contentType = "heading") {
                             Note(stringResource(R.string.activities_apps_section))
                         }
                     }
 
-                    items(shownApps, key = { it.rowKey() }) { pi ->
+                    items(shownApps, key = { it.rowKey() }, contentType = { "app" }) { pi ->
+                        val label = remember(pi) { appLabel(pm, pi) }
                         SegmentedCard {
                             ListItem(
                                 modifier = Modifier.clickable {
@@ -592,7 +593,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                                     chosen = pi.firewallKey()
                                 },
                                 leadingContent = { AppIcon(pi) },
-                                headlineContent = { Text(appLabel(pm, pi)) },
+                                headlineContent = { Text(label) },
                                 supportingContent = {
                                     Text(
                                         pi.packageLine(),
@@ -632,10 +633,10 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     message?.let { text ->
-                        item { Note(stringResource(text), error = true) }
+                        item(key = "message", contentType = "note") { Note(stringResource(text), error = true) }
                     }
 
-                    item {
+                    item(key = "hint", contentType = "note") {
                         Note(
                             stringResource(
                                 if (picking) R.string.intent_picking
@@ -644,7 +645,7 @@ fun ActivitiesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                         )
                     }
 
-                    items(shownActivities, key = { it.name }) { activity ->
+                    items(shownActivities, key = { it.name }, contentType = { "activity" }) { activity ->
                         SegmentedCard {
                             ListItem(
                                 modifier = Modifier.combinedClickable(

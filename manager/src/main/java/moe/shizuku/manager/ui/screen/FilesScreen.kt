@@ -598,7 +598,7 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 File(path).parent?.let { parent ->
-                    item {
+                    item(key = "..", contentType = "parent") {
                         FileRow(
                             // The app's own back arrow rather than an up arrow: this row and the
                             // button in the bar do the same thing one level apart, and they read
@@ -619,12 +619,22 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                     }
                 }
 
-                items(shown, key = { it.name }) { entry ->
-                    val full = join(path, entry.name)
+                items(
+                    shown,
+                    key = { it.name },
+                    contentType = { if (it.directory) "dir" else "file" }
+                ) { entry ->
+                    val full = remember(path, entry.name) { join(path, entry.name) }
+                    val kind = remember(entry.name, entry.directory) {
+                        kindOf(entry.name, entry.directory)
+                    }
+                    val rowDetail = remember(entry.directory, entry.size, entry.modified, dateFormat) {
+                        if (entry.directory) null else detail(entry, dateFormat)
+                    }
                     FileRow(
-                        icon = kindOf(entry.name, entry.directory).icon,
+                        icon = kind.icon,
                         name = entry.name,
-                        detail = if (entry.directory) null else detail(entry, dateFormat),
+                        detail = rowDetail,
                         selected = full in selected,
                         selecting = selecting,
                         onClick = {
@@ -633,7 +643,7 @@ fun FilesScreen(bottomPadding: Dp, onBack: () -> Unit) {
                             when {
                                 selecting -> selected = toggle(selected, full)
                                 entry.directory -> path = full
-                                kindOf(entry.name, false) == FileKind.PACKAGE -> openPackage(full)
+                                kind == FileKind.PACKAGE -> openPackage(full)
                                 !openWith(context, full, entry.name) ->
                                     preview = Preview.Loading(full)
                             }

@@ -810,10 +810,13 @@ fun AppsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ManageFilter.entries.filter {
-                    hasWork || it == kind ||
-                        (it != ManageFilter.PERSONAL && it != ManageFilter.WORK)
-                }.forEach { option ->
+                val visibleFilters = remember(hasWork, kind) {
+                    ManageFilter.entries.filter {
+                        hasWork || it == kind ||
+                            (it != ManageFilter.PERSONAL && it != ManageFilter.WORK)
+                    }
+                }
+                visibleFilters.forEach { option ->
                     val count = when (option) {
                         ManageFilter.ALL -> all.size
                         ManageFilter.USER -> userPackages.size
@@ -919,9 +922,10 @@ fun AppsScreen(
             contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = bottomPadding),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(shown, key = { it.rowKey() }) { pi ->
+            items(shown, key = { it.rowKey() }, contentType = { "app" }) { pi ->
                 val uid = pi.applicationInfo?.uid ?: -1
                 val rowKey = pi.rowKey()
+                val label = remember(pi) { appLabel(pm, pi) }
                 val permanentGranted = rowKey in permanentGrantedKeys
                 val oneTime = rowKey in oneTimeKeys
                 // The switch is on while either kind of access is held, so turning it off
@@ -954,7 +958,7 @@ fun AppsScreen(
                                 }
                             ),
                             leadingContent = { AppIcon(pi) },
-                            headlineContent = { Text(appLabel(pm, pi)) },
+                            headlineContent = { Text(label) },
                             // The name has the whole first line now, so a long one no longer wraps to
                             // make room for the chip and the switch: they moved to the line under it,
                             // with the package name giving way instead.

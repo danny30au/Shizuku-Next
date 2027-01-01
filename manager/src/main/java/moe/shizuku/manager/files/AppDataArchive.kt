@@ -183,7 +183,7 @@ object AppDataArchive {
                     zip.putNextEntry(ZipEntry(entryName))
                     PrivilegedFiles.openRead(path).use { descriptor ->
                         ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                            val moved = pump(input, zip, cancelled, buffer)
+                            val moved = pump(input, zip, cancelled, buffer, flush = false)
                                 ?: return Outcome.Cancelled
                             done += moved
                             val nowNs = System.nanoTime()
@@ -456,7 +456,8 @@ object AppDataArchive {
         input: InputStream,
         output: OutputStream,
         cancelled: () -> Boolean,
-        buffer: ByteArray = ByteArray(CHUNK)
+        buffer: ByteArray = ByteArray(CHUNK),
+        flush: Boolean = true
     ): Long? {
         var moved = 0L
         while (true) {
@@ -466,7 +467,7 @@ object AppDataArchive {
             output.write(buffer, 0, read)
             moved += read
         }
-        output.flush()
+        if (flush) output.flush()
         return moved
     }
 

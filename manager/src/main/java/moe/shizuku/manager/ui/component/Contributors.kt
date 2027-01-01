@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -278,10 +279,25 @@ private fun org.json.JSONArray?.toStringList(): List<String> {
 internal fun contributorSummary(contributor: Contributor): String {
     val locales = LocalConfiguration.current.locales
     val locale = if (locales.isEmpty) Locale.getDefault() else locales[0]
-    val areas = contributor.areas.map { stringResource(it.labelRes) }.joinToString(", ")
-    val languages = contributor.languages
-        .map { Locale.forLanguageTag(it).getDisplayName(locale) }
-        .joinToString(", ")
+    val areas = if (contributor.areas.isEmpty()) {
+        ""
+    } else {
+        buildString {
+            for (index in contributor.areas.indices) {
+                if (index > 0) append(", ")
+                append(stringResource(contributor.areas[index].labelRes))
+            }
+        }
+    }
+    val languages = remember(contributor.languages, locale) {
+        if (contributor.languages.isEmpty()) {
+            ""
+        } else {
+            contributor.languages.joinToString(", ") {
+                Locale.forLanguageTag(it).getDisplayName(locale)
+            }
+        }
+    }
 
     return when {
         languages.isEmpty() && areas.isEmpty() -> stringResource(R.string.contributor_summary_default)

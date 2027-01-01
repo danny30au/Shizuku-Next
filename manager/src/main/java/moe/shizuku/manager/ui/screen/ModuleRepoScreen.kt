@@ -305,7 +305,11 @@ fun ModuleRepoScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(shown.size, key = { shown[it].fullName }) { index ->
+                        items(
+                            shown.size,
+                            key = { shown[it].fullName },
+                            contentType = { "repo" }
+                        ) { index ->
                             val repo = shown[index]
 
                             ModuleRepoCard(

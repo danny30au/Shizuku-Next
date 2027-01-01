@@ -556,7 +556,7 @@ fun ModulesScreen(
                     }
                 }
 
-                items(shown, key = { it.id }) { module ->
+                items(shown, key = { it.id }, contentType = { "module" }) { module ->
                     ModuleCard(
                             module = module,
                             // Passed rather than read inside the card, and that is the whole of the

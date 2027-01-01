@@ -37,6 +37,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import moe.shizuku.manager.ui.theme.LocalTelevision
 
@@ -88,7 +89,7 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
     var focused by remember { mutableStateOf<Rect?>(null) }
     val color = MaterialTheme.colorScheme.primary
     val cardShape = MaterialTheme.shapes.large
-    val reusablePath = remember { Path() }
+    val pathCache = remember { FocusPathCache() }
     val density = LocalDensity.current
     val stroke = remember(density) { Stroke(width = with(density) { OutlineWidth.toPx() }) }
     val outlineGapPx = remember(density) { with(density) { OutlineGap.toPx() } }
@@ -116,11 +117,11 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
                 if (bounds.isEmpty || state.hidden) return@drawWithContent
 
                 val gap = outlineGapPx
-                val outer = bounds.inflate(gap)
                 val shape = state.shape
                     ?: if (bounds.height <= pillMaxHeightPx) null else cardShape
 
                 if (shape == null) {
+                    val outer = bounds.inflate(gap)
                     drawRoundRect(
                         color = color,
                         topLeft = outer.topLeft,
@@ -128,28 +129,39 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
                         cornerRadius = CornerRadius(outer.height / 2f),
                         style = stroke
                     )
-                } else if (shape is CornerBasedShape) {
-                    // Each corner the item's own plus the gap, so the outline runs the same
-                    // distance from the item all the way round instead of pinching at the
-                    // corners.
-                    fun corner(radius: Float) = CornerRadius(radius + gap)
-                    reusablePath.reset()
-                    reusablePath.addRoundRect(
-                        RoundRect(
-                            rect = outer,
-                            topLeft = corner(shape.topStart.toPx(bounds.size, this@drawWithContent)),
-                            topRight = corner(shape.topEnd.toPx(bounds.size, this@drawWithContent)),
-                            bottomRight = corner(shape.bottomEnd.toPx(bounds.size, this@drawWithContent)),
-                            bottomLeft = corner(shape.bottomStart.toPx(bounds.size, this@drawWithContent))
-                        )
-                    )
-                    drawPath(reusablePath, color, style = stroke)
                 } else {
-                    val outline = shape.createOutline(outer.size, layoutDirection, this)
-                    reusablePath.reset()
-                    reusablePath.addOutline(outline)
-                    reusablePath.translate(outer.topLeft)
-                    drawPath(reusablePath, color, style = stroke)
+                    if (pathCache.bounds != bounds ||
+                        pathCache.shape != shape ||
+                        pathCache.gap != gap ||
+                        pathCache.layoutDirection != layoutDirection
+                    ) {
+                        val outer = bounds.inflate(gap)
+                        val path = pathCache.path
+                        path.reset()
+                        if (shape is CornerBasedShape) {
+                            // Each corner the item's own plus the gap, so the outline runs the same
+                            // distance from the item all the way round instead of pinching at the
+                            // corners.
+                            path.addRoundRect(
+                                RoundRect(
+                                    rect = outer,
+                                    topLeft = CornerRadius(shape.topStart.toPx(bounds.size, this@drawWithContent) + gap),
+                                    topRight = CornerRadius(shape.topEnd.toPx(bounds.size, this@drawWithContent) + gap),
+                                    bottomRight = CornerRadius(shape.bottomEnd.toPx(bounds.size, this@drawWithContent) + gap),
+                                    bottomLeft = CornerRadius(shape.bottomStart.toPx(bounds.size, this@drawWithContent) + gap)
+                                )
+                            )
+                        } else {
+                            val outline = shape.createOutline(outer.size, layoutDirection, this)
+                            path.addOutline(outline)
+                            path.translate(outer.topLeft)
+                        }
+                        pathCache.bounds = bounds
+                        pathCache.shape = shape
+                        pathCache.gap = gap
+                        pathCache.layoutDirection = layoutDirection
+                    }
+                    drawPath(pathCache.path, color, style = stroke)
                 }
             }
     ) {
@@ -157,6 +169,14 @@ fun TelevisionFocusOutline(content: @Composable () -> Unit) {
             content()
         }
     }
+}
+
+private class FocusPathCache {
+    val path = Path()
+    var bounds: Rect? = null
+    var shape: Shape? = null
+    var gap: Float = Float.NaN
+    var layoutDirection: LayoutDirection? = null
 }
 
 /**

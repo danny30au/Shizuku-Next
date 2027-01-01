@@ -974,7 +974,11 @@ private fun LogLineList(
             // Keyed on the line's own identity rather than on what it says: a log holds lines that
             // are identical in every field, and a key that repeats is a crash rather than a
             // duplicate row.
-            items(lines, key = { it.id }) { line ->
+            items(
+                lines,
+                key = { it.id },
+                contentType = { if (it.crash) "crash" else "line" }
+            ) { line ->
                 LogLine(line, query, monoStyle, mutedSpan, crashModifier)
             }
         }

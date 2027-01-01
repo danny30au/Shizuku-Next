@@ -353,8 +353,7 @@ object DeviceInfo {
         var doze: String? = null
         var usageDone = false
 
-        val cal = Calendar.getInstance()
-        val year = cal.get(Calendar.YEAR)
+        val stampCache = HistoryStampCache()
         val samples = ArrayDeque<Sample>(MAX_HISTORY_SAMPLES + 1)
         var lastLevel: Int? = null
         var lastTemp: Double? = null
@@ -406,10 +405,7 @@ object DeviceInfo {
                             if ((changed || levelMoved) &&
                                 !(changed && temperature == lastTemp && voltage == lastVolt && current == lastCurrent)
                             ) {
-                                cal.clear()
-                                cal.set(year, month - 1, day, hour, minute, second)
-                                cal.set(Calendar.MILLISECOND, millis)
-                                val at = cal.timeInMillis
+                                val at = stampCache.millisOf(month, day, hour, minute, second, millis)
 
                                 if (samples.size >= MAX_HISTORY_SAMPLES) {
                                     samples.removeFirst()
@@ -539,6 +535,14 @@ object DeviceInfo {
         )
     }
 
+    private val batteryManager: BatteryManager? by lazy {
+        ShizukuApplication.application.getSystemService(BatteryManager::class.java)
+    }
+
+    private val activityManager: ActivityManager? by lazy {
+        ShizukuApplication.application.getSystemService(ActivityManager::class.java)
+    }
+
     /**
      * One battery property, read from the service.
      *
@@ -546,8 +550,7 @@ object DeviceInfo {
      * stopped - and the average current in particular is only available this way.
      */
     private fun batteryProperty(property: Int): Int? = runCatching {
-        ShizukuApplication.application.getSystemService(BatteryManager::class.java)
-            ?.getIntProperty(property)
+        batteryManager?.getIntProperty(property)
     }.getOrNull()
 
     /** The same question asked of the battery service, for when there is no shell. */
@@ -557,7 +560,7 @@ object DeviceInfo {
             null,
             IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         )
-        val manager = context.getSystemService(BatteryManager::class.java)
+        val manager = batteryManager
 
         fun extra(name: String): Int? = sticky?.getIntExtra(name, Int.MIN_VALUE)
             ?.takeIf { it != Int.MIN_VALUE }
@@ -648,8 +651,7 @@ object DeviceInfo {
 
         // The bare month and day, with the year taken from now: this is a rolling window of the
         // last few days, so the year is never in question.
-        val cal = Calendar.getInstance()
-        val year = cal.get(Calendar.YEAR)
+        val stampCache = HistoryStampCache()
 
         val samples = ArrayDeque<Sample>(MAX_HISTORY_SAMPLES + 1)
         var lastLevel: Int? = null
@@ -687,11 +689,6 @@ object DeviceInfo {
             if (levelDigitsEnd == afterStamp) continue
             val level = levelAcc
 
-            cal.clear()
-            cal.set(year, month - 1, day, hour, minute, second)
-            cal.set(Calendar.MILLISECOND, millis)
-            val at = cal.timeInMillis
-
             val temperature = findIntField(line, "temp=", allowNegative = false)?.let { it / 10.0 }
             val voltage = findIntField(line, "volt=", allowNegative = false)
             val current = findIntField(line, "current=", allowNegative = true)
@@ -706,6 +703,8 @@ object DeviceInfo {
             if (changed && temperature == lastTemp && voltage == lastVolt && current == lastCurrent) {
                 continue
             }
+
+            val at = stampCache.millisOf(month, day, hour, minute, second, millis)
 
             if (samples.size >= MAX_HISTORY_SAMPLES) {
                 samples.removeFirst()
@@ -729,6 +728,41 @@ object DeviceInfo {
     }
 
     private const val MAX_HISTORY_SAMPLES = 400
+
+    private class HistoryStampCache {
+        private val cal = Calendar.getInstance()
+        private val year = cal.get(Calendar.YEAR)
+        private var lastMonth = -1
+        private var lastDay = -1
+        private var lastHour = -1
+        private var lastMinute = -1
+        private var lastSecond = -1
+        private var lastBaseMillis = 0L
+
+        fun millisOf(
+            month: Int,
+            day: Int,
+            hour: Int,
+            minute: Int,
+            second: Int,
+            millis: Int
+        ): Long {
+            if (month != lastMonth || day != lastDay || hour != lastHour ||
+                minute != lastMinute || second != lastSecond
+            ) {
+                cal.clear()
+                cal.set(year, month - 1, day, hour, minute, second)
+                cal.set(Calendar.MILLISECOND, 0)
+                lastBaseMillis = cal.timeInMillis
+                lastMonth = month
+                lastDay = day
+                lastHour = hour
+                lastMinute = minute
+                lastSecond = second
+            }
+            return lastBaseMillis + millis
+        }
+    }
 
     private fun twoDigits(s: String, index: Int): Int? {
         val a = s[index] - '0'
@@ -813,7 +847,7 @@ object DeviceInfo {
     )
 
     fun system(): SystemFacts {
-        val activity = ShizukuApplication.application.getSystemService(ActivityManager::class.java)
+        val activity = activityManager
         val memory = ActivityManager.MemoryInfo().also { activity?.getMemoryInfo(it) }
         val storage = runCatching { StatFs(Environment.getDataDirectory().path) }.getOrNull()
 

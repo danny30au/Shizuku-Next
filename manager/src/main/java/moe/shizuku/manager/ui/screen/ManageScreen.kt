@@ -639,9 +639,10 @@ fun ManageScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(shown, key = { it.rowKey() }) { pi ->
+                items(shown, key = { it.rowKey() }, contentType = { "app" }) { pi ->
                     val key = pi.rowKey()
                     val fwKey = pi.firewallKey()
+                    val label = remember(pi) { appLabel(pm, pi) }
                     val removed = fwKey in removedPackages
                     val isPinned = fwKey in pinned
                     val isSelected = selecting && key in selected
@@ -665,7 +666,7 @@ fun ManageScreen(
                                 // space so the labels stay aligned with the rest.
                                 if (removed) Box(modifier = Modifier.padding(20.dp)) else AppIcon(pi)
                             },
-                            headlineContent = { Text(appLabel(pm, pi)) },
+                            headlineContent = { Text(label) },
                             // The name has the whole first line now; the package, the chips and
                             // the arrow share the line under it, and the package gives way.
                             supportingContent = {

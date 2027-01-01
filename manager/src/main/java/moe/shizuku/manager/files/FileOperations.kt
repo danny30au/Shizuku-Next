@@ -28,6 +28,9 @@ object FileOperations {
     /** How much is moved between the two descriptors at a time. */
     private const val Chunk = 64 * 1024
 
+    /** Minimum interval between progress UI callbacks during multi-file archive work. */
+    private const val PROGRESS_INTERVAL_NS = 66_000_000L
+
     enum class Stage { COPYING, MOVING, DELETING, COMPRESSING, EXTRACTING }
 
     /** How far along an operation is, in bytes where bytes are being moved and in files where not. */
@@ -147,6 +150,7 @@ object FileOperations {
         if (cancelled()) return@run Outcome.Cancelled
         val buffer = ByteArray(Chunk)
         var written = 0L
+        var lastProgressNs = System.nanoTime() - PROGRESS_INTERVAL_NS
 
         var completed = false
         try {
@@ -169,12 +173,16 @@ object FileOperations {
                             zip.putNextEntry(ZipEntry(entryName))
                             PrivilegedFiles.openRead(path).use { inDescriptor ->
                                 ParcelFileDescriptor.AutoCloseInputStream(inDescriptor).use { input ->
-                                    written += pump(input, zip, cancelled, buffer)
+                                    written += pump(input, zip, cancelled, buffer, flush = false)
                                         ?: return@run Outcome.Cancelled
                                 }
                             }
                             zip.closeEntry()
-                            onProgress(Progress(Stage.COMPRESSING, name(path), written, totalBytes))
+                            val nowNs = System.nanoTime()
+                            if (written >= totalBytes || nowNs - lastProgressNs >= PROGRESS_INTERVAL_NS) {
+                                lastProgressNs = nowNs
+                                onProgress(Progress(Stage.COMPRESSING, name(path), written, totalBytes))
+                            }
                         }
                     }
                 }
@@ -206,6 +214,7 @@ object FileOperations {
             ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                 ZipInputStream(input.buffered(Chunk)).use { zip ->
                     var done = 0L
+                    var lastProgressNs = System.nanoTime() - PROGRESS_INTERVAL_NS
                     while (true) {
                         if (cancelled()) return@run Outcome.Cancelled
                         val entry = zip.nextEntry ?: break
@@ -246,7 +255,11 @@ object FileOperations {
                             }
                         }
                         zip.closeEntry()
-                        onProgress(Progress(Stage.EXTRACTING, name(entryName), done, entry.size.coerceAtLeast(0)))
+                        val nowNs = System.nanoTime()
+                        if (nowNs - lastProgressNs >= PROGRESS_INTERVAL_NS) {
+                            lastProgressNs = nowNs
+                            onProgress(Progress(Stage.EXTRACTING, name(entryName), done, entry.size.coerceAtLeast(0)))
+                        }
                     }
                 }
             }
@@ -420,7 +433,8 @@ object FileOperations {
         input: InputStream,
         output: OutputStream,
         cancelled: () -> Boolean,
-        buffer: ByteArray = ByteArray(Chunk)
+        buffer: ByteArray = ByteArray(Chunk),
+        flush: Boolean = true
     ): Long? {
         var moved = 0L
         while (true) {
@@ -430,9 +444,9 @@ object FileOperations {
             output.write(buffer, 0, read)
             moved += read
         }
-        // Flushed rather than left to close: a zip is finished by its own close, and a stream that
-        // is still holding the tail is how the last chunk goes missing.
-        output.flush()
+        // Flushed rather than left to close when writing directly to a descriptor; skipped for
+        // ZipOutputStream entries so the buffered stream stays full until zip.close().
+        if (flush) output.flush()
         return moved
     }
 

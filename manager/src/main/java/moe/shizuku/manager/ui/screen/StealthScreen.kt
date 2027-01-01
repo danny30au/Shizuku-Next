@@ -46,7 +46,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -111,7 +111,7 @@ fun Context.getShizukuPackageName() =
 fun StealthScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val vm: StealthTutorialViewModel = viewModel()
-    val state by vm.uiState.observeAsState(UiState.Idle(Action.HIDE))
+    val state by vm.uiState.collectAsStateWithLifecycle()
 
     var packageName by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }

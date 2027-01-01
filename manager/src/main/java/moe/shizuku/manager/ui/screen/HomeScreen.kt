@@ -84,7 +84,6 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -109,6 +108,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -227,7 +227,7 @@ fun HomeScreen(bottomPadding: Dp) {
     var selinuxRes by remember { mutableStateOf<Int?>(null) }
     var seccompRes by remember { mutableStateOf<Int?>(null) }
     var diagnostics by remember { mutableStateOf("") }
-    val startStatus by StartStatusReporter.status.collectAsState()
+    val startStatus by StartStatusReporter.status.collectAsStateWithLifecycle()
     // A failed attempt can still have a retry queued after its foreground notification goes away.
     // Keep Stop available alongside the failure message, even if the manager process restarted.
     val pendingAdbStart by produceState(false, context) {

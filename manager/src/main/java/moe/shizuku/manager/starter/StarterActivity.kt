@@ -15,8 +15,9 @@ import android.util.Log
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.topjohnwu.superuser.CallbackList
@@ -33,25 +34,32 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.AppConstants.EXTRA
 import moe.shizuku.manager.R
+import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbKeyException
 import moe.shizuku.manager.adb.AdbPairingHelper
 import moe.shizuku.manager.adb.AdbStarter
-import moe.shizuku.manager.ShizukuSettings
-import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.app.AppBarActivity
+import moe.shizuku.manager.databinding.StarterActivityBinding
+import moe.shizuku.manager.ktx.getPackageInfoCompat
+import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.start.StartStatus
 import moe.shizuku.manager.start.StartStatusReporter
 import moe.shizuku.manager.utils.ShizukuStateMachine
-import moe.shizuku.manager.databinding.StarterActivityBinding
-import rikka.lifecycle.Resource
-import rikka.lifecycle.Status
 
-private class NotRootedException: Exception()
+private class NotRootedException : Exception()
+
+data class StarterOutputState(
+    val output: String = "",
+    val error: Throwable? = null,
+)
 
 /**
  * The agent the system start abuses. It is not shipped with this app: whoever needs it
@@ -94,59 +102,59 @@ class StarterActivity : AppBarActivity() {
 
         val binding = StarterActivityBinding.inflate(layoutInflater, rootView, true)
 
-        viewModel.output.observe(this) {
-            val output = it.data?.toString()?.trim().orEmpty()
-            if (output.endsWith(Starter.serviceStartedMessage)) {
-                val runnable = Runnable {
-                    if (!isFinishing && !isDestroyed) finish()
-                }
-                finishRunnable?.let { prev -> window?.decorView?.removeCallbacks(prev) }
-                finishRunnable = runnable
-                window?.decorView?.postDelayed(runnable, 3000)
-            } else if (it.status == Status.ERROR) {
-                var message = 0
-                when (it.error) {
-                    is AdbKeyException -> {
-                        message = R.string.adb_error_key_store
-                    }
-                    is NotRootedException -> {
-                        message = R.string.start_with_root_failed
-                    }
-                    is SocketTimeoutException -> {
-                        message = R.string.cannot_connect_port
-                    }
-                    is ConnectException -> {
-                        message = R.string.cannot_connect_port
-                    }
-                    // The service never appeared. Nothing in this activity can say why - the
-                    // starter runs from the agent, so its output is the agent's - but its own
-                    // log is on the device and this is where to look.
-                    is TimeoutException -> {
-                        message = R.string.start_failed_no_binder
-                    }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.output.collect { state ->
+                    val output = state.output.trim()
+                    if (output.endsWith(Starter.serviceStartedMessage)) {
+                        val runnable = Runnable {
+                            if (!isFinishing && !isDestroyed) finish()
+                        }
+                        finishRunnable?.let { prev -> window?.decorView?.removeCallbacks(prev) }
+                        finishRunnable = runnable
+                        window?.decorView?.postDelayed(runnable, 3000)
+                    } else if (state.error != null) {
+                        var message = 0
+                        when (state.error) {
+                            is AdbKeyException -> {
+                                message = R.string.adb_error_key_store
+                            }
+                            is NotRootedException -> {
+                                message = R.string.start_with_root_failed
+                            }
+                            is SocketTimeoutException, is ConnectException -> {
+                                message = R.string.cannot_connect_port
+                            }
+                            // The service never appeared. Nothing in this activity can say why - the
+                            // starter runs from the agent, so its output is the agent's - but its own
+                            // log is on the device and this is where to look.
+                            is TimeoutException -> {
+                                message = R.string.start_failed_no_binder
+                            }
+                            is SSLProtocolException -> {
+                                // Not paired yet: run the pairing flow automatically instead of
+                                // failing and asking the user to pair manually.
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    AdbPairingHelper.handlePairing(this@StarterActivity)
+                                    finish()
+                                    return@collect
+                                } else {
+                                    message = R.string.adb_pair_required
+                                }
+                            }
+                        }
 
-                    is SSLProtocolException -> {
-                        // Not paired yet: run the pairing flow automatically instead of
-                        // failing and asking the user to pair manually.
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                            AdbPairingHelper.handlePairing(this@StarterActivity)
-                            finish()
-                            return@observe
-                        } else {
-                            message = R.string.adb_pair_required
+                        if (message != 0 && !isFinishing && !isDestroyed) {
+                            errorDialog?.dismiss()
+                            errorDialog = MaterialAlertDialogBuilder(this@StarterActivity)
+                                .setMessage(message)
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show()
                         }
                     }
-                }
-
-                if (message != 0 && !isFinishing && !isDestroyed) {
-                    errorDialog?.dismiss()
-                    errorDialog = MaterialAlertDialogBuilder(this)
-                        .setMessage(message)
-                        .setPositiveButton(android.R.string.ok, null)
-                        .show()
+                    binding.text1.text = output
                 }
             }
-            binding.text1.text = output
         }
 
         viewModel.agentStopped = { agentWasStopped }
@@ -230,9 +238,9 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = getApplication<Application>().applicationContext
 
     private val sb = StringBuilder()
-    private val _output = MutableLiveData<Resource<StringBuilder>>()
+    private val _output = MutableStateFlow(StarterOutputState())
 
-    val output = _output as LiveData<Resource<StringBuilder>>
+    val output: StateFlow<StarterOutputState> = _output.asStateFlow()
 
     /**
      * Where a start's own account of itself can be written.
@@ -386,7 +394,7 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun agentReport(): String = try {
         val pm = appContext.packageManager
-        val info = pm.getPackageInfo(FOTA_AGENT_PACKAGE, PackageManager.GET_ACTIVITIES)
+        val info = pm.getPackageInfoCompat(FOTA_AGENT_PACKAGE, PackageManager.GET_ACTIVITIES.toLong())
         val uid = info.applicationInfo?.uid ?: -1
         val hasMain = info.activities?.any { it.name == "$FOTA_AGENT_PACKAGE.Main" } == true
         val verdict = when {
@@ -557,11 +565,10 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
         val snapshot = synchronized(sb) {
             line?.let { sb.appendLine(it) }
             error?.let { sb.appendLine().appendLine(Log.getStackTraceString(it)) }
-            StringBuilder(sb)
+            sb.toString()
         }
 
-        if (error == null) _output.postValue(Resource.success(snapshot))
-        else _output.postValue(Resource.error(error, snapshot))
+        _output.value = StarterOutputState(output = snapshot, error = error)
     }
 
     private suspend fun startRoot() {

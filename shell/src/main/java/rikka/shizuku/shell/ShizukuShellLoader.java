@@ -16,13 +16,17 @@ import android.system.Os;
 import android.text.TextUtils;
 
 import java.io.File;
+import java.util.Locale;
 import java.util.Objects;
 
 import dalvik.system.BaseDexClassLoader;
 import rikka.hidden.compat.PackageManagerApis;
 import stub.dalvik.system.VMRuntimeHidden;
 
-public class ShizukuShellLoader {
+public final class ShizukuShellLoader {
+
+    private ShizukuShellLoader() {
+    }
 
     private static String[] args;
     private static String callingPackage;
@@ -73,15 +77,12 @@ public class ShizukuShellLoader {
                 .putExtra("data", data);
 
         IBinder amBinder = ServiceManager.getService("activity");
-        IActivityManager am;
         if (amBinder == null) {
             throw new IllegalStateException("activity service is unavailable");
         }
-        if (Build.VERSION.SDK_INT >= 26) {
-            am = IActivityManager.Stub.asInterface(amBinder);
-        } else {
-            am = ActivityManagerNative.asInterface(amBinder);
-        }
+        IActivityManager am = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? IActivityManager.Stub.asInterface(amBinder)
+                : asActivityManagerLegacy(amBinder);
         if (am == null) {
             throw new IllegalStateException("activity service interface is unavailable");
         }
@@ -144,6 +145,11 @@ public class ShizukuShellLoader {
 
             am.startActivityAsUser(null, callingPackage, activityIntent, null, null, null, 0, 0, null, null, Os.getuid() / 100000);
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static IActivityManager asActivityManagerLegacy(IBinder binder) {
+        return ActivityManagerNative.asInterface(binder);
     }
 
     /**
@@ -235,6 +241,7 @@ public class ShizukuShellLoader {
             }
             abort(
                     String.format(
+                            Locale.ENGLISH,
                             "Request timeout. " +
                             "If you are using stealth mode, MANAGER_APPLICATION_ID may not be correct. Please set this environment variable in rish to the package name of Shizuku.\n" +
                             "Otherwise, the connection between the current app (%1$s) and Shizuku app may be blocked by your system. " +

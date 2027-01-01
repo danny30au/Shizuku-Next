@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
+import androidx.core.graphics.toColorInt
 import androidx.core.view.WindowInsetsControllerCompat
 import com.materialkolor.Contrast
 import com.materialkolor.PaletteStyle
@@ -277,7 +278,7 @@ private fun ColorScheme.withHighContrast(dark: Boolean): ColorScheme {
 
 /** The stored #RRGGBB accent, or the brand colour when it cannot be read. */
 private fun parseAccentColor(hex: String): Color =
-    runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(BrandColor)
+    runCatching { Color(hex.toColorInt()) }.getOrDefault(BrandColor)
 
 private fun Context.findActivity(): Activity? {
     var context: Context = this

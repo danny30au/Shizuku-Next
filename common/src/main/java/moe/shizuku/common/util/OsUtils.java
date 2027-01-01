@@ -2,7 +2,7 @@ package moe.shizuku.common.util;
 
 import android.os.SELinux;
 
-public class OsUtils {
+public final class OsUtils {
 
     private static final int UID = android.system.Os.getuid();
     private static final int PID = android.system.Os.getpid();
@@ -18,6 +18,8 @@ public class OsUtils {
         SELINUX_CONTEXT = context;
     }
 
+    private OsUtils() {
+    }
 
     public static int getUid() {
         return UID;
@@ -31,4 +33,3 @@ public class OsUtils {
         return SELINUX_CONTEXT;
     }
 }
-

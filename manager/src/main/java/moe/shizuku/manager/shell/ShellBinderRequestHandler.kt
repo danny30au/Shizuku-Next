@@ -5,7 +5,7 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Parcel
 import moe.shizuku.manager.authorization.AuthorizationManager
-import moe.shizuku.manager.utils.Logger.LOGGER
+import moe.shizuku.manager.utils.Logger.Companion.LOGGER
 import moe.shizuku.manager.utils.ApkUtils.ORIGINAL_PACKAGE_NAME
 import rikka.shizuku.Shizuku
 

@@ -1,22 +1,25 @@
+#include <cerrno>
+#include <climits>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
-#include <unistd.h>
-#include <dirent.h>
-#include <ctime>
 #include <cstring>
+#include <ctime>
+#include <dirent.h>
+#include <fcntl.h>
 #include <libgen.h>
+#include <string>
+#include <string_view>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <sys/wait.h>
-#include <cerrno>
-#include <cstdarg>
-#include <string>
 #include <termios.h>
+#include <unistd.h>
 #include "android.h"
-#include "misc.h"
-#include "selinux.h"
 #include "cgroup.h"
+#include "misc.h"
+#include "scoped_fd.h"
+#include "selinux.h"
 
 // Set before logging.h so the tag is this one rather than the default.
 #define LOG_TAG "ShizukuServiceStarter"
@@ -53,42 +56,35 @@ static void log_to_manager(const char *fmt, ...) {
 #define perrorf(...) do { fprintf(stderr, __VA_ARGS__); LOGE(__VA_ARGS__); log_to_manager(__VA_ARGS__); } while (0)
 #define info(...) do { printf(__VA_ARGS__); LOGI(__VA_ARGS__); fflush(stdout); log_to_manager(__VA_ARGS__); } while (0)
 
-#define EXIT_FATAL_SET_CLASSPATH 3
-#define EXIT_FATAL_FORK 4
-#define EXIT_FATAL_APP_PROCESS 5
-#define EXIT_FATAL_UID 6
-#define EXIT_FATAL_PM_PATH 7
-#define EXIT_FATAL_KILL 9
-#define EXIT_FATAL_BINDER_BLOCKED_BY_SELINUX 10
+static constexpr int kExitFatalSetClasspath = 3;
+static constexpr int kExitFatalFork = 4;
+static constexpr int kExitFatalAppProcess = 5;
+static constexpr int kExitFatalUid = 6;
+static constexpr int kExitFatalPmPath = 7;
+static constexpr int kExitFatalBinderBlockedBySelinux = 10;
 
-#define SERVER_NAME "shizuku_server"
+static constexpr const char *kServerName = "shizuku_server";
+static constexpr const char *kServerClassPath = "rikka.shizuku.server.ShizukuService";
 
 /** How many times to exec the server before giving up, and how far apart. */
-#define SERVER_ATTEMPTS 16
-#define SERVER_ATTEMPT_INTERVAL_US 16000
+static constexpr int kServerAttempts = 16;
+static constexpr useconds_t kServerAttemptIntervalUs = 16000;
 
 /** How long the parent watches the forked server before it reports success, and how often. */
-#define SERVER_WATCH_ATTEMPTS 30
-#define SERVER_WATCH_INTERVAL_US 100000
+static constexpr int kServerWatchAttempts = 30;
+static constexpr useconds_t kServerWatchIntervalUs = 100000;
 
 /** How large the manager's copy of the starter's log may grow before it is started over. */
-#define MANAGER_LOG_MAX_SIZE (256 * 1024)
-#define SERVER_CLASS_PATH "rikka.shizuku.server.ShizukuService"
+static constexpr off_t kManagerLogMaxSize = 256 * 1024;
 
 #if defined(__arm__)
-#define ABI "arm"
+static constexpr const char *kAbi = "arm";
 #elif defined(__i386__)
-#define ABI "x86"
+static constexpr const char *kAbi = "x86";
 #elif defined(__x86_64__)
-#define ABI "x86_64"
+static constexpr const char *kAbi = "x86_64";
 #elif defined(__aarch64__)
-#define ABI "arm64"
-#endif
-
-#if defined(__LP64__)
-#define SHIZUKU_LIB_DIR "lib64"
-#else
-#define SHIZUKU_LIB_DIR "lib"
+static constexpr const char *kAbi = "arm64";
 #endif
 
 /*
@@ -106,19 +102,20 @@ static void clear_preload() {
 }
 
 static void run_server(const char *dex_path, const char *main_class, const char *process_name) {
-    if (setenv("CLASSPATH", dex_path, true)) {
+    if (setenv("CLASSPATH", dex_path, 1) != 0) {
         LOGE("can't set CLASSPATH\n");
-        exit(EXIT_FATAL_SET_CLASSPATH);
+        exit(kExitFatalSetClasspath);
     }
 
-    char lib_path[PATH_MAX]{0};
+    char lib_path[PATH_MAX]{};
     const char *last_slash = strrchr(dex_path, '/');
     if (last_slash == nullptr) {
-        snprintf(lib_path, PATH_MAX, "./lib/%s", ABI);
+        snprintf(lib_path, sizeof(lib_path), "./lib/%s", kAbi);
     } else if (last_slash == dex_path) {
-        snprintf(lib_path, PATH_MAX, "/lib/%s", ABI);
+        snprintf(lib_path, sizeof(lib_path), "/lib/%s", kAbi);
     } else {
-        snprintf(lib_path, PATH_MAX, "%.*s/lib/%s", (int) (last_slash - dex_path), dex_path, ABI);
+        snprintf(lib_path, sizeof(lib_path), "%.*s/lib/%s",
+                 static_cast<int>(last_slash - dex_path), dex_path, kAbi);
     }
     clear_preload();
 
@@ -169,13 +166,10 @@ static void run_server(const char *dex_path, const char *main_class, const char 
 
     LOGD("exec app_process");
 
-    if (execvp(argv[0], argv)) {
+    if (execvp(argv[0], argv) != 0) {
         // Returns instead of exiting, so the caller can try again: the first exec in the
-        // context a device exploit gives this process can fail where the next succeeds, and
-        // both forks that are known to start reliably from an exploit (pascua28, wr3cckl3ss)
-        // retry here while every other fork exits silently and leaves nothing to go on.
-        perrorf("warn: can't exec %s (%d: %s)\n", argv[0], errno,
-                strerror(errno));
+        // context a device exploit gives this process can fail where the next succeeds.
+        perrorf("warn: can't exec %s (%d: %s)\n", argv[0], errno, strerror(errno));
     }
 }
 
@@ -183,76 +177,71 @@ static void start_server(const char *path, const char *main_class, const char *p
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) < 0) {
         perrorf("fatal: can't create pipe\n");
-        exit(EXIT_FATAL_FORK);
+        exit(kExitFatalFork);
     }
+    shizuku::ScopedFd read_end(fds[0]);
+    shizuku::ScopedFd write_end(fds[1]);
 
-    pid_t pid = fork();
+    const pid_t pid = fork();
     switch (pid) {
         case -1: {
-            close(fds[0]);
-            close(fds[1]);
             perrorf("fatal: can't fork\n");
-            exit(EXIT_FATAL_FORK);
+            exit(kExitFatalFork);
         }
         case 0: {
             LOGD("child");
-            close(fds[0]);
+            read_end.reset();
             setsid();
             chdir("/");
-            int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
-            if (fd != -1) {
-                dup2(fd, STDIN_FILENO);
-                dup2(fd, STDOUT_FILENO);
-                dup2(fd, STDERR_FILENO);
-                if (fd > 2) close(fd);
+            if (shizuku::ScopedFd null_fd(open("/dev/null", O_RDWR | O_CLOEXEC)); null_fd) {
+                dup2(null_fd.get(), STDIN_FILENO);
+                dup2(null_fd.get(), STDOUT_FILENO);
+                dup2(null_fd.get(), STDERR_FILENO);
+                if (null_fd.get() <= 2) {
+                    null_fd.release();
+                }
             }
-            
-            char ready = 1;
+
+            const char ready = 1;
             ssize_t wr;
             do {
-                wr = write(fds[1], &ready, 1);
+                wr = write(write_end.get(), &ready, 1);
             } while (wr < 0 && errno == EINTR);
-            close(fds[1]);
+            write_end.reset();
 
             // Run to completion on success, because the server replaces this process image;
             // on failure try again, and if nothing works say so rather than disappearing.
-            for (int attempt = 0; attempt < SERVER_ATTEMPTS; attempt++) {
+            for (int attempt = 0; attempt < kServerAttempts; ++attempt) {
                 run_server(path, main_class, process_name);
-                usleep(SERVER_ATTEMPT_INTERVAL_US);
+                usleep(kServerAttemptIntervalUs);
             }
-            perrorf("fatal: can't start the server after %d attempts\n", SERVER_ATTEMPTS);
-            exit(EXIT_FATAL_APP_PROCESS);
+            perrorf("fatal: can't start the server after %d attempts\n", kServerAttempts);
+            exit(kExitFatalAppProcess);
         }
         default: {
-            close(fds[1]);
+            write_end.reset();
             char ready;
             ssize_t rd;
             do {
-                rd = read(fds[0], &ready, 1);
+                rd = read(read_end.get(), &ready, 1);
             } while (rd < 0 && errno == EINTR);
-            close(fds[0]);
+            read_end.reset();
 
             info("info: shizuku_server pid is %d\n", pid);
 
-            // Watch the child for a few seconds instead of assuming it survived. The manager
-            // waits a minute for a binder, and "the server was forked" is not "the server is
-            // running": one that dies the moment this process leaves and one that runs
-            // silently without ever handing the binder over look identical from there, and
-            // they are two completely different bugs. An exit code says which of our own
-            // fatal paths it took, and a signal says something outside this process killed
-            // it, which is what the payload stopping the app it borrowed would look like.
+            // Watch the child for a few seconds instead of assuming it survived.
             int status = 0;
             pid_t ended = 0;
             int watched = 0;
-            for (; watched < SERVER_WATCH_ATTEMPTS; watched++) {
+            for (; watched < kServerWatchAttempts; ++watched) {
                 do {
                     ended = waitpid(pid, &status, WNOHANG);
                 } while (ended < 0 && errno == EINTR);
                 if (ended == pid) break;
-                usleep(SERVER_WATCH_INTERVAL_US);
+                usleep(kServerWatchIntervalUs);
             }
 
-            int waited_ms = watched * (SERVER_WATCH_INTERVAL_US / 1000);
+            const int waited_ms = watched * static_cast<int>(kServerWatchIntervalUs / 1000);
             if (ended == pid) {
                 if (WIFSIGNALED(status)) {
                     perrorf("warn: the server was killed by signal %d, %d ms after it started\n",
@@ -273,7 +262,7 @@ static void start_server(const char *path, const char *main_class, const char *p
 }
 
 static int check_selinux(const char *s, const char *t, const char *c, const char *p) {
-    int res = se::selinux_check_access(s, t, c, p, nullptr);
+    const int res = se::selinux_check_access(s, t, c, p, nullptr);
 #ifndef DEBUG
     if (res != 0) {
 #endif
@@ -287,43 +276,23 @@ static int check_selinux(const char *s, const char *t, const char *c, const char
 
 /**
  * The cgroup this process is in, one line per hierarchy.
- *
- * A server left in the cgroup of the app it was launched from can be taken down with that
- * app, and the device exploits stop the app they borrow once the payload has run, so where
- * this process lands decides whether there is a server at the end of it. Printed either
- * side of the switch, because "can't switch cgroup" on its own does not say where it
- * stayed, and this is the only output a system start can be judged by afterwards.
  */
 static void log_cgroup(const char *when) {
-    FILE *file = fopen("/proc/self/cgroup", "re");
-    if (file == nullptr) {
+    shizuku::ScopedFile file(fopen("/proc/self/cgroup", "re"));
+    if (!file) {
         info("info: cgroup %s: can't read /proc/self/cgroup (%d: %s)\n", when, errno,
              strerror(errno));
         return;
     }
 
     char line[256];
-    while (fgets(line, sizeof(line), file) != nullptr) {
-        size_t length = strlen(line);
+    while (fgets(line, sizeof(line), file.get()) != nullptr) {
+        const size_t length = strlen(line);
         if (length > 0 && line[length - 1] == '\n') line[length - 1] = '\0';
         info("info: cgroup %s: %s\n", when, line);
     }
-    fclose(file);
 }
 
-/**
- * Moves this process out of the cgroup of the app it was started from, in every hierarchy.
- *
- * Every one of them, not the first that accepts the write. They are separate hierarchies with
- * separate accounting, and the one that refuses is not the one that matters: a system start
- * cannot write /acct on every device but could write it here, so it stopped there, while the
- * unified hierarchy still had this process in uid_1000/pid_<the agent's pid>. That is the
- * group the framework tears down when a package is stopped, and the payload's last step stops
- * the agent it borrowed, which is a server that hands over the binder and is then killed.
- *
- * The uid_0 groups are the ones that look like a root process, which is what a system server
- * has to resemble to outlive the app it came from.
- */
 /** One hierarchy, reported either way: silence about a refusal is what hid this before. */
 static int move_into_cgroup(const char *path, int pid) {
     if (!cgroup::switch_cgroup(path, pid)) {
@@ -336,16 +305,13 @@ static int move_into_cgroup(const char *path, int pid) {
 }
 
 static int switch_cgroup(bool system_uid) {
-    int pid = getpid();
+    const int pid = getpid();
     int moved = 0;
 
     moved += move_into_cgroup("/acct", pid);
     moved += move_into_cgroup("/sys/fs/cgroup", pid);
     moved += move_into_cgroup("/dev/cg2_bpf", pid);
 
-    // Only for the system uid. These are the groups a root process sits in, which is what a
-    // system server has to resemble to outlive the app it came from; moving an adb or root
-    // server into them would change accounting it has no reason to change.
     if (system_uid) {
         moved += move_into_cgroup("/acct/uid_0", pid);
         moved += move_into_cgroup("/sys/fs/cgroup/uid_0", pid);
@@ -369,8 +335,8 @@ static int switch_cgroup(bool system_uid) {
     return 0;
 }
 
-static constexpr int MAX_TRACKED_KILLED_PIDS = 16;
-static pid_t s_killed_pids[MAX_TRACKED_KILLED_PIDS];
+static constexpr int kMaxTrackedKilledPids = 16;
+static pid_t s_killed_pids[kMaxTrackedKilledPids];
 static int s_killed_count = 0;
 
 /**
@@ -379,47 +345,33 @@ static int s_killed_count = 0;
  * (/data/app/<id>/lib/arm64/libshizuku.so). The directory is
  * <package>-<hash>, and a package name cannot contain a dash, so the first one ends it.
  */
-static std::string package_from_path(const char *path) {
-    std::string value(path);
-    size_t app = value.find("/data/app/");
-    if (app == std::string::npos) return "";
+static std::string package_from_path(std::string_view value) {
+    constexpr std::string_view kDataAppPrefix = "/data/app/";
+    const size_t app = value.find(kDataAppPrefix);
+    if (app == std::string_view::npos) return {};
 
-    size_t start = app + strlen("/data/app/");
+    size_t start = app + kDataAppPrefix.size();
 
-    // Android 11 and later give each install a directory of its own, so the application
-    // directory is one level further down than it used to be:
+    // Android 11 and later give each install a directory of its own:
     //   /data/app/~~<token>/<package>-<hash>/...
-    // Reading only the first level produced a "package" of "~~<token>", which described a
-    // directory that does not exist and cannot be created. The log then fell through to the
-    // /data/local/tmp fallback, which the system uid cannot write and the app cannot read,
-    // so a system start left nothing behind at all.
-    if (value.compare(start, 2, "~~") == 0) {
-        size_t level = value.find('/', start);
-        if (level == std::string::npos) return "";
+    if (value.substr(start).starts_with("~~")) {
+        const size_t level = value.find('/', start);
+        if (level == std::string_view::npos) return {};
         start = level + 1;
     }
 
-    size_t end = value.find('/', start);
-    std::string dir = value.substr(start, end == std::string::npos ? std::string::npos : end - start);
+    const size_t end = value.find('/', start);
+    const std::string_view dir = value.substr(
+            start, end == std::string_view::npos ? std::string_view::npos : end - start);
 
-    size_t dash = dir.find('-');
-    return dash == std::string::npos ? dir : dir.substr(0, dash);
+    const size_t dash = dir.find('-');
+    return std::string(dash == std::string_view::npos ? dir : dir.substr(0, dash));
 }
 
-/**
- * Sends this process's output to a file the manager can read afterwards.
- *
- * The device exploits run this binary from another app and keep its output, so a start that
- * fails leaves nothing behind on the manager's side to explain it. The manager's own
- * external files directory is a place both this process (as root or the system uid, and as
- * the adb shell) and the app can write and read, and it is where a logcat reader would not
- * be needed to find out what happened. Best effort: with no writable place, logcat is still
- * told everything.
- */
 /** Opens one candidate log for appending, starting it over when it has grown too large. */
 static bool open_log(const char *path, bool append) {
-    struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > MANAGER_LOG_MAX_SIZE) {
+    struct stat st{};
+    if (stat(path, &st) == 0 && st.st_size > kManagerLogMaxSize) {
         append = false;
     }
 
@@ -431,13 +383,11 @@ static bool open_log(const char *path, bool append) {
 }
 
 static void open_manager_log(const char *manager_path) {
-    std::string package = package_from_path(manager_path);
+    const std::string package = package_from_path(manager_path);
     if (package.empty()) return;
 
     char dir[PATH_MAX];
     snprintf(dir, sizeof(dir), "/storage/emulated/0/Android/data/%s", package.c_str());
-    // Both levels, because the app only creates this directory on first use and a missing
-    // one is exactly how a start ends up with nowhere to leave a log.
     mkdir(dir, 0775);
     strncat(dir, "/files", sizeof(dir) - strlen(dir) - 1);
     mkdir(dir, 0775);
@@ -445,30 +395,19 @@ static void open_manager_log(const char *manager_path) {
     char candidates[2][PATH_MAX];
     snprintf(candidates[0], sizeof(candidates[0]), "%s/starter.log", dir);
 
-    // The app's media directory as well, because the two fail for different reasons: the
-    // files directory is the natural place to put this, but another app's Android/data is
-    // exactly what the storage layer and SELinux are built to deny, and a system start
-    // arrives here from another app's process. Android/media/<package> exists to be
-    // reachable from outside the app, so it is the one that survives that.
     char media_dir[PATH_MAX];
     snprintf(media_dir, sizeof(media_dir), "/storage/emulated/0/Android/media/%s",
              package.c_str());
     mkdir(media_dir, 0775);
     snprintf(candidates[1], sizeof(candidates[1]), "%s/starter.log", media_dir);
 
-    // Appended, not rewritten. A system start asks the agent to run the payload several
-    // times, so truncating on every run meant the account that survived was always the last
-    // one, and the first attempt which is the one that says what actually went wrong was
-    // thrown away by the second. Started over when it grows past a sane size instead.
     const char *chosen = nullptr;
-    for (int i = 0; i < 2 && chosen == nullptr; i++) {
+    for (int i = 0; i < 2 && chosen == nullptr; ++i) {
         chosen = open_log(candidates[i], true) ? candidates[i] : nullptr;
     }
     if (s_manager_log == nullptr) {
         perrorf("warn: no writable place for the starter's log in %s\n", dir);
     } else {
-        // Which of them it was, in the log itself: a start whose account lands somewhere the
-        // manager cannot read looks the same from the outside as one that never ran.
         info("info: ---- start ----\n");
         info("info: starter log is %s\n", chosen);
     }
@@ -482,8 +421,6 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    // Before anything can fail, so that the uid guard below and the apk path above are both
-    // in the file: this is the only output the manager can read back.
     char self_exe[PATH_MAX];
     ssize_t self_exe_len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
     if (self_exe_len > 0) {
@@ -491,20 +428,14 @@ int main(int argc, char *argv[]) {
         open_manager_log(self_exe);
     }
 
-    uid_t uid = getuid();
-    // 1000 as well: the system uid is what the device exploits that start this server
-    // without root or adb give it, and refusing it here is what made "Start (system)"
-    // report success while the server quietly exited with EXIT_FATAL_UID.
+    const uid_t uid = getuid();
     if (uid != 0 && uid != 1000 && uid != 2000) {
         perrorf("fatal: run Shizuku from non root/system/adb user (uid=%d).\n", uid);
-        exit(EXIT_FATAL_UID);
+        exit(kExitFatalUid);
     }
 
     se::init();
 
-    // The system uid gets what root gets here: a process left in an app cgroup can be
-    // killed as one, and a system process that cannot see the init mount namespace cannot
-    // reach what it was started to reach.
     if (uid == 0 || uid == 1000) {
         log_cgroup("before switch");
         switch_cgroup(uid == 1000);
@@ -528,7 +459,7 @@ int main(int argc, char *argv[]) {
                 perrorf("fatal: the su you are using does not allow app (u:r:untrusted_app:s0) to connect to su (%s) with binder.\n",
                         context);
                 se::freecon(context);
-                exit(EXIT_FATAL_BINDER_BLOCKED_BY_SELINUX);
+                exit(kExitFatalBinderBlockedBySelinux);
             }
             se::freecon(context);
         }
@@ -546,23 +477,18 @@ int main(int argc, char *argv[]) {
     foreach_proc([](pid_t pid) {
         if (pid == s_self_pid) return;
 
-        if (!is_shizuku_server(pid, SERVER_NAME, s_self_pid))
+        if (!is_shizuku_server(pid, kServerName, s_self_pid)) {
             return;
+        }
 
         printf("info: found active server process %d\n", pid);
         if (kill(pid, SIGKILL) == 0) {
             printf("info: killed process %d\n", pid);
-            if (s_killed_count < MAX_TRACKED_KILLED_PIDS) {
+            if (s_killed_count < kMaxTrackedKilledPids) {
                 s_killed_pids[s_killed_count] = pid;
             }
             s_killed_count++;
         } else if (errno == EPERM) {
-            // A server this uid cannot kill is usually one another start made, root's
-            // included. Refusing to start because of it leaves the user with nothing at a
-            // point where nothing has been tried yet: the old one may be on its way out,
-            // and if it really is in the way the bind fails and says so. Note that this
-            // is reachable only on a device where the previous server is still running:
-            // "Start (system)" over a root server fails here otherwise, silently.
             perrorf("warn: can't kill %d (owned by another uid), starting anyway\n", pid);
         } else {
             printf("warn: failed to kill %d\n", pid);
@@ -573,9 +499,9 @@ int main(int argc, char *argv[]) {
         printf("info: no existing server process running\n");
     } else {
         printf("info: cleanly terminated %d existing process(es)\n", s_killed_count);
-        int tracked = s_killed_count < MAX_TRACKED_KILLED_PIDS
+        const int tracked = s_killed_count < kMaxTrackedKilledPids
                 ? s_killed_count
-                : MAX_TRACKED_KILLED_PIDS;
+                : kMaxTrackedKilledPids;
         // Poll every 10ms up to 100ms so restarts proceed as soon as the kernel reaps the old
         // server(s) instead of unconditionally sleeping 100ms.
         for (int attempt = 0; attempt < 10; ++attempt) {
@@ -607,27 +533,28 @@ int main(int argc, char *argv[]) {
             }
             self_exe[self_exe_len] = '\0';
         }
-        std::string exe_path(self_exe, static_cast<size_t>(self_exe_len));
+        const std::string_view exe_path(self_exe, static_cast<size_t>(self_exe_len));
 
         // Find "/lib/" and replace from there with "/base.apk"
-        size_t lib_pos = exe_path.find("/lib/");
-        if (lib_pos != std::string::npos) {
-            apk_path = exe_path.substr(0, lib_pos) + "/base.apk";
+        const size_t lib_pos = exe_path.find("/lib/");
+        if (lib_pos != std::string_view::npos) {
+            apk_path.assign(exe_path.substr(0, lib_pos));
+            apk_path.append("/base.apk");
         }
     }
 
     if (apk_path.empty()) {
         perrorf("fatal: can't get path of manager\n");
-        exit(EXIT_FATAL_PM_PATH);
+        exit(kExitFatalPmPath);
     }
 
     info("info: apk path is %s\n", apk_path.c_str());
     if (access(apk_path.c_str(), R_OK) != 0) {
         perrorf("fatal: can't access manager %s\n", apk_path.c_str());
-        exit(EXIT_FATAL_PM_PATH);
+        exit(kExitFatalPmPath);
     }
 
     info("info: starting server...\n");
     LOGD("start_server");
-    start_server(apk_path.c_str(), SERVER_CLASS_PATH, SERVER_NAME);
+    start_server(apk_path.c_str(), kServerClassPath, kServerName);
 }

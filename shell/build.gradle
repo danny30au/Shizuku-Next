@@ -30,8 +30,8 @@ android {
     }
 }
 
-android.applicationVariants.all { variant ->
-    variant.outputs.all {
+android.applicationVariants.configureEach { variant ->
+    variant.outputs.configureEach {
         def outDir = new File(rootDir, "out")
         def mappingPath = new File(outDir, "mapping").absolutePath
         def dexPath = "${rootProject.rootDir.path}/manager/src/main/assets"

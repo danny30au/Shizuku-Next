@@ -158,14 +158,9 @@ public class ShizukuSettings {
 
     @NonNull
     private static Context getSettingsStorageContext(@NonNull Context context) {
-        Context storageContext;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            storageContext = context.createDeviceProtectedStorageContext();
-        } else {
-            storageContext = context;
-        }
+        Context storageContext = context.createDeviceProtectedStorageContext();
 
-        storageContext = new ContextWrapper(storageContext) {
+        return new ContextWrapper(storageContext) {
             @Override
             public SharedPreferences getSharedPreferences(String name, int mode) {
                 try {
@@ -176,8 +171,6 @@ public class ShizukuSettings {
                 }
             }
         };
-
-        return storageContext;
     }
 
     public static void initialize(Context context) {
@@ -206,8 +199,7 @@ public class ShizukuSettings {
 
         boolean freshInstall = true;
         try {
-            PackageInfo info = context.getPackageManager()
-                    .getPackageInfo(context.getPackageName(), 0);
+            PackageInfo info = getPackageInfoCompat(context.getPackageManager(), context.getPackageName());
             // A minute of slack, for a package manager that stamps the two fields in two calls.
             freshInstall = info.lastUpdateTime - info.firstInstallTime < 60_000L;
         } catch (PackageManager.NameNotFoundException ignored) {
@@ -215,6 +207,16 @@ public class ShizukuSettings {
 
         prefs.edit().putBoolean(Keys.KEY_SETUP_DONE, !freshInstall).apply();
         return !freshInstall;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static PackageInfo getPackageInfoCompat(
+            @NonNull PackageManager pm, @NonNull String packageName)
+            throws PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L));
+        }
+        return pm.getPackageInfo(packageName, 0);
     }
 
     public static void setSetupDone() {
@@ -730,7 +732,6 @@ public class ShizukuSettings {
         } else {
             WatchdogAlarmReceiver.cancel(context);
         }
-        return;
     }
 
     public static boolean getTcpMode() {

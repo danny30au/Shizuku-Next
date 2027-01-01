@@ -128,43 +128,40 @@ public final class ServerWatchdog {
         mainHandler.post(BEAT);
 
         final long startedAt = SystemClock.uptimeMillis();
-        thread = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                linkRequiredServices();
-                int checksSinceServicePing = 0;
+        thread = new Thread(() -> {
+            linkRequiredServices();
+            int checksSinceServicePing = 0;
 
-                while (!stopped) {
-                    try {
-                        Thread.sleep(CHECK_INTERVAL_MS);
-                    } catch (InterruptedException e) {
-                        return;
-                    }
+            while (!stopped) {
+                try {
+                    Thread.sleep(CHECK_INTERVAL_MS);
+                } catch (InterruptedException e) {
+                    return;
+                }
 
-                    if (stopped || SystemClock.uptimeMillis() - startedAt < STARTUP_GRACE_MS) {
-                        continue;
-                    }
+                if (stopped || SystemClock.uptimeMillis() - startedAt < STARTUP_GRACE_MS) {
+                    continue;
+                }
 
-                    long silentFor = SystemClock.uptimeMillis() - lastBeat;
-                    if (silentFor > HANG_TIMEOUT_MS) {
-                        logHang(silentFor);
+                long silentFor = SystemClock.uptimeMillis() - lastBeat;
+                if (silentFor > HANG_TIMEOUT_MS) {
+                    logHang(silentFor);
+                    die();
+                    return;
+                }
+
+                checksSinceServicePing++;
+                if (!allServicesLinked || checksSinceServicePing >= SERVICE_PING_EVERY_N_CHECKS) {
+                    checksSinceServicePing = 0;
+                    String dead = deadSystemService();
+                    if (dead != null) {
+                        ServerLog.mark("system service " + dead + " is gone; this process cannot go on");
+                        LOGGER.e("system service %s is gone, exiting", dead);
                         die();
                         return;
                     }
-
-                    checksSinceServicePing++;
-                    if (!allServicesLinked || checksSinceServicePing >= SERVICE_PING_EVERY_N_CHECKS) {
-                        checksSinceServicePing = 0;
-                        String dead = deadSystemService();
-                        if (dead != null) {
-                            ServerLog.mark("system service " + dead + " is gone; this process cannot go on");
-                            LOGGER.e("system service %s is gone, exiting", dead);
-                            die();
-                            return;
-                        }
-                        if (!allServicesLinked) {
-                            linkRequiredServices();
-                        }
+                    if (!allServicesLinked) {
+                        linkRequiredServices();
                     }
                 }
             }
@@ -203,12 +200,7 @@ public final class ServerWatchdog {
                     allLinked = false;
                     continue;
                 }
-                IBinder.DeathRecipient recipient = new IBinder.DeathRecipient() {
-                    @Override
-                    public void binderDied() {
-                        onSystemServiceDied(name);
-                    }
-                };
+                IBinder.DeathRecipient recipient = () -> onSystemServiceDied(name);
                 binder.linkToDeath(recipient, 0);
                 synchronized (LINK_LOCK) {
                     if (stopped) {

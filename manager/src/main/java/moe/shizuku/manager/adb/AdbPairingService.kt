@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import android.widget.Toast
-import androidx.lifecycle.Observer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,15 +72,15 @@ class AdbPairingService : Service() {
     private var adbMdns: AdbMdns? = null
     private var pairJob: Job? = null
 
-    private val observer = Observer<Pair<String, Int>> { (host, port) ->
+    private val observer: (Pair<String, Int>) -> Unit = { (host, port) ->
         Log.i(tag, "Pairing service host: $host, port: $port")
-        if (port <= 0) return@Observer
+        if (port > 0) {
+            // Since the service could be killed before user finishing input,
+            // we need to put the host and port into Intent
+            val notification = createInputNotification(host, port)
 
-        // Since the service could be killed before user finishing input,
-        // we need to put the host and port into Intent
-        val notification = createInputNotification(host, port)
-
-        notificationManager?.notify(NOTIFICATION_ID, notification)
+            notificationManager?.notify(NOTIFICATION_ID, notification)
+        }
     }
 
     private var started = false

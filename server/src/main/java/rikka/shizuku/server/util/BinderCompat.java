@@ -85,46 +85,35 @@ public final class BinderCompat {
             return Collections.emptyList();
         }
         Class<?> cls = target.getClass();
-        ConcurrentHashMap<String, List<CachedMethod>> byMethod = OVERLOAD_CACHE.get(cls);
-        if (byMethod == null) {
-            byMethod = new ConcurrentHashMap<>();
-            ConcurrentHashMap<String, List<CachedMethod>> existingMap = OVERLOAD_CACHE.putIfAbsent(cls, byMethod);
-            if (existingMap != null) {
-                byMethod = existingMap;
-            }
-        }
-        List<CachedMethod> cached = byMethod.get(methodName);
-        if (cached != null) {
-            return cached;
-        }
-
-        List<CachedMethod> found = new ArrayList<>();
-        for (Class<?> iface : cls.getInterfaces()) {
-            if (!Modifier.isPublic(iface.getModifiers())) {
-                continue;
-            }
-            for (Method method : iface.getMethods()) {
-                if (methodName.equals(method.getName())) {
-                    found.add(new CachedMethod(method));
+        ConcurrentHashMap<String, List<CachedMethod>> byMethod =
+                OVERLOAD_CACHE.computeIfAbsent(cls, k -> new ConcurrentHashMap<>());
+        return byMethod.computeIfAbsent(methodName, name -> {
+            List<CachedMethod> found = new ArrayList<>();
+            for (Class<?> iface : cls.getInterfaces()) {
+                if (!Modifier.isPublic(iface.getModifiers())) {
+                    continue;
                 }
-            }
-        }
-        if (found.isEmpty()) {
-            for (Method method : cls.getMethods()) {
-                if (methodName.equals(method.getName())) {
-                    if (!Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
-                        try {
-                            method.setAccessible(true);
-                        } catch (Throwable ignored) {
-                        }
+                for (Method method : iface.getMethods()) {
+                    if (name.equals(method.getName())) {
+                        found.add(new CachedMethod(method));
                     }
-                    found.add(new CachedMethod(method));
                 }
             }
-        }
-        List<CachedMethod> immutable = Collections.unmodifiableList(found);
-        List<CachedMethod> existing = byMethod.putIfAbsent(methodName, immutable);
-        return existing != null ? existing : immutable;
+            if (found.isEmpty()) {
+                for (Method method : cls.getMethods()) {
+                    if (name.equals(method.getName())) {
+                        if (!Modifier.isPublic(method.getDeclaringClass().getModifiers())) {
+                            try {
+                                method.setAccessible(true);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        found.add(new CachedMethod(method));
+                    }
+                }
+            }
+            return Collections.unmodifiableList(found);
+        });
     }
 
     /** Cached winning Method + variant index for a fixed target proxy class. */

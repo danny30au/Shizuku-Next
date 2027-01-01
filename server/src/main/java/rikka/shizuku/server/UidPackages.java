@@ -49,7 +49,9 @@ public final class UidPackages {
             return null;
         }
 
-        Set<String> packages = new LinkedHashSet<>();
+        int expectedSize = (lookup != null ? lookup.length : 0)
+                + (installedForUid != null ? installedForUid.size() : 0);
+        Set<String> packages = new LinkedHashSet<>(Math.max(4, expectedSize * 2));
         if (lookup != null) {
             Collections.addAll(packages, lookup);
         }

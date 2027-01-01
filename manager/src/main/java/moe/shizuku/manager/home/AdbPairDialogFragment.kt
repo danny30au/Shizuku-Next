@@ -3,13 +3,9 @@ package moe.shizuku.manager.home
 import android.annotation.SuppressLint
 import android.app.Application
 import android.app.Dialog
-import android.content.ActivityNotFoundException
 import android.content.DialogInterface
-import android.content.Intent
 import android.os.Build.VERSION_CODES
 import android.os.Bundle
-import android.provider.Settings
-import android.view.Gravity
 import android.view.LayoutInflater
 import android.widget.Toast
 import androidx.annotation.RequiresApi
@@ -19,29 +15,40 @@ import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.FragmentManager
 import androidx.fragment.app.viewModels
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
-import moe.shizuku.manager.adb.*
+import moe.shizuku.manager.adb.AdbInvalidPairingCodeException
+import moe.shizuku.manager.adb.AdbKey
+import moe.shizuku.manager.adb.AdbKeyException
+import moe.shizuku.manager.adb.AdbMdns
+import moe.shizuku.manager.adb.AdbPairingClient
 import moe.shizuku.manager.databinding.AdbPairDialogBinding
 import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import moe.shizuku.manager.utils.SettingsHelper
-import moe.shizuku.manager.utils.SettingsPage
 import java.net.ConnectException
 
 @RequiresApi(VERSION_CODES.R)
 class AdbPairDialogFragment : DialogFragment() {
 
     private var _binding: AdbPairDialogBinding? = null
+    private var collectorJob: Job? = null
 
     /** Run when the dialog closes, including a successful pairing. */
     var dismissAction: (() -> Unit)? = null
@@ -65,8 +72,6 @@ class AdbPairDialogFragment : DialogFragment() {
         return dialog
     }
 
-    private var observingPort = false
-
     private fun onDialogShow(dialog: AlertDialog) {
         val binding = _binding ?: return
         binding.pairingCode.editText?.doAfterTextChanged {
@@ -83,47 +88,50 @@ class AdbPairDialogFragment : DialogFragment() {
             val currentBinding = _binding ?: return@setOnClickListener
             val context = it.context
             val port = currentBinding.port.editText?.text?.toString()?.trim()?.toIntOrNull() ?: -1
-            if (port > 65535 || port < 1) {
+            if (port !in 1..65535) {
                 currentBinding.port.error = context.getString(R.string.dialog_adb_invalid_port)
                 return@setOnClickListener
             }
 
             val password = currentBinding.pairingCode.editText?.text?.toString().orEmpty()
-
             viewModel.run(port, password)
         }
 
-        // Discovery normally fills this in. When it finds nothing, the port shown in the
-        // system pairing dialog can be typed instead, so the field stays usable either way.
-        if (!observingPort) {
-            observingPort = true
-            viewModel.port.observe(this) { port ->
-                val field = _binding?.port?.editText ?: return@observe
-                if (port > 0 && field.text.isNullOrEmpty()) {
-                    field.setText(port.toString())
+        // Collect discovered port and one-shot pairing outcomes while the dialog is active.
+        collectorJob?.cancel()
+        collectorJob = lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    viewModel.port.collect { port ->
+                        val field = _binding?.port?.editText ?: return@collect
+                        if (port > 0 && field.text.isNullOrEmpty()) {
+                            field.setText(port.toString())
+                        }
+                    }
                 }
-            }
-        }
-    }
-
-    override fun onActivityCreated(savedInstanceState: Bundle?) {
-        super.onActivityCreated(savedInstanceState)
-
-        viewModel.result.observe(this) {
-            if (it == null) {
-                dismissAllowingStateLoss()
-            } else {
-                val ctx = context ?: return@observe
-                when (it) {
-                    is ConnectException -> {
-                        _binding?.port?.error = ctx.getString(R.string.cannot_connect_port)
-                    }
-                    is AdbInvalidPairingCodeException -> {
-                        _binding?.pairingCode?.error = ctx.getString(R.string.paring_code_is_wrong)
-                    }
-                    is AdbKeyException -> {
-                        Toast.makeText(ctx, ctx.getString(R.string.adb_error_key_store), Toast.LENGTH_LONG)
-                            .apply { setGravity(Gravity.CENTER, 0, 0) }.show()
+                launch {
+                    viewModel.result.collect { outcome ->
+                        when (outcome) {
+                            PairingOutcome.Success -> dismissAllowingStateLoss()
+                            is PairingOutcome.Failure -> {
+                                val ctx = context ?: return@collect
+                                when (outcome.error) {
+                                    is ConnectException -> {
+                                        _binding?.port?.error = ctx.getString(R.string.cannot_connect_port)
+                                    }
+                                    is AdbInvalidPairingCodeException -> {
+                                        _binding?.pairingCode?.error = ctx.getString(R.string.paring_code_is_wrong)
+                                    }
+                                    is AdbKeyException -> {
+                                        Toast.makeText(
+                                            ctx,
+                                            ctx.getString(R.string.adb_error_key_store),
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -141,8 +149,9 @@ class AdbPairDialogFragment : DialogFragment() {
     }
 
     override fun onDestroyView() {
+        collectorJob?.cancel()
+        collectorJob = null
         _binding = null
-        observingPort = false
         super.onDestroyView()
     }
 
@@ -156,23 +165,28 @@ class AdbPairDialogFragment : DialogFragment() {
     }
 }
 
+sealed interface PairingOutcome {
+    data object Success : PairingOutcome
+    data class Failure(val error: Throwable) : PairingOutcome
+}
+
 @SuppressLint("NewApi")
 class ViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = getApplication<Application>().applicationContext
 
-    private val _result = MutableLiveData<Throwable?>()
-    val result = _result as LiveData<Throwable?>
+    private val _result = MutableSharedFlow<PairingOutcome>(extraBufferCapacity = 1)
+    val result: SharedFlow<PairingOutcome> = _result.asSharedFlow()
 
-    private val _port = MutableLiveData<Int>()
-    val port = _port as LiveData<Int>
+    private val _port = MutableStateFlow(0)
+    val port: StateFlow<Int> = _port.asStateFlow()
 
     @Volatile
     private var resolvedHost: String = "127.0.0.1"
 
     private val adbMdns: AdbMdns = AdbMdns(appContext, AdbMdns.TLS_PAIRING) {
         if (it.second > 0) resolvedHost = it.first
-        _port.postValue(it.second)
+        _port.value = it.second
     }
 
     init {
@@ -191,7 +205,7 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Throwable) {
                 e.printStackTrace()
-                _result.postValue(AdbKeyException(e))
+                _result.tryEmit(PairingOutcome.Failure(AdbKeyException(e)))
                 return@launch
             }
 
@@ -207,7 +221,7 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
             pairResult.onFailure {
                 if (it is CancellationException) throw it
                 if (!isActive) return@launch
-                _result.postValue(it)
+                _result.tryEmit(PairingOutcome.Failure(it))
                 it.printStackTrace()
             }.onSuccess {
                 if (!it || !isActive) return@onSuccess
@@ -222,7 +236,7 @@ class ViewModel(application: Application) : AndroidViewModel(application) {
                     startMethod = ShizukuSettings.StartMethod.WIRELESS,
                     replaceInFlight = true
                 )
-                _result.postValue(null)
+                _result.tryEmit(PairingOutcome.Success)
             }
         }
     }

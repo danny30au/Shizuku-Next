@@ -1,7 +1,6 @@
 package moe.shizuku.starter;
 
 import android.content.IContentProvider;
-import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -18,7 +17,10 @@ import rikka.shizuku.ShizukuApiConstants;
 import rikka.shizuku.starter.BuildConfig;
 import rikka.shizuku.server.UserService;
 
-public class ServiceStarter {
+public final class ServiceStarter {
+
+    private ServiceStarter() {
+    }
 
     private static final String TAG = "ShizukuServiceStarter";
 
@@ -53,7 +55,7 @@ public class ServiceStarter {
     }
 
     public static String commandForUserService(String appProcess, String managerApkPath, String managerPackageName, String token, String packageName, String classname, String processNameSuffix, int callingUid, boolean debug) {
-        String processName = String.format("%s:%s", packageName, processNameSuffix);
+        String processName = packageName + ":" + processNameSuffix;
         String escapedProcessName = shellEscapeSingleQuoted(processName);
         return String.format(Locale.ENGLISH, USER_SERVICE_CMD_FORMAT,
                 shellEscapeSingleQuoted(managerApkPath), appProcess, debug ? (" " + DEBUG_ARGS) : "",
@@ -183,8 +185,8 @@ public class ServiceStarter {
             if (reply != null) {
                 reply.setClassLoader(BinderContainer.class.getClassLoader());
 
-                Log.i(TAG, String.format("send binder to %s in user %d", managerPackageName, userId));
-                BinderContainer container = reply.getParcelable(EXTRA_BINDER);
+                Log.i(TAG, String.format(Locale.ENGLISH, "send binder to %s in user %d", managerPackageName, userId));
+                BinderContainer container = readBinderContainer(reply);
 
                 if (container != null && container.binder != null && container.binder.pingBinder()) {
                     shizukuBinder = container.binder;
@@ -211,5 +213,13 @@ public class ServiceStarter {
                 }
             }
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static BinderContainer readBinderContainer(Bundle reply) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return reply.getParcelable(EXTRA_BINDER, BinderContainer.class);
+        }
+        return reply.getParcelable(EXTRA_BINDER);
     }
 }

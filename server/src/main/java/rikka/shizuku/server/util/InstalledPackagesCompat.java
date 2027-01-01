@@ -19,7 +19,6 @@ import java.util.List;
 public final class InstalledPackagesCompat {
 
     private static final String TAG = "InstalledPackagesCompat";
-    private static final int ANDROID_13 = 33;
     private static final String PARCELED_LIST_SLICE = "android.content.pm.ParceledListSlice";
 
     private static volatile Object sPackageManagerServiceHolder;
@@ -104,7 +103,7 @@ public final class InstalledPackagesCompat {
             }
 
             BinderCompat.Invocation outcome;
-            if (Build.VERSION.SDK_INT >= ANDROID_13) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 BinderCompat.ResolvedMethod resolved = sQueryIntentActivities13Plus;
                 if (resolved == null || resolved.ownerClass != packageManager.getClass()) {
                     resolved = BinderCompat.resolveFirst(
@@ -112,20 +111,14 @@ public final class InstalledPackagesCompat {
                     sQueryIntentActivities13Plus = resolved;
                 }
                 if (resolved != null) {
-                    switch (resolved.variant) {
-                        case 0:
-                            outcome = BinderCompat.invokeResolved(
-                                    resolved.method, packageManager, intent, resolvedType, flags, userId);
-                            break;
-                        case 1:
-                            outcome = BinderCompat.invokeResolved(
-                                    resolved.method, packageManager, intent, resolvedType, flags, 0, userId);
-                            break;
-                        default:
-                            outcome = BinderCompat.invokeResolved(
-                                    resolved.method, packageManager, intent, resolvedType, (int) flags, userId);
-                            break;
-                    }
+                    outcome = switch (resolved.variant) {
+                        case 0 -> BinderCompat.invokeResolved(
+                                resolved.method, packageManager, intent, resolvedType, flags, userId);
+                        case 1 -> BinderCompat.invokeResolved(
+                                resolved.method, packageManager, intent, resolvedType, flags, 0, userId);
+                        default -> BinderCompat.invokeResolved(
+                                resolved.method, packageManager, intent, resolvedType, (int) flags, userId);
+                    };
                 } else {
                     outcome = BinderCompat.invokeFirst(
                             packageManager,
@@ -230,24 +223,18 @@ public final class InstalledPackagesCompat {
         }
 
         BinderCompat.Invocation outcome;
-        if (Build.VERSION.SDK_INT >= ANDROID_13) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             BinderCompat.ResolvedMethod resolved = sGetInstalledPackages13Plus;
             if (resolved == null || resolved.ownerClass != packageManager.getClass()) {
                 resolved = BinderCompat.resolveFirst(packageManager, "getInstalledPackages", SIG_INSTALLED_13_PLUS);
                 sGetInstalledPackages13Plus = resolved;
             }
             if (resolved != null) {
-                switch (resolved.variant) {
-                    case 0:
-                        outcome = BinderCompat.invokeResolved(resolved.method, packageManager, flags, userId);
-                        break;
-                    case 1:
-                        outcome = BinderCompat.invokeResolved(resolved.method, packageManager, flags, 0, userId);
-                        break;
-                    default:
-                        outcome = BinderCompat.invokeResolved(resolved.method, packageManager, (int) flags, userId);
-                        break;
-                }
+                outcome = switch (resolved.variant) {
+                    case 0 -> BinderCompat.invokeResolved(resolved.method, packageManager, flags, userId);
+                    case 1 -> BinderCompat.invokeResolved(resolved.method, packageManager, flags, 0, userId);
+                    default -> BinderCompat.invokeResolved(resolved.method, packageManager, (int) flags, userId);
+                };
             } else {
                 outcome = BinderCompat.invokeFirst(
                         packageManager,
@@ -281,14 +268,14 @@ public final class InstalledPackagesCompat {
             if (outcome.thrown instanceof DeadObjectException) {
                 clearCachedPackageManager();
             }
-            if (outcome.thrown instanceof ReflectiveOperationException) {
-                throw (ReflectiveOperationException) outcome.thrown;
+            if (outcome.thrown instanceof ReflectiveOperationException ex) {
+                throw ex;
             }
-            if (outcome.thrown instanceof RuntimeException) {
-                throw (RuntimeException) outcome.thrown;
+            if (outcome.thrown instanceof RuntimeException ex) {
+                throw ex;
             }
-            if (outcome.thrown instanceof Error) {
-                throw (Error) outcome.thrown;
+            if (outcome.thrown instanceof Error err) {
+                throw err;
             }
             throw new InvocationTargetException(outcome.thrown);
         }
@@ -417,14 +404,14 @@ public final class InstalledPackagesCompat {
             return method.invoke(receiver, args);
         } catch (InvocationTargetException e) {
             Throwable cause = e.getCause();
-            if (cause instanceof ReflectiveOperationException) {
-                throw (ReflectiveOperationException) cause;
+            if (cause instanceof ReflectiveOperationException ex) {
+                throw ex;
             }
-            if (cause instanceof RuntimeException) {
-                throw (RuntimeException) cause;
+            if (cause instanceof RuntimeException ex) {
+                throw ex;
             }
-            if (cause instanceof Error) {
-                throw (Error) cause;
+            if (cause instanceof Error err) {
+                throw err;
             }
             throw e;
         }

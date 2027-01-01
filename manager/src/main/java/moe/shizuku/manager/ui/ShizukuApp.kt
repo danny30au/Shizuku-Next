@@ -74,9 +74,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -307,7 +307,7 @@ fun ShizukuApp(
         // Kept at the root rather than in HomeScreen or SettingsScreen: the update runs in
         // UpdateHelper's own scope and the install can answer after a rotation or after a detail
         // screen has replaced the tabs. Whoever started it, the failure is shown exactly once.
-        val updateFailure by UpdateFailures.current.collectAsState()
+        val updateFailure by UpdateFailures.current.collectAsStateWithLifecycle()
         var alwaysShowNavigationBar by remember {
             mutableStateOf(ShizukuSettings.getAlwaysShowNavigationBar())
         }

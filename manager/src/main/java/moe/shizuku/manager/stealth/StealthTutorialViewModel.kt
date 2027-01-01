@@ -3,36 +3,41 @@ package moe.shizuku.manager.stealth
 import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.LiveData
-import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import moe.shizuku.manager.R
-import moe.shizuku.manager.utils.ApkUtils.*
+import moe.shizuku.manager.ktx.getPackageInfoCompat
+import moe.shizuku.manager.utils.ApkUtils.ORIGINAL_PACKAGE_NAME
+import moe.shizuku.manager.utils.ApkUtils.changePackageName
+import moe.shizuku.manager.utils.ApkUtils.createStubApk
+import moe.shizuku.manager.utils.ApkUtils.workDir
 import moe.shizuku.manager.utils.Diag
 import java.io.File
 import java.util.UUID
 
-sealed class UiState {
+sealed interface UiState {
     data class Idle(
         val action: Action,
-    ) : UiState()
+    ) : UiState
 
-    object Loading : UiState()
+    data object Loading : UiState
 
     data class Pending(
         val apk: File,
-        val apkType: ApkType
-    ) : UiState()
+        val apkType: ApkType,
+    ) : UiState
 
     data class Error(
         val error: Exception,
-    ) : UiState()
+    ) : UiState
 }
 
 enum class Action {
@@ -53,8 +58,8 @@ class StealthTutorialViewModel(
     private val appContext = app.applicationContext
     private val patchDir = lazy { File(workDir, UUID.randomUUID().toString()) }
 
-    private val _uiState = MutableLiveData<UiState>(UiState.Idle(Action.HIDE))
-    val uiState: LiveData<UiState> = _uiState
+    private val _uiState = MutableStateFlow<UiState>(UiState.Idle(Action.HIDE))
+    val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
     private var _packageName: String? = null
     private var _displayName: String? = null
@@ -62,7 +67,7 @@ class StealthTutorialViewModel(
 
     private fun isShizukuHidden() =
         runCatching {
-            appContext.packageManager.getPackageInfo(ORIGINAL_PACKAGE_NAME, 0)
+            appContext.packageManager.getPackageInfoCompat(ORIGINAL_PACKAGE_NAME, 0L)
         }.isFailure
 
     init {
@@ -76,10 +81,11 @@ class StealthTutorialViewModel(
     }
 
     fun refresh() {
-        val action =
-            if (isShizukuHidden()) Action.UNHIDE
-            else if (app.packageName == ORIGINAL_PACKAGE_NAME) Action.HIDE
-            else Action.REHIDE
+        val action = when {
+            isShizukuHidden() -> Action.UNHIDE
+            app.packageName == ORIGINAL_PACKAGE_NAME -> Action.HIDE
+            else -> Action.REHIDE
+        }
         _uiState.value = UiState.Idle(action)
     }
 
@@ -96,30 +102,29 @@ class StealthTutorialViewModel(
         if (createJob?.isActive == true) return
         createJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                _uiState.postValue(UiState.Loading)
+                _uiState.value = UiState.Loading
 
-                val apk =
-                    when (apkType) {
-                        ApkType.CLONE -> {
-                            File(app.applicationInfo.sourceDir)
-                                .changePackageName(
-                                    _packageName ?: app.packageName.appendRandomSuffix(),
-                                    patchDir.value,
-                                    maybeCreateSigningKey = true,
-                                    displayName = _displayName
-                                )
-                        }
-                        ApkType.STUB ->
-                            // The stub holds the name clients still ask for and passes what it
-                            // receives to this app, which is the copy that is installed.
-                            createStubApk(ORIGINAL_PACKAGE_NAME, app.packageName, patchDir.value)
+                val apk = when (apkType) {
+                    ApkType.CLONE -> {
+                        File(app.applicationInfo.sourceDir)
+                            .changePackageName(
+                                _packageName ?: app.packageName.appendRandomSuffix(),
+                                patchDir.value,
+                                maybeCreateSigningKey = true,
+                                displayName = _displayName
+                            )
                     }
+                    ApkType.STUB ->
+                        // The stub holds the name clients still ask for and passes what it
+                        // receives to this app, which is the copy that is installed.
+                        createStubApk(ORIGINAL_PACKAGE_NAME, app.packageName, patchDir.value)
+                }
 
-                _uiState.postValue(UiState.Pending(apk, apkType))
+                _uiState.value = UiState.Pending(apk, apkType)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.postValue(UiState.Error(e))
+                _uiState.value = UiState.Error(e)
                 Log.e("StealthTutorialViewModel", "Error creating APK", e)
                 // The dialog can show the sentence; the stack goes to the log this app keeps,
                 // which is how a failure inside the repackaging libraries is ever identified.
@@ -139,7 +144,6 @@ const val MAX_DISPLAY_NAME_LENGTH = 30
 fun String.validateDisplayName(): Int? = when {
     // Blank is not a problem: it means the copy keeps the name it has.
     trim().length > MAX_DISPLAY_NAME_LENGTH -> R.string.stealth_error_display_name_too_long
-
     else -> null
 }
 

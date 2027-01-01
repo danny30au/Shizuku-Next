@@ -2,7 +2,7 @@ package moe.shizuku.manager.manage
 
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Activity
-import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityManager
@@ -33,6 +33,9 @@ class HidingLaunchActivity : Activity() {
         /** Kept so an older shell command still names an owner app. */
         const val EXTRA_PACKAGE = "moe.shizuku.manager.extra.HIDING_PACKAGE"
         private const val TAG = AppConstants.TAG
+        private const val SETTLE_LIMIT_MS = 3_000L
+        private const val SETTLE_POLL_MS = 100L
+        private const val WORK_SETTLE_MS = 500L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,7 +51,7 @@ class HidingLaunchActivity : Activity() {
 
         // The writes are binder calls and the VPN signal may stop a client, so they are kept off
         // the main thread; the opening comes back to it, while this activity is still in front.
-        thread(name = "hiding-launch") {
+        thread(name = "hiding-launch", isDaemon = true) {
             runCatching { Hiding.hideAllFor(key) }
                 .onFailure { Diag.warn(TAG, "hiding before reopening $key failed", it) }
             if (Hiding.isAccessibilityHiddenFor(key)) {
@@ -62,13 +65,22 @@ class HidingLaunchActivity : Activity() {
                 }
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 if (!Hiding.launch(key)) {
                     Diag.warn(TAG, "could not reopen $key")
                 }
                 finish()
-                @Suppress("DEPRECATION")
-                overridePendingTransition(0, 0)
+                disableCloseTransition()
             }
+        }
+    }
+
+    private fun disableCloseTransition() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 
@@ -95,8 +107,4 @@ class HidingLaunchActivity : Activity() {
         }
         Diag.warn(TAG, "accessibility services still bound after ${SETTLE_LIMIT_MS}ms; reopening")
     }
-
-    private val SETTLE_LIMIT_MS = 3_000L
-    private val SETTLE_POLL_MS = 100L
-    private val WORK_SETTLE_MS = 500L
 }

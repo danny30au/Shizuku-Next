@@ -6,7 +6,6 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
-import androidx.lifecycle.Observer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import moe.shizuku.manager.start.hasPermission
@@ -23,13 +22,13 @@ class AdbMdns(
     context: Context,
     private val serviceType: String,
     private val allowSystemPicker: Boolean,
-    private val observer: Observer<Pair<String, Int>>
+    private val observer: (Pair<String, Int>) -> Unit
 ) {
 
     constructor(
         context: Context,
         serviceType: String,
-        observer: Observer<Pair<String, Int>>
+        observer: (Pair<String, Int>) -> Unit
     ) : this(context, serviceType, allowSystemPicker = true, observer = observer)
 
     private val appContext = context.applicationContext
@@ -313,7 +312,7 @@ class AdbMdns(
         synchronized(notifyLock) {
             if (running && searchGeneration == generation && name == serviceName) {
                 lastNotified = null
-                observer.onChanged("" to -1)
+                observer("" to -1)
             }
         }
     }
@@ -391,7 +390,7 @@ class AdbMdns(
             if (!running || searchGeneration != generation || pair == lastNotified) return
             serviceName = name
             lastNotified = pair
-            observer.onChanged(pair)
+            observer(pair)
         }
     }
 
@@ -506,7 +505,7 @@ class AdbMdns(
             synchronized(adbMdns.notifyLock) {
                 if (adbMdns.running && adbMdns.searchGeneration == generation && name == adbMdns.serviceName) {
                     adbMdns.lastNotified = null
-                    adbMdns.observer.onChanged("" to -1)
+                    adbMdns.observer("" to -1)
                 }
             }
         }

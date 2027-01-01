@@ -1,26 +1,24 @@
-#include <jni.h>
-#include <dirent.h>
-#include <unistd.h>
-#include <mntent.h>
-#include <sys/types.h>
-#include <sys/stat.h>
 #include <cassert>
 #include <cstring>
+#include <iterator>
+#include <jni.h>
 #include "selinux.h"
 
 #define LOG_TAG "ShizukuServer"
 
 #include "logging.h"
 
-static jint setcontext(JNIEnv *env, jobject thiz, jstring jName) {
-    if (!jName || !se::setcon)
+static jint setcontext(JNIEnv *env, jobject /*thiz*/, jstring jName) {
+    if (jName == nullptr || se::setcon == nullptr) {
         return -1;
+    }
 
     const char *name = env->GetStringUTFChars(jName, nullptr);
-    if (!name)
+    if (name == nullptr) {
         return -1;
+    }
 
-    int res = se::setcon(name);
+    const int res = se::setcon(name);
     if (res == -1) PLOGE("setcon %s", name);
 
     env->ReleaseStringUTFChars(jName, name);
@@ -28,39 +26,33 @@ static jint setcontext(JNIEnv *env, jobject thiz, jstring jName) {
     return res;
 }
 
-static JNINativeMethod gMethods[] = {
-        {"setSELinuxContext", "(Ljava/lang/String;)I", (void *) setcontext},
+static const JNINativeMethod gMethods[] = {
+        {"setSELinuxContext", "(Ljava/lang/String;)I", reinterpret_cast<void *>(setcontext)},
 };
 
-static int registerNativeMethods(JNIEnv *env, const char *className,
-                                 JNINativeMethod *gMethods, int numMethods) {
-    jclass clazz;
-    clazz = env->FindClass(className);
-    if (clazz == nullptr)
+static jboolean registerNativeMethods(JNIEnv *env, const char *className,
+                                      const JNINativeMethod *methods, jint numMethods) {
+    jclass clazz = env->FindClass(className);
+    if (clazz == nullptr) {
         return JNI_FALSE;
+    }
 
-    jint res = env->RegisterNatives(clazz, gMethods, numMethods);
+    const jint res = env->RegisterNatives(clazz, methods, numMethods);
     env->DeleteLocalRef(clazz);
-    if (res < 0)
-        return JNI_FALSE;
-
-    return JNI_TRUE;
+    return res < 0 ? JNI_FALSE : JNI_TRUE;
 }
 
-static int registerNatives(JNIEnv *env) {
-    if (!registerNativeMethods(env, "moe/shizuku/server/utils/NativeHelper", gMethods,
-                               sizeof(gMethods) / sizeof(gMethods[0])))
-        return JNI_FALSE;
-
-    return JNI_TRUE;
+static jboolean registerNatives(JNIEnv *env) {
+    return registerNativeMethods(env, "moe/shizuku/server/utils/NativeHelper", gMethods,
+                                 static_cast<jint>(std::size(gMethods)));
 }
 
-JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void * /*reserved*/) {
     JNIEnv *env = nullptr;
-    jint result;
 
-    if (vm->GetEnv((void **) &env, JNI_VERSION_1_6) != JNI_OK)
+    if (vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
         return -1;
+    }
 
     assert(env != nullptr);
 
@@ -71,7 +63,5 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
         return -1;
     }
 
-    result = JNI_VERSION_1_6;
-
-    return result;
+    return JNI_VERSION_1_6;
 }

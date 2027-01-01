@@ -59,9 +59,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -274,8 +274,9 @@ fun LabsToggleScreen(
     val pm = context.packageManager
     val autostart = feature == AppToggleFeature.AUTOSTART
     val supported = !autostart || AutoStartGate.supported
-    val revision by AutoStartGate.revision.collectAsState()
-    val server by remember { ShizukuStateMachine.asFlow() }.collectAsState(ShizukuStateMachine.get())
+    val revision by AutoStartGate.revision.collectAsStateWithLifecycle()
+    val server by remember { ShizukuStateMachine.asFlow() }
+        .collectAsStateWithLifecycle(initialValue = ShizukuStateMachine.get())
     var busy by remember { mutableStateOf(false) }
     var readFailed by remember { mutableStateOf(false) }
 
@@ -295,7 +296,7 @@ fun LabsToggleScreen(
     val sort = rememberAppSort(feature.name)
     var version by remember { mutableIntStateOf(0) }
     var running by remember { mutableStateOf(ShizukuStateMachine.isRunning()) }
-    val firewallMode by SmartForegroundFirewallService.mode.collectAsState()
+    val firewallMode by SmartForegroundFirewallService.mode.collectAsStateWithLifecycle()
     var changedAppModes by remember { mutableStateOf<Map<String, FirewallAppMode>>(emptyMap()) }
     var vpnClient by remember { mutableStateOf(Hiding.chosenVpnClient()) }
     var applyingRestrictions by remember {
@@ -1515,7 +1516,7 @@ private suspend fun readBlocked(
 @Composable
 private fun FirewallModePicker(mode: FirewallMode, enabled: Boolean) {
     val context = LocalContext.current
-    val status by SmartForegroundFirewallService.status.collectAsState()
+    val status by SmartForegroundFirewallService.status.collectAsStateWithLifecycle()
     var expanded by remember { mutableStateOf(false) }
     val canChoose = (enabled || mode != FirewallMode.DEFAULT) &&
         status != SmartForegroundFirewallService.Status.STARTING

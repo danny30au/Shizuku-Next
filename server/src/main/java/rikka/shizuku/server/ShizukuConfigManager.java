@@ -237,10 +237,13 @@ public class ShizukuConfigManager extends ConfigManager {
         }
     }
 
-    private final Runnable mWriteRunner = () -> {
+    private final ShizukuConfig config;
+    private final Runnable mWriteRunner = this::writeConfigSnapshot;
+
+    private void writeConfigSnapshot() {
         int version;
         List<ShizukuConfig.PackageEntry> snapshot;
-        synchronized (ShizukuConfigManager.this) {
+        synchronized (this) {
             version = config.version;
             snapshot = new ArrayList<>(config.packages.size());
             for (int i = 0, count = config.packages.size(); i < count; i++) {
@@ -253,7 +256,7 @@ public class ShizukuConfigManager extends ConfigManager {
             }
         }
         writeSnapshot(version, snapshot);
-    };
+    }
 
     private static final class UidIndex {
         static final UidIndex EMPTY = new UidIndex(new int[0], new ShizukuConfig.PackageEntry[0]);
@@ -272,7 +275,6 @@ public class ShizukuConfigManager extends ConfigManager {
         }
     }
 
-    private final ShizukuConfig config;
     private volatile UidIndex packageIndex = UidIndex.EMPTY;
     /** UIDs updated or removed before startup reconciliation completes, so reconciliation does not overwrite them. */
     private final Set<Integer> mutatedUids = new HashSet<>();

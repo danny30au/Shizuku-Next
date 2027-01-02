@@ -154,16 +154,18 @@ object ApkSigner {
         // reading the field on an older platform is a NoSuchFieldError, not a null. The
         // deprecated `signatures` is the same certificate the newer field reports - this app
         // has never been through a signing-key rotation - so it is the correct fallback.
-        val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
-        val info = appContext.packageManager.getPackageInfoCompat(
-            appContext.packageName,
-            (if (legacy) PackageManager.GET_SIGNATURES else PackageManager.GET_SIGNING_CERTIFICATES).toLong()
-        )
-
-        val signers = if (legacy) {
-            info.signatures ?: emptyArray()
-        } else {
+        val signers = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = appContext.packageManager.getPackageInfoCompat(
+                appContext.packageName,
+                PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+            )
             info.signingInfo?.apkContentsSigners ?: emptyArray()
+        } else {
+            val info = appContext.packageManager.getPackageInfoCompat(
+                appContext.packageName,
+                PackageManager.GET_SIGNATURES.toLong()
+            )
+            info.signatures ?: emptyArray()
         }
         require(signers.isNotEmpty()) { "No signing certificates found" }
 

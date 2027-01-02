@@ -701,7 +701,9 @@ class AdbPairingAccessibilityService : AccessibilityService() {
         // The device accepted this app's key, so the home screen stops offering a pairing.
         ShizukuSettings.setAdbPaired(true)
         // The notification-driven search has nothing left to find.
-        runCatching { startService(AdbPairingService.stopIntent(this)) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { startService(AdbPairingService.stopIntent(this)) }
+        }
 
         // Pairing was the only thing standing between the user and a running Shizuku,
         // so start it instead of sending them back to tap Start again.

@@ -50,10 +50,26 @@ fun PackageManager.queryIntentActivitiesCompat(intent: Intent, flags: Long = 0L)
         queryIntentActivities(intent, flags.toInt())
     }
 
+fun PackageManager.queryBroadcastReceiversCompat(intent: Intent, flags: Long = 0L): List<ResolveInfo> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        queryBroadcastReceivers(intent, PackageManager.ResolveInfoFlags.of(flags))
+    } else {
+        @Suppress("DEPRECATION")
+        queryBroadcastReceivers(intent, flags.toInt())
+    }
+
 fun PackageManager.getInstalledPackagesCompat(flags: Long = 0L): List<PackageInfo> =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         getInstalledPackages(PackageManager.PackageInfoFlags.of(flags))
     } else {
         @Suppress("DEPRECATION")
         getInstalledPackages(flags.toInt())
+    }
+
+fun PackageManager.resolveActivityCompat(intent: Intent, flags: Long = 0L): ResolveInfo? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        resolveActivity(intent, PackageManager.ResolveInfoFlags.of(flags))
+    } else {
+        @Suppress("DEPRECATION")
+        resolveActivity(intent, flags.toInt())
     }

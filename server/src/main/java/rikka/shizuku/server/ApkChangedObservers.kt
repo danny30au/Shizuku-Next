@@ -1,5 +1,6 @@
 package rikka.shizuku.server
 
+import android.os.Build
 import android.os.FileObserver
 import android.util.Log
 import java.io.File
@@ -22,9 +23,8 @@ object ApkChangedObservers {
      */
     @JvmStatic
     fun start(apkPath: String, listener: ApkChangedListener): Boolean {
-        // inotify watchs inode, if the there are still processes holds the file, DELTE_SELF will not be triggered
-        // so we need to watch the parent folder
-
+        // inotify watches inode; if processes still hold the file open, DELETE_SELF is not triggered,
+        // so we watch the parent directory instead.
         val path = File(apkPath).parent ?: return false
         synchronized(observers) {
             val existing = observers[path]
@@ -67,9 +67,20 @@ object ApkChangedObservers {
 }
 
 /** Watches one APK folder for a `base.apk` deletion. */
-class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) {
+class ApkChangedObserver(private val path: String) {
 
     private val listeners = CopyOnWriteArraySet<ApkChangedListener>()
+
+    private val delegate: FileObserver = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        object : FileObserver(File(path), FileObserver.DELETE) {
+            override fun onEvent(event: Int, path: String?) = handleEvent(event, path)
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        object : FileObserver(path, FileObserver.DELETE) {
+            override fun onEvent(event: Int, path: String?) = handleEvent(event, path)
+        }
+    }
 
     /** Adds [listener], returning false when it was already registered. */
     fun addListener(listener: ApkChangedListener): Boolean {
@@ -90,9 +101,9 @@ class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) 
      * Stops the watch on a `base.apk` deletion, removes this observer from the shared map, and
      * tells every listener.
      */
-    override fun onEvent(event: Int, path: String?) {
+    private fun handleEvent(event: Int, fileName: String?) {
         if (Log.isLoggable("ShizukuServer", Log.DEBUG)) {
-            Log.d("ShizukuServer", "onEvent: ${eventToString(event)} $path")
+            Log.d("ShizukuServer", "onEvent: ${eventToString(event)} $fileName")
         }
 
         if ((event and 0x00008000 /* IN_IGNORED */) != 0) {
@@ -104,11 +115,7 @@ class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) 
             return
         }
 
-        if (path == null) {
-            return
-        }
-
-        if (path == "base.apk") {
+        if (fileName == "base.apk") {
             val snapshot = synchronized(observers) {
                 stopWatching()
                 // Out of the map as well, or a later start() for the same folder would be handed
@@ -123,14 +130,14 @@ class ApkChangedObserver(private val path: String) : FileObserver(path, DELETE) 
     }
 
     /** Starts the inotify watch and logs its path. */
-    override fun startWatching() {
-        super.startWatching()
+    fun startWatching() {
+        delegate.startWatching()
         Log.d("ShizukuServer", "start watching $path")
     }
 
     /** Stops the inotify watch and logs its path. */
-    override fun stopWatching() {
-        super.stopWatching()
+    fun stopWatching() {
+        delegate.stopWatching()
         Log.d("ShizukuServer", "stop watching $path")
     }
 }

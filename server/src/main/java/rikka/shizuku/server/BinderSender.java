@@ -3,7 +3,6 @@ package rikka.shizuku.server;
 import static android.app.ActivityManagerHidden.UID_OBSERVER_ACTIVE;
 import static android.app.ActivityManagerHidden.UID_OBSERVER_CACHED;
 import static android.app.ActivityManagerHidden.UID_OBSERVER_GONE;
-import static android.app.ActivityManagerHidden.UID_OBSERVER_IDLE;
 
 import android.app.ActivityManagerHidden;
 import android.content.pm.PackageInfo;
@@ -11,8 +10,6 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.RemoteException;
 import android.text.TextUtils;
-
-import androidx.annotation.RequiresApi;
 
 import java.util.Arrays;
 import java.util.List;
@@ -24,9 +21,12 @@ import rikka.hidden.compat.adapter.ProcessObserverAdapter;
 import rikka.hidden.compat.adapter.UidObserverAdapter;
 import rikka.shizuku.server.util.Logger;
 
-public class BinderSender {
+public final class BinderSender {
 
     private static final Logger LOGGER = new Logger("BinderSender");
+
+    private BinderSender() {
+    }
 
     private static final String PERMISSION_MANAGER = "moe.shizuku.manager.permission.MANAGER";
     private static final String PERMISSION = "moe.shizuku.manager.permission.API_V23";
@@ -254,7 +254,6 @@ public class BinderSender {
         }
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.N)
     private static class UidObserver extends UidObserverAdapter {
 
         private static final int MAX_TRACKED_UIDS = 1024;
@@ -370,7 +369,7 @@ public class BinderSender {
             LOGGER.e(tr, "registerProcessObserver");
         }
 
-        if (Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             int flags = UID_OBSERVER_GONE | UID_OBSERVER_ACTIVE;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 flags |= UID_OBSERVER_CACHED;

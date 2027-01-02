@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.Build;
 import android.util.Log;
 
 /**
@@ -36,8 +37,8 @@ public final class StubForwarding {
     /** The package to pass a request to, or null when this is the app itself. */
     public static String target(Context context) {
         try {
-            ApplicationInfo info = context.getPackageManager()
-                    .getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA);
+            ApplicationInfo info = getApplicationInfoCompat(
+                    context.getPackageManager(), context.getPackageName());
             if (info == null || info.metaData == null) return null;
 
             String declared = info.metaData.getString(TARGET_META_DATA);
@@ -52,6 +53,16 @@ public final class StubForwarding {
             Log.w(TAG, "Could not read the package this stub forwards to", tr);
             return null;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static ApplicationInfo getApplicationInfoCompat(
+            PackageManager pm, String packageName) throws PackageManager.NameNotFoundException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return pm.getApplicationInfo(
+                    packageName, PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA));
+        }
+        return pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA);
     }
 
     /**

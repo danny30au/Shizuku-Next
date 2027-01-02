@@ -1,7 +1,7 @@
 package moe.shizuku.manager.adb
 
-import android.annotation.TargetApi
 import android.app.*
+import androidx.annotation.RequiresApi
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -26,7 +26,7 @@ import moe.shizuku.manager.receiver.ShizukuReceiverStarter
 import rikka.core.ktx.unsafeLazy
 import java.net.ConnectException
 
-@TargetApi(Build.VERSION_CODES.R)
+@RequiresApi(Build.VERSION_CODES.R)
 class AdbPairingService : Service() {
 
     // Cancelled with the service, so a pairing whose notification was dismissed does not

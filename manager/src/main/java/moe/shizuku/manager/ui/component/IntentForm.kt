@@ -2,7 +2,7 @@ package moe.shizuku.manager.ui.component
 
 import android.content.ComponentName
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,7 +79,7 @@ internal class IntentDraft {
      * The user the picked component belongs to. The owner unless an activity of a work copy was
      * picked; a hand-written component stays on the owner because nothing here says otherwise.
      */
-    var userId by mutableStateOf(UserHandleCompat.myUserId())
+    var userId by mutableIntStateOf(UserHandleCompat.myUserId())
     var categories by mutableStateOf("")
     var extras by mutableStateOf<List<Extra>>(emptyList())
     var flags by mutableStateOf<Set<Int>>(emptySet())
@@ -133,7 +134,7 @@ internal class IntentDraft {
     fun build(): Intent {
         val intent = Intent()
         if (action.isNotBlank()) intent.action = action.trim()
-        if (data.isNotBlank()) intent.data = Uri.parse(data.trim())
+        if (data.isNotBlank()) intent.data = data.trim().toUri()
         if (type.isNotBlank()) intent.type = type.trim()
 
         val namedPackage = packageName.trim()

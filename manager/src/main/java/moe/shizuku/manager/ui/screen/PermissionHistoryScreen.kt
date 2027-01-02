@@ -41,6 +41,7 @@ import moe.shizuku.manager.R
 import moe.shizuku.manager.authorization.PermissionAction
 import moe.shizuku.manager.authorization.PermissionEvent
 import moe.shizuku.manager.authorization.PermissionHistoryLog
+import moe.shizuku.manager.ktx.getApplicationInfoCompat
 import moe.shizuku.manager.ui.component.AppAlertDialog
 import moe.shizuku.manager.ui.component.CenteredMessage
 import moe.shizuku.manager.ui.component.SegmentedListItem
@@ -88,7 +89,7 @@ fun PermissionHistoryScreen(bottomPadding: Dp, onBack: () -> Unit) {
             // An app that has since been uninstalled keeps its line, under its package name.
             val loadedLabels = read.map { it.packageName }.distinct().associateWith { name ->
                 runCatching {
-                    pm.getApplicationLabel(pm.getApplicationInfo(name, 0)).toString()
+                    pm.getApplicationLabel(pm.getApplicationInfoCompat(name)).toString()
                 }.getOrElse { name }
             }
             read to loadedLabels

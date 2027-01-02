@@ -13,6 +13,8 @@ import android.os.Bundle
 import android.provider.Settings
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.ktx.queryBroadcastReceiversCompat
+import moe.shizuku.manager.ktx.queryIntentActivitiesCompat
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.UserHandleCompat
@@ -407,9 +409,9 @@ object Activities {
     fun targets(context: Context, intent: Intent, broadcast: Boolean): List<Target> = runCatching {
         val pm = context.packageManager
         val infos = if (broadcast) {
-            pm.queryBroadcastReceivers(intent, 0).mapNotNull { it.activityInfo }
+            pm.queryBroadcastReceiversCompat(intent).mapNotNull { it.activityInfo }
         } else {
-            pm.queryIntentActivities(intent, 0).mapNotNull { it.activityInfo }
+            pm.queryIntentActivitiesCompat(intent).mapNotNull { it.activityInfo }
         }
 
         infos.map { info ->

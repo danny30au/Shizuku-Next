@@ -52,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +83,7 @@ import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ui.component.televisionTextInput
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.ktx.queryIntentActivitiesCompat
 import moe.shizuku.manager.install.AppInstall
 import moe.shizuku.manager.install.PackageInspect
 import moe.shizuku.manager.ui.component.PillButton
@@ -153,7 +155,7 @@ internal fun InstallerScreen(initial: ExternalApkInstaller.Source?, bottomPaddin
     // thing somebody does - and goes when the screen does.
     var picked by remember(initial) { mutableStateOf(initial) }
     val target = picked?.target
-    var refresh by remember { mutableStateOf(0) }
+    var refresh by remember { mutableIntStateOf(0) }
     var options by remember { mutableStateOf(AppInstall.Options()) }
     var sourceMenu by remember { mutableStateOf(false) }
     // The options as they were when the install was started, not as they are now: a switch moved
@@ -976,11 +978,10 @@ private fun detail(output: String): String = output.lineSequence()
  */
 private fun launcherIntent(context: Context, packageName: String): Intent? = runCatching {
     context.packageManager.getLaunchIntentForPackage(packageName)
-        ?: context.packageManager.queryIntentActivities(
+        ?: context.packageManager.queryIntentActivitiesCompat(
             Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
-                .setPackage(packageName),
-            0
+                .setPackage(packageName)
         ).firstOrNull()?.let { activity ->
             Intent(Intent.ACTION_MAIN)
                 .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)

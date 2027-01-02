@@ -94,31 +94,32 @@ public class ShizukuConfigManager extends ConfigManager {
         ShizukuConfig config = new ShizukuConfig();
         reader.beginObject();
         while (reader.hasNext()) {
-            String name = reader.nextName();
-            if ("version".equals(name)) {
-                if (reader.peek() == JsonToken.NULL) {
-                    reader.nextNull();
-                } else {
-                    config.version = reader.nextInt();
-                }
-            } else if ("packages".equals(name)) {
-                if (reader.peek() == JsonToken.NULL) {
-                    reader.nextNull();
-                    config.packages = new ArrayList<>();
-                } else {
-                    List<ShizukuConfig.PackageEntry> list = new ArrayList<>();
-                    reader.beginArray();
-                    while (reader.hasNext()) {
-                        ShizukuConfig.PackageEntry entry = readPackageEntry(reader);
-                        if (entry != null) {
-                            list.add(entry);
-                        }
+            switch (reader.nextName()) {
+                case "version" -> {
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        config.version = reader.nextInt();
                     }
-                    reader.endArray();
-                    config.packages = list;
                 }
-            } else {
-                reader.skipValue();
+                case "packages" -> {
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                        config.packages = new ArrayList<>();
+                    } else {
+                        List<ShizukuConfig.PackageEntry> list = new ArrayList<>();
+                        reader.beginArray();
+                        while (reader.hasNext()) {
+                            ShizukuConfig.PackageEntry entry = readPackageEntry(reader);
+                            if (entry != null) {
+                                list.add(entry);
+                            }
+                        }
+                        reader.endArray();
+                        config.packages = list;
+                    }
+                }
+                default -> reader.skipValue();
             }
         }
         reader.endObject();
@@ -136,35 +137,37 @@ public class ShizukuConfigManager extends ConfigManager {
         List<String> packages = new ArrayList<>();
         reader.beginObject();
         while (reader.hasNext()) {
-            String name = reader.nextName();
-            if ("uid".equals(name)) {
-                if (reader.peek() == JsonToken.NULL) {
-                    reader.nextNull();
-                } else {
-                    uid = reader.nextInt();
-                }
-            } else if ("flags".equals(name)) {
-                if (reader.peek() == JsonToken.NULL) {
-                    reader.nextNull();
-                } else {
-                    flags = reader.nextInt();
-                }
-            } else if ("packages".equals(name)) {
-                if (reader.peek() == JsonToken.NULL) {
-                    reader.nextNull();
-                } else {
-                    reader.beginArray();
-                    while (reader.hasNext()) {
-                        if (reader.peek() == JsonToken.NULL) {
-                            reader.nextNull();
-                        } else {
-                            packages.add(reader.nextString());
-                        }
+            switch (reader.nextName()) {
+                case "uid" -> {
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        uid = reader.nextInt();
                     }
-                    reader.endArray();
                 }
-            } else {
-                reader.skipValue();
+                case "flags" -> {
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        flags = reader.nextInt();
+                    }
+                }
+                case "packages" -> {
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull();
+                    } else {
+                        reader.beginArray();
+                        while (reader.hasNext()) {
+                            if (reader.peek() == JsonToken.NULL) {
+                                reader.nextNull();
+                            } else {
+                                packages.add(reader.nextString());
+                            }
+                        }
+                        reader.endArray();
+                    }
+                }
+                default -> reader.skipValue();
             }
         }
         reader.endObject();
@@ -234,26 +237,22 @@ public class ShizukuConfigManager extends ConfigManager {
         }
     }
 
-    private final Runnable mWriteRunner = new Runnable() {
-
-        @Override
-        public void run() {
-            int version;
-            List<ShizukuConfig.PackageEntry> snapshot;
-            synchronized (ShizukuConfigManager.this) {
-                version = config.version;
-                snapshot = new ArrayList<>(config.packages.size());
-                for (int i = 0, count = config.packages.size(); i < count; i++) {
-                    ShizukuConfig.PackageEntry entry = config.packages.get(i);
-                    ShizukuConfig.PackageEntry copy = new ShizukuConfig.PackageEntry(entry.uid, entry.flags);
-                    if (entry.packages != null && !entry.packages.isEmpty()) {
-                        copy.packages = new ArrayList<>(entry.packages);
-                    }
-                    snapshot.add(copy);
+    private final Runnable mWriteRunner = () -> {
+        int version;
+        List<ShizukuConfig.PackageEntry> snapshot;
+        synchronized (ShizukuConfigManager.this) {
+            version = config.version;
+            snapshot = new ArrayList<>(config.packages.size());
+            for (int i = 0, count = config.packages.size(); i < count; i++) {
+                ShizukuConfig.PackageEntry entry = config.packages.get(i);
+                ShizukuConfig.PackageEntry copy = new ShizukuConfig.PackageEntry(entry.uid, entry.flags);
+                if (entry.packages != null && !entry.packages.isEmpty()) {
+                    copy.packages = new ArrayList<>(entry.packages);
                 }
+                snapshot.add(copy);
             }
-            writeSnapshot(version, snapshot);
         }
+        writeSnapshot(version, snapshot);
     };
 
     private static final class UidIndex {
@@ -416,12 +415,9 @@ public class ShizukuConfigManager extends ConfigManager {
                 for (PackageInfo pi : forUser) {
                     if (pi != null && pi.applicationInfo != null && pi.packageName != null
                             && trackedUids.contains(pi.applicationInfo.uid)) {
-                        List<String> list = installedByUid.get(pi.applicationInfo.uid);
-                        if (list == null) {
-                            list = new ArrayList<>(1);
-                            installedByUid.put(pi.applicationInfo.uid, list);
-                        }
-                        list.add(pi.packageName);
+                        installedByUid
+                                .computeIfAbsent(pi.applicationInfo.uid, ignored -> new ArrayList<>(1))
+                                .add(pi.packageName);
                     }
                 }
             }

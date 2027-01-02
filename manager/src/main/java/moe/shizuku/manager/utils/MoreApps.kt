@@ -3,7 +3,8 @@ package moe.shizuku.manager.utils
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
+import moe.shizuku.manager.ktx.queryIntentActivitiesCompat
 
 /**
  * The community's index of Shizuku modules, which is a website and not something this app owns.
@@ -34,7 +35,7 @@ object MoreApps {
         // Opened in that browser rather than "wherever this link goes": the browser was chosen
         // above, and leaving the package off would hand the decision back to whatever else
         // happens to claim the link.
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(URL)).setPackage(browserPackage)
+        val intent = Intent(Intent.ACTION_VIEW, URL.toUri()).setPackage(browserPackage)
 
         // A browser launched from anything that is not an activity needs a task of its own; in
         // the app it is an activity, so this only matters if the caller was something else.
@@ -61,8 +62,8 @@ object MoreApps {
         // The first entry is the system's own preference order, so the default is still the one
         // that opens when there is one.
         val candidates = try {
-            context.packageManager.queryIntentActivities(probe, 0)
-        } catch (tr: Throwable) {
+            context.packageManager.queryIntentActivitiesCompat(probe)
+        } catch (_: Throwable) {
             emptyList()
         }
 

@@ -12,6 +12,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.*
 import moe.shizuku.manager.ShizukuApplication
+import moe.shizuku.manager.ktx.getPackageInfoCompat
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.cert.X509v3CertificateBuilder
@@ -154,9 +155,9 @@ object ApkSigner {
         // deprecated `signatures` is the same certificate the newer field reports - this app
         // has never been through a signing-key rotation - so it is the correct fallback.
         val legacy = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
-        val info = appContext.packageManager.getPackageInfo(
+        val info = appContext.packageManager.getPackageInfoCompat(
             appContext.packageName,
-            if (legacy) PackageManager.GET_SIGNATURES else PackageManager.GET_SIGNING_CERTIFICATES
+            (if (legacy) PackageManager.GET_SIGNATURES else PackageManager.GET_SIGNING_CERTIFICATES).toLong()
         )
 
         val signers = if (legacy) {

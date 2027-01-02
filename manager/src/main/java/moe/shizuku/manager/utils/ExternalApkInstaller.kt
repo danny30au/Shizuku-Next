@@ -24,6 +24,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.install.AppInstall
+import moe.shizuku.manager.ktx.queryIntentActivitiesCompat
+import moe.shizuku.manager.ktx.resolveActivityCompat
 
 /** A successful handoff only means an external intent was dispatched. The handler may read later. */
 internal object ExternalApkInstaller {
@@ -79,13 +81,13 @@ internal object ExternalApkInstaller {
                 PackageManager.PERMISSION_GRANTED
         }
         // Before a choice, the system chooser or implicit resolver can be the only URI grantee.
-        if (canRead(pm.resolveActivity(Intent(Intent.ACTION_CHOOSER), PackageManager.MATCH_DEFAULT_ONLY))) return true
+        if (canRead(pm.resolveActivityCompat(Intent(Intent.ACTION_CHOOSER), PackageManager.MATCH_DEFAULT_ONLY.toLong()))) return true
         return types.any { type ->
             val actions = if (file.extension == "apk") apkActions else listOf(Intent.ACTION_VIEW)
             actions.any { action ->
                 val intent = Intent(action).setDataAndType(uri, type)
-                canRead(pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)) ||
-                    pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any(::canRead)
+                canRead(pm.resolveActivityCompat(intent, PackageManager.MATCH_DEFAULT_ONLY.toLong())) ||
+                    pm.queryIntentActivitiesCompat(intent, PackageManager.MATCH_DEFAULT_ONLY.toLong()).any(::canRead)
             }
         }
     }
@@ -277,12 +279,12 @@ internal object ExternalApkInstaller {
         val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", apk)
         val view = Intent(Intent.ACTION_VIEW).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         val pm = activity.packageManager
-        val flags = PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER
+        val flags = (PackageManager.MATCH_DEFAULT_ONLY or PackageManager.GET_RESOLVED_FILTER).toLong()
         if (!apk.setLastModified(System.currentTimeMillis())) throw ActivityNotFoundException()
         if (apk.extension == "apk") {
             for (action in apkActions) {
                 val intent = Intent(view).setAction(action).setDataAndType(uri, APK)
-                val matches = pm.queryIntentActivities(intent, flags)
+                val matches = pm.queryIntentActivitiesCompat(intent, flags)
                 val targets = matches.mapNotNull { match ->
                     val component = usableComponent(activity, match) ?: return@mapNotNull null
                     val filter = match.filter ?: return@mapNotNull null
@@ -307,7 +309,7 @@ internal object ExternalApkInstaller {
         // installer in the chooser in that case, but never include generic wildcard viewers.
         val apkUri = uri.buildUpon().path("${uri.path?.substringBeforeLast('/')}/package.apk").build()
         val apkIntent = Intent(view).setAction(Intent.ACTION_INSTALL_PACKAGE).setDataAndType(apkUri, APK)
-        val installers = pm.queryIntentActivities(apkIntent, flags)
+        val installers = pm.queryIntentActivitiesCompat(apkIntent, flags)
         val apkHandler = preferred(pm, apkIntent, installers)
         // INSTALL_PACKAGE and wildcard VIEW can live in separate filters on the same activity.
         val acceptsApk = apkHandler != null && installers.any { match ->
@@ -318,7 +320,7 @@ internal object ExternalApkInstaller {
         var wildcard: Intent? = null
         for (type in splitTypes[apk.extension].orEmpty()) {
             val intent = Intent(view).setDataAndType(uri, type)
-            val matches = pm.queryIntentActivities(intent, flags)
+            val matches = pm.queryIntentActivitiesCompat(intent, flags)
             val resolved = preferred(pm, intent, matches)
             for (match in matches) {
                 val component = usableComponent(activity, match) ?: continue

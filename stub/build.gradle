@@ -31,8 +31,8 @@ android {
 // Only the dex is used. The stub APK is assembled around it on device, under a manifest generated
 // there, and it is copied into the manager's assets the way rish's dex is - which is what the
 // preReleaseBuild/preDebugBuild dependencies in manager/build.gradle are for.
-android.applicationVariants.all { variant ->
-    variant.outputs.all {
+android.applicationVariants.configureEach { variant ->
+    variant.outputs.configureEach {
         def dexPath = "${rootProject.rootDir.path}/manager/src/main/assets"
         variant.assembleProvider.get().doLast {
             copy {

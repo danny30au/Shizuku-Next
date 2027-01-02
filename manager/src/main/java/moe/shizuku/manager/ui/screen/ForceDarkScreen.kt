@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.shizuku.manager.ui.component.televisionTextInput
 import moe.shizuku.manager.R
+import moe.shizuku.manager.ktx.queryIntentActivitiesCompat
 import moe.shizuku.manager.manage.ForceDark
 import moe.shizuku.manager.manage.InstalledPackages
 import moe.shizuku.manager.manage.firewallKey
@@ -118,7 +119,7 @@ fun ForceDarkScreen(bottomPadding: Dp, onBack: () -> Unit) {
             } else {
                 val launcherPkgs = runCatching {
                     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                    pm.queryIntentActivities(intent, 0).mapTo(HashSet()) { it.activityInfo.packageName }
+                    pm.queryIntentActivitiesCompat(intent).mapTo(HashSet()) { it.activityInfo.packageName }
                 }.getOrNull()
                 if (launcherPkgs != null) {
                     all.filter { it.packageName in launcherPkgs }

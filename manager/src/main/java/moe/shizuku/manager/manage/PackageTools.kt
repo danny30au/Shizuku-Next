@@ -16,6 +16,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.ktx.getPackageInfoCompat
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.ShizukuSystemApis
@@ -1062,7 +1063,7 @@ object PackageTools {
         }
         if (userId == UserHandleCompat.myUserId()) {
             val localUid = runCatching {
-                context.packageManager.getPackageInfo(packageName, 0)?.applicationInfo?.uid
+                context.packageManager.getPackageInfoCompat(packageName).applicationInfo?.uid
             }.getOrNull()
             if (localUid != null) {
                 return UidLookup(uid = localUid, confirmedAbsent = false)

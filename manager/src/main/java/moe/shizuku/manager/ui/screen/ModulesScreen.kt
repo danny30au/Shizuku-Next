@@ -84,6 +84,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -169,7 +170,7 @@ fun ModulesScreen(
     // it removed, looks unchanged to Compose and nothing re-reads those flags. This counts the
     // reads instead: it is part of what the list is computed from, so it is what makes the cards
     // re-read the state they actually have.
-    var reads by remember { mutableStateOf(0) }
+    var reads by remember { mutableIntStateOf(0) }
     var webUiFor by remember { mutableStateOf<AdbModule?>(null) }
     var actionFor by remember { mutableStateOf<AdbModule?>(null) }
     var catalogOpen by remember { mutableStateOf(false) }

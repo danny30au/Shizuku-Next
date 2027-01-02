@@ -8,12 +8,16 @@ import android.os.RemoteException;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import rikka.shizuku.server.ServerLog;
 import rikka.shizuku.server.util.BinderCompat;
 import rikka.shizuku.server.util.OsUtils;
 
-public class IContentProviderUtils {
+public final class IContentProviderUtils {
+
+    private IContentProviderUtils() {
+    }
 
     public static Bundle callCompat(
             @NonNull IContentProvider provider,
@@ -26,15 +30,15 @@ public class IContentProviderUtils {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 return provider.call(
-                        (new AttributionSource.Builder(OsUtils.getUid())).setPackageName(callingPkg).build(),
+                        new AttributionSource.Builder(OsUtils.getUid()).setPackageName(callingPkg).build(),
                         authority,
                         method,
                         arg,
                         extras
                 );
-            } else if (Build.VERSION.SDK_INT >= 30) {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 return provider.call(callingPkg, (String) null, authority, method, arg, extras);
-            } else if (Build.VERSION.SDK_INT >= 29) {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 return provider.call(callingPkg, authority, method, arg, extras);
             } else {
                 return provider.call(callingPkg, method, arg, extras);
@@ -44,12 +48,15 @@ public class IContentProviderUtils {
         }
     }
 
-    private static final Class<?>[][] SIG_CALL_31_PLUS = {
-            {AttributionSource.class, String.class, String.class, String.class, Bundle.class},
-            {String.class, String.class, String.class, String.class, String.class, Bundle.class},
-            {String.class, String.class, String.class, String.class, Bundle.class},
-            {String.class, String.class, String.class, Bundle.class}
-    };
+    @RequiresApi(Build.VERSION_CODES.S)
+    private static final class Api31Signatures {
+        static final Class<?>[][] CALL = {
+                {AttributionSource.class, String.class, String.class, String.class, Bundle.class},
+                {String.class, String.class, String.class, String.class, String.class, Bundle.class},
+                {String.class, String.class, String.class, String.class, Bundle.class},
+                {String.class, String.class, String.class, Bundle.class}
+        };
+    }
     private static final Class<?>[][] SIG_CALL_LEGACY = {
             {String.class, String.class, String.class, String.class, String.class, Bundle.class},
             {String.class, String.class, String.class, String.class, Bundle.class},
@@ -71,30 +78,23 @@ public class IContentProviderUtils {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             BinderCompat.ResolvedMethod resolved = sResolvedCall31Plus;
             if (resolved == null || resolved.ownerClass != provider.getClass()) {
-                resolved = BinderCompat.resolveFirst(provider, "call", SIG_CALL_31_PLUS);
+                resolved = BinderCompat.resolveFirst(provider, "call", Api31Signatures.CALL);
                 sResolvedCall31Plus = resolved;
             }
             if (resolved != null) {
-                switch (resolved.variant) {
-                    case 0: {
-                        AttributionSource source = (new AttributionSource.Builder(OsUtils.getUid()))
+                outcome = switch (resolved.variant) {
+                    case 0 -> {
+                        var source = new AttributionSource.Builder(OsUtils.getUid())
                                 .setPackageName(callingPkg)
                                 .build();
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, source, authority, method, arg, extras);
-                        break;
+                        yield BinderCompat.invokeResolved(resolved.method, provider, source, authority, method, arg, extras);
                     }
-                    case 1:
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, callingPkg, null, authority, method, arg, extras);
-                        break;
-                    case 2:
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, callingPkg, authority, method, arg, extras);
-                        break;
-                    default:
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, callingPkg, method, arg, extras);
-                        break;
-                }
+                    case 1 -> BinderCompat.invokeResolved(resolved.method, provider, callingPkg, null, authority, method, arg, extras);
+                    case 2 -> BinderCompat.invokeResolved(resolved.method, provider, callingPkg, authority, method, arg, extras);
+                    default -> BinderCompat.invokeResolved(resolved.method, provider, callingPkg, method, arg, extras);
+                };
             } else {
-                AttributionSource source = (new AttributionSource.Builder(OsUtils.getUid()))
+                var source = new AttributionSource.Builder(OsUtils.getUid())
                         .setPackageName(callingPkg)
                         .build();
                 outcome = BinderCompat.invokeFirst(
@@ -113,17 +113,11 @@ public class IContentProviderUtils {
                 sResolvedCallLegacy = resolved;
             }
             if (resolved != null) {
-                switch (resolved.variant) {
-                    case 0:
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, callingPkg, null, authority, method, arg, extras);
-                        break;
-                    case 1:
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, callingPkg, authority, method, arg, extras);
-                        break;
-                    default:
-                        outcome = BinderCompat.invokeResolved(resolved.method, provider, callingPkg, method, arg, extras);
-                        break;
-                }
+                outcome = switch (resolved.variant) {
+                    case 0 -> BinderCompat.invokeResolved(resolved.method, provider, callingPkg, null, authority, method, arg, extras);
+                    case 1 -> BinderCompat.invokeResolved(resolved.method, provider, callingPkg, authority, method, arg, extras);
+                    default -> BinderCompat.invokeResolved(resolved.method, provider, callingPkg, method, arg, extras);
+                };
             } else {
                 outcome = BinderCompat.invokeFirst(
                         provider,
@@ -135,11 +129,11 @@ public class IContentProviderUtils {
             }
         }
 
-        if (outcome.thrown instanceof RemoteException) {
-            throw (RemoteException) outcome.thrown;
+        if (outcome.thrown instanceof RemoteException re) {
+            throw re;
         }
         if (outcome.ran) {
-            return outcome.result instanceof Bundle ? (Bundle) outcome.result : null;
+            return outcome.result instanceof Bundle bundle ? bundle : null;
         }
         ServerLog.mark("could not deliver binder via IContentProvider.call: no matching signature on this platform");
         return null;

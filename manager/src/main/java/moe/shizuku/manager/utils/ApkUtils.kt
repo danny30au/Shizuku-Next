@@ -18,6 +18,7 @@ import com.reandroid.archive.FileInputSource
 import moe.shizuku.manager.R
 import moe.shizuku.manager.ShizukuApplication
 import moe.shizuku.manager.ShizukuSettings
+import moe.shizuku.manager.ktx.getPackageInfoCompat
 import moe.shizuku.manager.ktx.registerNotExportedReceiver
 import moe.shizuku.manager.utils.STUB_DEX_ASSET
 import moe.shizuku.manager.utils.renameHiddenCopy
@@ -174,7 +175,7 @@ fun getAppLabel(): String =
 fun getVersionName(): String =
     appContext
         .packageManager
-        .getPackageInfo(app.packageName, 0)
+        .getPackageInfoCompat(app.packageName)
         .versionName
         .orEmpty()
 

@@ -3,10 +3,11 @@ package moe.shizuku.manager.manage
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.os.SystemClock
 import java.lang.ref.SoftReference
 import java.util.Collections
+import moe.shizuku.manager.ktx.getPackageInfoCompat
+import moe.shizuku.manager.ktx.queryIntentActivitiesCompat
 import moe.shizuku.manager.utils.Diag
 import moe.shizuku.manager.utils.ShizukuStateMachine
 import moe.shizuku.manager.utils.ShizukuSystemApis
@@ -201,7 +202,7 @@ object InstalledPackages {
 
         // The local package manager only knows the user this process runs as.
         if (userId != UserHandleCompat.myUserId()) return null
-        return runCatching { context.packageManager.getPackageInfo(packageName, flags) }.getOrNull()
+        return runCatching { context.packageManager.getPackageInfoCompat(packageName, flags.toLong()) }.getOrNull()
     }
 
     /**
@@ -401,11 +402,10 @@ object InstalledPackages {
         val pm = context.packageManager
         return runCatching {
             pm.getLaunchIntentForPackage(packageName) != null ||
-                pm.queryIntentActivities(
+                pm.queryIntentActivitiesCompat(
                     Intent(Intent.ACTION_MAIN)
                         .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
-                        .setPackage(packageName),
-                    0
+                        .setPackage(packageName)
                 ).isNotEmpty()
         }.getOrDefault(false)
     }
@@ -436,7 +436,7 @@ object InstalledPackages {
         var queried = false
         for (category in localCategories) {
             val resolved = runCatching {
-                pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(category), 0)
+                pm.queryIntentActivitiesCompat(Intent(Intent.ACTION_MAIN).addCategory(category))
             }.getOrNull() ?: continue
             queried = true
             for (ri in resolved) {

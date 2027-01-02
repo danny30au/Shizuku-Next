@@ -9,6 +9,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import moe.shizuku.manager.MainActivity
 import moe.shizuku.manager.R
 import moe.shizuku.manager.app.AppActivity
+import moe.shizuku.manager.ktx.getApplicationInfoCompat
 import moe.shizuku.manager.ktx.toHtml
 import rikka.html.text.HtmlCompat
 
@@ -40,7 +41,7 @@ class LegacyIsNotSupportedActivity : AppActivity() {
         }
 
         val ai = try {
-            packageManager.getApplicationInfo(callingComponent.packageName, PackageManager.GET_META_DATA)
+            packageManager.getApplicationInfoCompat(callingComponent.packageName, PackageManager.GET_META_DATA.toLong())
         } catch (e: Throwable) {
             finish()
             return

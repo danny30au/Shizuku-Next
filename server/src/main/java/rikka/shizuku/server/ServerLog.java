@@ -26,9 +26,12 @@ import java.util.Locale;
  * the system uid or the adb shell, depending on how it was started, and which of the two
  * directories it may write is not the same for all three.
  */
-public class ServerLog {
+public final class ServerLog {
 
     private static final String TAG = "ShizukuServerLog";
+
+    private ServerLog() {
+    }
 
     /**
      * Where `starter.log` lives, media first: it exists to be reachable from outside the app, so
@@ -130,7 +133,7 @@ public class ServerLog {
      * is locked until the first unlock) is not a decision, and remembering it as one left a server
      * started in that window without a file for the rest of its life.
      */
-    private static synchronized File target() {
+    private static File target() {
         if (file != null) {
             return file;
         }

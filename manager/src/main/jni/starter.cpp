@@ -386,27 +386,28 @@ static void open_manager_log(const char *manager_path) {
     const std::string package = package_from_path(manager_path);
     if (package.empty()) return;
 
-    char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "/storage/emulated/0/Android/data/%s", package.c_str());
-    mkdir(dir, 0775);
-    strncat(dir, "/files", sizeof(dir) - strlen(dir) - 1);
-    mkdir(dir, 0775);
+    std::string dir = "/storage/emulated/0/Android/data/" + package;
+    mkdir(dir.c_str(), 0775);
+    dir += "/files";
+    mkdir(dir.c_str(), 0775);
 
-    char candidates[2][PATH_MAX];
-    snprintf(candidates[0], sizeof(candidates[0]), "%s/starter.log", dir);
+    std::string media_dir = "/storage/emulated/0/Android/media/" + package;
+    mkdir(media_dir.c_str(), 0775);
 
-    char media_dir[PATH_MAX];
-    snprintf(media_dir, sizeof(media_dir), "/storage/emulated/0/Android/media/%s",
-             package.c_str());
-    mkdir(media_dir, 0775);
-    snprintf(candidates[1], sizeof(candidates[1]), "%s/starter.log", media_dir);
+    const std::string candidates[2] = {
+            dir + "/starter.log",
+            media_dir + "/starter.log",
+    };
 
     const char *chosen = nullptr;
-    for (int i = 0; i < 2 && chosen == nullptr; ++i) {
-        chosen = open_log(candidates[i], true) ? candidates[i] : nullptr;
+    for (const auto &candidate : candidates) {
+        if (open_log(candidate.c_str(), true)) {
+            chosen = candidate.c_str();
+            break;
+        }
     }
     if (s_manager_log == nullptr) {
-        perrorf("warn: no writable place for the starter's log in %s\n", dir);
+        perrorf("warn: no writable place for the starter's log in %s\n", dir.c_str());
     } else {
         info("info: ---- start ----\n");
         info("info: starter log is %s\n", chosen);
